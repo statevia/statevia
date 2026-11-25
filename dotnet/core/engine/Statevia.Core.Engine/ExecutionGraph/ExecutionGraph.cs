@@ -1,5 +1,6 @@
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Engine;
+using Statevia.Core.Engine.FSM;
 using System.Text.Json;
 
 namespace Statevia.Core.Engine.ExecutionGraphs;
@@ -136,10 +137,12 @@ public sealed class ExecutionGraph
         _nodes.Find(n => string.Equals(n.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>ノードを完了としてマークし、事実と出力を記録します。</summary>
+    /// <remarks>失敗理由は <paramref name="fact"/> が <c>Failed</c> のときだけ残し、それ以外では消す。</remarks>
     /// <param name="nodeId">ノード ID。</param>
     /// <param name="fact">状態が返した Fact。</param>
     /// <param name="output">状態の出力。</param>
-    public void CompleteNode(string nodeId, string fact, object? output)
+    /// <param name="failure"><c>Failed</c> のときの失敗理由（任意）。</param>
+    public void CompleteNode(string nodeId, string fact, object? output, NodeFailure? failure = null)
     {
         lock (_lock)
         {
@@ -149,6 +152,7 @@ public sealed class ExecutionGraph
                 node.CompletedAt = DateTime.UtcNow;
                 node.Fact = fact;
                 node.Output = output;
+                node.Failure = string.Equals(fact, Fact.Failed, StringComparison.Ordinal) ? failure : null;
                 node.CanceledByExecution = string.Equals(fact, "Cancelled", StringComparison.Ordinal);
             }
         }
@@ -202,6 +206,7 @@ public sealed class ExecutionGraph
                     CompletedAt = node.CompletedAt,
                     Fact = node.Fact,
                     Output = CheckpointJson.FromElement(node.Output),
+                    Failure = MapFailure(node.Failure),
                     Input = CheckpointJson.FromElement(node.Input),
                     Attempt = node.Attempt,
                     WorkerId = node.WorkerId,
@@ -241,6 +246,7 @@ public sealed class ExecutionGraph
                     CompletedAt = n.CompletedAt,
                     Fact = n.Fact,
                     Output = CheckpointJson.ToElement(n.Output),
+                    Failure = MapCheckpointFailure(n.Failure),
                     Input = CheckpointJson.ToElement(n.Input),
                     Attempt = n.Attempt,
                     WorkerId = n.WorkerId,
@@ -268,6 +274,20 @@ public sealed class ExecutionGraph
             return JsonSerializer.Serialize(new { nodes = _nodes, edges = _edges }, JsonOptions);
         }
     }
+
+    private static NodeFailure? MapFailure(CheckpointNodeFailure? failure) =>
+        failure is null
+            ? null
+            : new NodeFailure(failure.Code, new Dictionary<string, string>(failure.Arguments, StringComparer.Ordinal));
+
+    private static CheckpointNodeFailure? MapCheckpointFailure(NodeFailure? failure) =>
+        failure is null
+            ? null
+            : new CheckpointNodeFailure
+            {
+                Code = failure.Code,
+                Arguments = new Dictionary<string, string>(failure.Arguments, StringComparer.Ordinal)
+            };
 
     private static List<WaitSubscriptionSnapshot>? MapSubscriptions(
         IReadOnlyList<CheckpointWaitSubscription>? subscriptions) =>

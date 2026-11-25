@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.7 |
-| 更新日 | 2026-11-23 |
+| Version | 1.8 |
+| 更新日 | 2026-11-25 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -66,6 +66,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | nodeId | — | ランタイムが採番する実行ノードの ID（opaque） | `nodeId` | 定義上の状態名 `nodeName` とは別 |
 | nodeName | — | Node に対応する定義上の状態名（StateName と同じ値） | `nodeName` | 旧キー `stateName` は使わない |
 | nodeType | タイプ | Node の種別 | `nodeType`（`Start` / `Task` / `Fork` / `Join` / `Wait` / `End`） | Node は独自の状態文字列を持たない。終わったかどうかと結果は `completedAt` と `fact` で表す。IDLE / READY などの語は実装に無い。画面は種別と状態の値を訳さず、大文字にそろえて出す（`Task` → `TASK`） |
+| NodeFailure | 失敗情報 | `Failed` で閉じた Node の失敗理由。公開コードと許可した引数（識別子）だけを持つ | `ExecutionNode.Failure`（`code` / `arguments`）、`StateExecutionFailedException` | 例外の本文・スタック・input の値は持たない。理由の分からない失敗は `action.failed`。HTTP の `error.code` とは別の一覧 |
 
 詳細は [specifications/execution/execution-graph.md](../specifications/execution/execution-graph.md)。
 

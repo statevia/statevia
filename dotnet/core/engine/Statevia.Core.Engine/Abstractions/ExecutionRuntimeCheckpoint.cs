@@ -176,6 +176,11 @@ public sealed class CheckpointGraphNode
     /// <summary>入力 JSON。</summary>
     public JsonElement? Input { get; init; }
 
+    /// <summary>
+    /// <c>Failed</c> のときの失敗理由。理由の無い Node と、本項目より前の checkpoint では null。
+    /// </summary>
+    public CheckpointNodeFailure? Failure { get; init; }
+
     /// <summary>試行回数。</summary>
     public int Attempt { get; init; }
 
@@ -193,6 +198,16 @@ public sealed class CheckpointGraphNode
 
     /// <summary>実行キャンセル由来か。</summary>
     public bool CanceledByExecution { get; init; }
+}
+
+/// <summary>Node の失敗理由の断面（<see cref="NodeFailure"/> と同じ内容）。</summary>
+public sealed class CheckpointNodeFailure
+{
+    /// <summary>公開コード。</summary>
+    public required string Code { get; init; }
+
+    /// <summary>許可した引数。</summary>
+    public required IReadOnlyDictionary<string, string> Arguments { get; init; }
 }
 
 /// <summary>グラフ辺断面。</summary>
