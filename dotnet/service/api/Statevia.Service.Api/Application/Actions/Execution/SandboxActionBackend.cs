@@ -50,7 +50,7 @@ internal abstract class SandboxActionBackend(
             return new ActionExecutionResult
             {
                 Success = false,
-                ErrorCode = "SandboxRuntimeNotConfigured",
+                ErrorCode = ActionExecutionErrorCodes.SandboxRuntimeNotConfigured,
                 ErrorMessage = $"No sandbox runtime is configured for execution mode '{Mode}'.",
             };
         }

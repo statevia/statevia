@@ -55,7 +55,7 @@ internal static class ActionHostGrpcInvoker
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded)
         {
-            return Failure("DeadlineExceeded", "Action Host execution timed out.");
+            return Failure(ActionExecutionErrorCodes.DeadlineExceeded, "Action Host execution timed out.");
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled)
         {
@@ -63,7 +63,7 @@ internal static class ActionHostGrpcInvoker
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unavailable)
         {
-            return Failure("ActionHostUnavailable", "Action Host is unavailable.");
+            return Failure(ActionExecutionErrorCodes.ActionHostUnavailable, "Action Host is unavailable.");
         }
         catch (RpcException ex)
         {

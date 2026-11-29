@@ -28,7 +28,7 @@ internal sealed class NotificationSmtpActionExecutor(
             return new ActionExecutionResult
             {
                 Success = false,
-                ErrorCode = "ActionExecutionFailed",
+                ErrorCode = ActionExecutionErrorCodes.ActionExecutionFailed,
                 ErrorMessage = prepared.ErrorMessage,
             };
         }

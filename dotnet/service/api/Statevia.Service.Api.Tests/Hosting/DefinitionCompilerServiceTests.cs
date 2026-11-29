@@ -2101,7 +2101,7 @@ public sealed class DefinitionCompilerServiceTests
             publication);
     }
 
-    /// <summary>bindings 付き Nodes サンプルは登録でき、InProcess 実行では参照を渡す前に失敗する。</summary>
+    /// <summary>bindings 付き Nodes サンプルは登録でき、InProcess 実行では参照を渡す前に action.binding.rejected で失敗する。</summary>
     [Fact]
     public async Task ValidateAndCompile_ActionBindingsSample_RegistersAndRejectsInProcess()
     {
@@ -2122,15 +2122,13 @@ public sealed class DefinitionCompilerServiceTests
         // Act
         var (compiled, _) = svc.ValidateAndCompile("ActionBindingsSample", yaml);
         var executor = compiled.StateExecutorFactory.GetExecutor("flow.query");
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<StateExecutionFailedException>(() =>
             executor!.ExecuteAsync(ctx, null, CancellationToken.None));
 
         // Assert
         Assert.NotNull(executor);
-        Assert.Contains(
-            "Bindings are not available for InProcess execution.",
-            exception.Message,
-            StringComparison.Ordinal);
+        Assert.Equal("action.binding.rejected", exception.Failure.Code);
+        Assert.Empty(exception.Failure.Arguments);
         Assert.DoesNotContain("order-page-size", exception.Message, StringComparison.Ordinal);
     }
 

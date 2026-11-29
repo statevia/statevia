@@ -271,6 +271,34 @@ public sealed class TenantActionBindingTests
         Assert.DoesNotContain(SecretValue, fromEnvironment.Failure.ErrorMessage, StringComparison.Ordinal);
     }
 
+    /// <summary>許可されない action で解決すると、失敗結果にスロット名と参照名が文とは別に載り、値は載らない。</summary>
+    [Fact]
+    public async Task Resolve_NotAllowed_SeparatesSlotAndBindingNameWithoutValue()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        var adminId = await SecurityTestSeed.SeedUserAsync(database, "bind-args@example.com", "password", isTenantAdmin: true);
+        var protector = CreateDevelopmentProtector();
+        var service = CreateService(database, new SettableTenantContextAccessor(), adminId, protector);
+        await service.CreateAsync(adminId, Create("order-db", "secret", SecretValue), CancellationToken.None);
+        var resolver = new ActionBindingResolver(database.Factory, protector);
+        var references = new ActionBindingReferences(
+            new Dictionary<string, string> { ["connection"] = "order-db" },
+            new Dictionary<string, string>());
+
+        // Act
+        var denied = await resolver.ResolveAsync(
+            Request(TestTenantIds.DefaultTenantId, "acme.order.other", references),
+            CancellationToken.None);
+
+        // Assert
+        var arguments = denied.Failure!.ErrorArguments!;
+        Assert.Equal("connection", arguments[ActionBindingDispatch.SlotArgument]);
+        Assert.Equal("order-db", arguments[ActionBindingDispatch.BindingNameArgument]);
+        Assert.Equal(2, arguments.Count);
+        Assert.DoesNotContain(SecretValue, arguments.Values);
+    }
+
     private static ActionExecutionRequest Request(Guid tenantId, string actionId, ActionBindingReferences references) =>
         new()
         {

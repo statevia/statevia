@@ -114,7 +114,7 @@ internal sealed class DockerSandboxRuntime(
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Failure("SandboxTimeout", "Docker sandbox execution timed out.");
+            return Failure(ActionExecutionErrorCodes.SandboxTimeout, "Docker sandbox execution timed out.");
         }
         catch (OperationCanceledException)
         {
@@ -264,7 +264,7 @@ internal sealed class DockerSandboxRuntime(
 
     private static bool IsTransientStartupFailure(ActionExecutionResult result)
     {
-        if (string.Equals(result.ErrorCode, "ActionHostUnavailable", StringComparison.Ordinal))
+        if (string.Equals(result.ErrorCode, ActionExecutionErrorCodes.ActionHostUnavailable, StringComparison.Ordinal))
         {
             return true;
         }

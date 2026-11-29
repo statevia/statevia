@@ -146,12 +146,12 @@ internal sealed class ActionHostExecutor
     {
         if (!_registry.TryGet(request.ActionId, out var registration) || registration is null)
         {
-            return Failure("UnknownAction", $"Unknown action '{request.ActionId}'.");
+            return Failure(ActionExecutionErrorCodes.UnknownAction, $"Unknown action '{request.ActionId}'.");
         }
 
         if (request.Deadline is { } deadline && deadline <= DateTimeOffset.UtcNow)
         {
-            return Failure("DeadlineExceeded", "Action execution deadline has passed.");
+            return Failure(ActionExecutionErrorCodes.DeadlineExceeded, "Action execution deadline has passed.");
         }
 
         using var linkedCts = CreateCancellationSource(request.Deadline, cancellationToken);
@@ -187,7 +187,7 @@ internal sealed class ActionHostExecutor
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NotSupportedException)
         {
             ActionHostExecutorLog.ExecutionFailed(_logger, ex, request.ActionId, request.ExecutionId);
-            return Failure("ActionExecutionFailed", ex.Message);
+            return Failure(ActionExecutionErrorCodes.ActionExecutionFailed, ex.Message);
         }
     }
 
