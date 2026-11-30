@@ -123,6 +123,28 @@ export type ExecutionsFeatureUiText = {
     failure: {
       title: string;
       noMessage: string;
+      /** 公開コードの併記。 */
+      code: (code: string) => string;
+      /** 一覧に無い公開コード。 */
+      unknown: string;
+      /** `action.failed`。 */
+      actionFailed: string;
+      /** `action.binding.rejected`。 */
+      bindingRejected: string;
+      /** `action.binding.unavailable`。スロット名と参照名は分かるときだけ渡す。 */
+      bindingUnavailable: (slot: string | null, bindingName: string | null) => string;
+      /** `action.host.not_configured`。 */
+      hostNotConfigured: string;
+      /** `action.host.busy`。 */
+      hostBusy: string;
+      /** `action.host.unavailable`。 */
+      hostUnavailable: string;
+      /** `action.timeout`。 */
+      timeout: string;
+      /** `action.not_found`。 */
+      notFound: string;
+      /** `action.sandbox.not_configured`。 */
+      sandboxNotConfigured: string;
     };
     trace: {
       startedAt: (formattedInstant: string) => string;

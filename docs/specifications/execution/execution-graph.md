@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.3 |
-| 更新日 | 2026-10-05 |
+| Version | 1.4 |
+| 更新日 | 2026-11-30 |
 | 関連 | [api-http.md](../api-http.md), [concepts/execution-model.md](../../concepts/execution-model.md), [fork-join.md](fork-join.md) |
 
 ---
@@ -15,6 +15,7 @@
 - **MUST**: 実行グラフの `edges[*].from` / `to` は**実行ノード ID**（`nodes[*].nodeId`）を指す（定義 YAML の `name` / Graph Def の `nodeName` とは別）。
 - **MUST**: HTTP GET graph の正本は DB projection と整合させる（in-process export はデバッグ用途）。
 - **MUST**: Hosted で物理 Fork がある親の `GET …/graph` は、永続生グラフを **GET 時に論理 Fork/Join へ合成**して返す（UI は分割非認知。[fork-join.md](fork-join.md)）。
+- **MUST**: `Failed` のノードの失敗理由は `failure`（公開コードと許可引数）だけで表し、例外本文や内部の英文を含めない（[§4.1](#41-failure-契約nodefailure)）。
 - **SHOULD**: `input` / `output` を外部ログへ載せる前に機微 IO 方針に従いマスキングする。
 
 ---
@@ -103,6 +104,7 @@
 | `completedAt` | `string(date-time) \| null` | 任意 | 未完了時は `null` |
 | `fact` | `string \| null` | 任意 | 完了時事実（例: `Completed`, `Failed`, `Cancelled`, `Joined`）。`Cancelled` のとき `canceledByExecution` が `true` になる |
 | `output` | `any \| null` | 任意 | 状態出力。`object` としてシリアライズ |
+| `failure` | `NodeFailure` | 任意 | `fact` が `Failed` のときの失敗理由（[§4.1](#41-failure-契約nodefailure)）。値が無いときはキー自体を出さない（`null` は出さない） |
 | `input` | `any \| null` | 任意 | 当該状態実行に渡された入力（説明責任・Join 合成入力の記録に利用） |
 | `attempt` | `number` | 必須 | 試行回数（現行実装では主に `1`） |
 | `workerId` | `string \| null` | 任意 | ワーカー識別子。現行では未指定時に `nodeId` と同値が入ることがある。親グラフの **合成表示**では、分岐を実行した子グラフの `workerId` を引き継ぐ |
@@ -115,6 +117,57 @@
 
 - `conditionRouting` は条件遷移を評価したノードで設定される。線形遷移のみでは `null` になり得る。
 - `output` / `input` は状態実装・スケジュール経路の値をそのまま保持するため、JSON 型は固定されない。外部ログへ載せる際は機微 IO 方針（`docs/specifications/platform/io-log-masking.md` / `docs/specifications/api-http.md`）に従いマスキング・サイズ制御を行う。
+
+### 4.1 `failure` 契約（`NodeFailure`）
+
+状態の実行が失敗したノードに残す、利用者向けの失敗理由である。公開コードと許可引数の組で、例外の本文・内部の英文・Action の出力は含めない。
+
+```json
+{
+  "fact": "Failed",
+  "failure": {
+    "code": "action.binding.unavailable",
+    "arguments": {
+      "slot": "pageSize",
+      "bindingName": "order-page-size"
+    }
+  }
+}
+```
+
+| キー | 型 | 必須 | 説明 |
+| --- | --- | --- | --- |
+| `code` | `string` | 必須 | 公開コード。下の表で閉じる |
+| `arguments` | `object<string, string>` | 必須 | 公開コードごとに許可したキーだけを持つ。無ければ空オブジェクト |
+
+公開コード:
+
+| 公開コード | 意味 | 許可引数 |
+| --- | --- | --- |
+| `action.binding.rejected` | アクションバインディングを参照する状態を、バインディングを解決できない経路（InProcess）で実行しようとした | なし |
+| `action.binding.unavailable` | アクションバインディングの参照を解決できない（未定義・許可されていない・復元できない） | `slot`, `bindingName`（解決側が分けて渡したときだけ） |
+| `action.host.not_configured` | Action Host が構成されていない | なし |
+| `action.host.busy` | Action Host の空きを期限までに得られなかった | なし |
+| `action.host.unavailable` | Action Host に接続できない | なし |
+| `action.timeout` | アクションの実行が時間切れになった | なし |
+| `action.not_found` | アクションが見つからない、または実行テナントから見えない | なし |
+| `action.sandbox.not_configured` | サンドボックスのランタイムが構成されていない | なし |
+| `action.failed` | 上記以外の失敗（モジュールの任意コード、捕捉した一般例外を含む） | なし |
+
+許可引数:
+
+| キー | 意味 | 値の規則 |
+| --- | --- | --- |
+| `slot` | 定義上のバインディングスロット名 | 英字始まりの識別子、64 文字以内 |
+| `bindingName` | テナント側のアクションバインディング参照名（値ではない） | 英字始まりの識別子、64 文字以内 |
+
+補足:
+
+- 一覧に無い内部の失敗はすべて引数なしの `action.failed` になる。クライアントは一覧に無いコードを受け取っても汎用の失敗として扱う（将来コードが増えることがある）。
+- 引数の値が規則を満たさないとき、または公開コードに許可されないキーのときは、その引数だけを捨てる。
+- `failure` が無い `Failed` のノード（本機能より前に保存された実行グラフ）は、理由不明として扱う。
+- 並列分岐の子が失敗したとき、親の Fork / Join のノードには `failure` を載せない。理由は合成して返る子のノードの `failure` で見る。
+- 公開コードは HTTP エラーレスポンスの `error.code`（[api-http.md](../api-http.md)）とは別の一覧である。
 
 ---
 
@@ -207,7 +260,8 @@ JSON プロパティ名は **camelCase** のため、C# の `From` / `To` は **
 
 - `GET /v1/executions/{id}/graph` の本文は、本書の **`nodes` / `edges` 構造**を返す（キー名・意味はエンジン `ExportJson` と一致）。
 - 永続は `execution_graph_snapshots` の生グラフ。Hosted の親 execution で物理子がある場合、応答は **GET 時合成**後の論理 Fork/Join グラフになる（合成規則・Join 辺の `nodeId` 固定は [fork-join.md](fork-join.md)）。
-- API は実行グラフの `conditionRouting` を透過的に返却する。
+- API は実行グラフの `conditionRouting` と `failure` を透過的に返却する。
+- UI は `failure.code` を i18n 辞書の文にし、コードを併記する。一覧に無いコードは汎用の文にする。
 - UI は `conditionRouting` を再評価しない（表示専用データとして扱う）。物理子や `execution_branches` を意識しない。
 - UI が定義グラフ（`GET /v1/graphs/{graphId}`）と合成するときは、**実行ノードの `nodeId` と定義ノードの `nodeName`（状態名）が一致しない**前提で、実行側の `nodeName` やエッジの `from`/`to` を用いて対応付ける（`nodejs/studio/features/executions/lib/mergeGraph.ts`）。
 - Studio の実行キャンバスは、同一 `nodeName` の訪問が複数あっても定義上の 1 ノードに合成する。色に使う代表は待機中を優先する。ノード詳細は、その状態の訪問を attempt の昇順で辿れる。ノード一覧は状態名で 1 行にまとめ、状態が 21 件以上のときは 20 件ずつページを切る。再開は詳細で選んでいる訪問の `nodeId` を送る。選んでいた訪問がグラフから消えたときは、同じ状態が残っていればいちばん新しい訪問へ移し、残っていなければ選択を外す。

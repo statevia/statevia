@@ -71,7 +71,8 @@ internal static class ExecutionViewMapper
                 CanceledByExecution = canceledByExecution,
                 Input = n.Input,
                 Output = n.Output,
-                ConditionRouting = n.ConditionRouting
+                ConditionRouting = n.ConditionRouting,
+                Failure = MapFailure(n.Failure)
             });
         }
 
@@ -333,6 +334,28 @@ internal static class ExecutionViewMapper
         };
     }
 
+    /// <summary>
+    /// グラフ JSON の <c>failure</c> を読む。コードが文字列で無い・空のときは null、引数は文字列の値だけを残す。
+    /// </summary>
+    /// <remarks>形の崩れた <c>failure</c> でノード一覧全体を読めなくしないため、型つき DTO ではなく要素で読む。</remarks>
+    private static ExecutionViewNodeFailureDto? MapFailure(JsonElement? failure)
+    {
+        if (failure is not { ValueKind: JsonValueKind.Object } element
+            || !element.TryGetProperty("code", out var code)
+            || code.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(code.GetString()))
+            return null;
+
+        var arguments = element.TryGetProperty("arguments", out var argumentElement)
+            && argumentElement.ValueKind == JsonValueKind.Object
+                ? argumentElement.EnumerateObject()
+                    .Where(argument => argument.Value.ValueKind == JsonValueKind.String)
+                    .ToDictionary(argument => argument.Name, argument => argument.Value.GetString()!, StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal);
+
+        return new ExecutionViewNodeFailureDto { Code = code.GetString()!, Arguments = arguments };
+    }
+
     private static string ResolveNodeType(ExecutionNodeDto node)
     {
         if (!string.IsNullOrWhiteSpace(node.NodeType))
@@ -389,5 +412,8 @@ internal static class ExecutionViewMapper
 
         [JsonPropertyName("conditionRouting")]
         public JsonElement? ConditionRouting { get; set; }
+
+        [JsonPropertyName("failure")]
+        public JsonElement? Failure { get; set; }
     }
 }

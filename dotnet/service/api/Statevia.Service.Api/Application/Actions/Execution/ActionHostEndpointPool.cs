@@ -141,7 +141,7 @@ internal sealed class ActionHostEndpointPool : IDisposable
         new()
         {
             Success = false,
-            ErrorCode = "ActionHostNotConfigured",
+            ErrorCode = ActionExecutionErrorCodes.ActionHostNotConfigured,
             ErrorMessage = "Action Host base URL is not configured.",
         };
 
@@ -149,7 +149,7 @@ internal sealed class ActionHostEndpointPool : IDisposable
         new()
         {
             Success = false,
-            ErrorCode = "ActionHostBusy",
+            ErrorCode = ActionExecutionErrorCodes.ActionHostBusy,
             ErrorMessage = "Action Host endpoints were busy until the deadline or cancellation.",
         };
 }

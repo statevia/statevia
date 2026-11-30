@@ -81,15 +81,46 @@ public sealed partial class ExecutionEngine
             SafeLog(() =>
                 ExecutionLog.JoinStateCompleted(_logger, executionId, stateName, nodeId, fact));
 
-        /// <summary>状態の実行の失敗を記録する。</summary>
-        /// <param name="exception">記録する例外。</param>
+        /// <summary>状態の実行の失敗を、公開コード・例外の型名・スタックトレースだけで記録する。</summary>
+        /// <remarks>
+        /// 例外の本文（<see cref="Exception.Message"/>）は内側の例外も含めて書かない（U1）。機微な値が本文に入りうるため。
+        /// 内側の例外は <see cref="Exception.InnerException"/> をたどり、型名とスタックだけを足す。
+        /// </remarks>
+        /// <param name="exception">失敗の原因となった例外。ロガーには渡さない。</param>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
         /// <param name="stateName">状態名。</param>
         /// <param name="nodeId">ノード ID。</param>
-        /// <param name="errorType">例外の型名。</param>
-        public void LogStateExecuteFailed(Exception exception, string executionId, string stateName, string nodeId, string errorType) =>
+        /// <param name="failureCode">Node に残した失敗理由の公開コード。</param>
+        public void LogStateExecuteFailed(Exception exception, string executionId, string stateName, string nodeId, string failureCode) =>
             SafeLog(() =>
-                ExecutionLog.StateExecuteFailed(_logger, exception, executionId, stateName, nodeId, errorType));
+            {
+                var innerExceptions = EnumerateInnerExceptions(exception).ToList();
+                ExecutionLog.StateExecuteFailed(
+                    _logger,
+                    executionId,
+                    stateName,
+                    nodeId,
+                    failureCode,
+                    exception.GetType().FullName ?? exception.GetType().Name,
+                    string.Join(",", innerExceptions.Select(inner => inner.GetType().FullName ?? inner.GetType().Name)),
+                    FormatStackTraces(exception, innerExceptions));
+            });
+
+        private static IEnumerable<Exception> EnumerateInnerExceptions(Exception exception)
+        {
+            for (var inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+            {
+                yield return inner;
+            }
+        }
+
+        /// <summary>外側と内側のスタックを、型名の見出しつきで連ねる。本文は含めない。</summary>
+        private static string FormatStackTraces(Exception exception, IReadOnlyList<Exception> innerExceptions) =>
+            string.Join(
+                Environment.NewLine,
+                innerExceptions
+                    .Select(inner => $"--- inner {inner.GetType().FullName ?? inner.GetType().Name} ---{Environment.NewLine}{inner.StackTrace}")
+                    .Prepend(exception.StackTrace ?? string.Empty));
 
         /// <summary>Execution の完了を記録する。</summary>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>

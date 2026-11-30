@@ -433,14 +433,14 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
 #pragma warning disable CA1031
                 catch (Exception ex)
                 {
-                    instance.Graph.CompleteNode(wait.NodeId, Fact.Failed, null);
+                    instance.Graph.CompleteNode(wait.NodeId, Fact.Failed, null, ToNodeFailure(ex));
                     await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
                     _executionLog.LogStateExecuteFailed(
                         ex,
                         instance.ExecutionId,
                         wait.NodeName,
                         wait.NodeId,
-                        ex.GetType().Name);
+                        ToNodeFailure(ex).Code);
                     return (Fact.Failed, (object?)null);
                 }
 #pragma warning restore CA1031
@@ -640,10 +640,10 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
 #pragma warning disable CA1031 // 例外種別に依らず捕捉し、状態失敗は実行グラフへ記録する
             catch (Exception ex)
             {
-                instance.Graph.CompleteNode(nodeId, Fact.Failed, null);
+                instance.Graph.CompleteNode(nodeId, Fact.Failed, null, ToNodeFailure(ex));
                 await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
                 sw.Stop();
-                _executionLog.LogStateExecuteFailed(ex, instance.ExecutionId, stateName, nodeId, ex.GetType().Name);
+                _executionLog.LogStateExecuteFailed(ex, instance.ExecutionId, stateName, nodeId, ToNodeFailure(ex).Code);
                 _executionLog.LogStateCompleted(instance.ExecutionId, stateName, nodeId, Fact.Failed, sw.ElapsedMilliseconds);
                 return (Fact.Failed, (object?)null);
             }
@@ -819,6 +819,20 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         }
 #pragma warning restore CA1031
     }
+
+    /// <summary>状態の実行で捕まえた例外から、Node に残す失敗理由を決める。</summary>
+    /// <remarks>
+    /// 実行器が <see cref="StateExecutionFailedException"/> で渡した理由だけを使う。それ以外は型や本文によらず
+    /// <see cref="NodeFailure.Generic"/> にする。例外の本文は Node に残さない。
+    /// </remarks>
+    /// <param name="exception">捕まえた例外。</param>
+    /// <returns>Node に残す失敗理由。</returns>
+    private static NodeFailure ToNodeFailure(Exception exception) =>
+        exception switch
+        {
+            StateExecutionFailedException failed => failed.Failure,
+            _ => NodeFailure.Generic,
+        };
 
     /// <summary>
     /// Failed 終端は Error、Cancelled 終端は Information。エンジンは Cancel 理由を区別しない。

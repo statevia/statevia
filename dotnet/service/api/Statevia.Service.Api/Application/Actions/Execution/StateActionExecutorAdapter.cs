@@ -4,6 +4,10 @@ using Statevia.Core.Engine.Abstractions;
 namespace Statevia.Service.Api.Application.Actions.Execution;
 
 /// <summary><see cref="IStateExecutor"/> から <see cref="IActionExecutor"/> への Adapter。</summary>
+/// <remarks>
+/// 失敗結果は <see cref="ActionFailureMapper"/> で公開コードへ写し、<see cref="StateExecutionFailedException"/> で Engine へ渡す。
+/// 結果の <c>ErrorMessage</c> は例外にもノードにも載せない。
+/// </remarks>
 internal sealed class StateActionExecutorAdapter : IStateExecutor
 {
     private readonly string _actionId;
@@ -56,8 +60,7 @@ internal sealed class StateActionExecutorAdapter : IStateExecutor
 
         if (!result.Success)
         {
-            throw new InvalidOperationException(
-                result.ErrorMessage ?? result.ErrorCode ?? "Action execution failed.");
+            throw new StateExecutionFailedException(ActionFailureMapper.Map(result));
         }
 
         return ActionExecutionRuntimeInputMapper.ToRuntimeOutput(result);

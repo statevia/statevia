@@ -19,4 +19,13 @@ public sealed record ActionExecutionResult
 
     /// <summary>エラーメッセージ（任意・機微値を含めない）。</summary>
     public string? ErrorMessage { get; init; }
+
+    /// <summary>
+    /// 失敗の原因を指す識別子（任意）。キーはスロット名や参照名などの種類、値は識別子そのもの。
+    /// </summary>
+    /// <remarks>
+    /// 値（シークレットや変数の中身、入力値）は入れない。Service API はノードの失敗理由へ写すとき、
+    /// 公開コードごとに許可したキーで識別子の規則を満たす値だけを残す。gRPC の契約には載せない。
+    /// </remarks>
+    public IReadOnlyDictionary<string, string>? ErrorArguments { get; init; }
 }

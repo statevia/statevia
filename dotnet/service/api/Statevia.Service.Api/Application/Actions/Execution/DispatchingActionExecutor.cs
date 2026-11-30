@@ -54,12 +54,12 @@ internal sealed class DispatchingActionExecutor : IActionExecutor
 
         if (!TryGetRegistration(request, out var registration))
         {
-            return Failure("UnknownAction", $"Unknown action '{request.ActionId}'.");
+            return Failure(ActionExecutionErrorCodes.UnknownAction, $"Unknown action '{request.ActionId}'.");
         }
 
         if (!_visibilityResolver.CanUse(request.TenantId, registration.Descriptor))
         {
-            return Failure("ActionNotVisible", $"Action '{request.ActionId}' is not visible to the current tenant.");
+            return Failure(ActionExecutionErrorCodes.ActionNotVisible, $"Action '{request.ActionId}' is not visible to the current tenant.");
         }
 
         var context = new ActionExecutionContext(

@@ -1,4 +1,5 @@
 using Statevia.Core.Engine.Abstractions;
+using System.Text.Json.Serialization;
 
 namespace Statevia.Core.Engine.ExecutionGraphs;
 
@@ -35,6 +36,13 @@ public sealed class ExecutionNode
     public string? Fact { get; set; }
     /// <summary>状態の出力。Join で参照可能。</summary>
     public object? Output { get; set; }
+
+    /// <summary>
+    /// <see cref="Fact"/> が <c>Failed</c> のときの失敗理由（公開コードと許可引数）。それ以外と、理由の無い過去の Node では null。
+    /// </summary>
+    /// <remarks>例外の本文は持たない。null のときはグラフ JSON に出さない。</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NodeFailure? Failure { get; set; }
     /// <summary>状態の入力（状態実行時に渡された値）。</summary>
     public object? Input { get; set; }
     /// <summary>試行回数（現時点では 1 固定）。</summary>

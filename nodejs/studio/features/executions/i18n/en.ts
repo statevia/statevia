@@ -128,6 +128,25 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
     failure: {
       title: "Failure",
       noMessage: "(No message)",
+      code: (code: string) => `Code: ${code}`,
+      unknown: "The node failed.",
+      actionFailed: "The action failed.",
+      bindingRejected: "This action runs in the same process, so action bindings cannot be passed to it.",
+      bindingUnavailable: (slot: string | null, bindingName: string | null) => {
+        if (slot != null && bindingName != null) {
+          return `Action binding "${bindingName}" (slot ${slot}) could not be used. Check that it exists and is allowed for this action.`;
+        }
+        if (slot != null) {
+          return `The action binding for slot ${slot} could not be used. Check that it exists and is allowed for this action.`;
+        }
+        return "An action binding could not be used. Check that it exists and is allowed for this action.";
+      },
+      hostNotConfigured: "No host is configured to run the action.",
+      hostBusy: "The action host had no free capacity in time.",
+      hostUnavailable: "Could not connect to the action host.",
+      timeout: "The action timed out.",
+      notFound: "The action was not found or is not available to this tenant.",
+      sandboxNotConfigured: "No sandbox is configured to run the action in isolation.",
     },
     trace: {
       startedAt: (formattedInstant: string) => `Started: ${formattedInstant}`,

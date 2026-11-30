@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.49 |
-| 更新日 | 2026-11-23 |
+| Version | 1.50 |
+| 更新日 | 2026-11-30 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.50（2026-11-30）**: 追加。`GET …/graph` と `GET …/state` の `Failed` のノードに、失敗理由 `failure`（公開コードと許可引数）を返す。例外本文は含めない。値が無いノードではキーを出さない。HTTP の `error.code` の一覧は変えない。契約は [execution/execution-graph.md](execution/execution-graph.md) §4.1。
 
 **Version 1.49（2026-11-23）**: **破壊的な変更**。集合配送（`POST /v1/events`）が、Project の所属も実行リソース許可も見ずに、テナント内のすべての購読を照合していたのを直す。照合するのは、呼び出し元が定義の Project に executor 以上で所属し、実行リソース許可に入る実行の購読だけにする（実行へのイベント送信・再開と同じ Live の判定）。範囲の外の購読は黙って除き、204 のまま返す（範囲の外に購読があるかを応答から読めないようにする）。`executions.write` だけを持ち、Project に所属しない API キーでは待機を再開しなくなる。連携の API キー（サービスアカウント）を、待機する実行の定義の Project に executor 以上で所属させること。Builtin `event.publish` も、発行した実行の開始者の所属と実行リソース許可で同じように絞る（[definition.md](definition.md)）。`GET /v1/event-subscriptions` の候補も、呼び出し元が閲覧できる実行の購読だけにする。§3.11 と所属の節に書く。
 
@@ -496,6 +498,7 @@ Response: 200 OK、Content-Type: application/json。`execution_graph_snapshots` 
 - 条件遷移を評価したノードは `conditionRouting` を含む。
   - 主要キー: `fact`, `resolution`, `matchedCaseIndex`, `caseEvaluations`, `evaluationErrors`
   - `resolution` は `linear` / `matched_case` / `default_fallback` / `no_transition`
+- `Failed` のノードは失敗理由 **`failure`**（`code` と `arguments`）を含み得る。公開コードの一覧と許可引数は `docs/specifications/execution/execution-graph.md` §4.1 を正とする。HTTP エラーレスポンスの `error.code` とは別の一覧である。
 - ノードの **`input` / `output` / `attempt` / `workerId` / `waitKey` / `canceledByExecution` / `nodeType`** などの詳細は `docs/specifications/execution/execution-graph.md` §4 を正とする。
 
 グラフ JSON に含まれる `input` / `output` は機微情報になり得る。一覧 `GET /v1/executions` 等では既定で返さない。正本は [io-log-masking.md](platform/io-log-masking.md)。
@@ -532,6 +535,7 @@ Response: 200 OK、Content-Type: application/json。`execution_graph_snapshots` 
   - **`allowedEvents`**: Wait が受付可能なイベント名一覧（任意。UI の Resume 選択に利用）。
   - **`input`**, **`output`**: JSON 断片（存在しない場合は省略または `null`。外部ログではマスキングを推奨）。
   - **`conditionRouting`**: 実行グラフの `conditionRouting` を API が透過的に返したもの（UI 側で再評価しない）。
+  - **`failure`**: 実行グラフの `failure`（`code` と `arguments`）。値が無いときは省略する。形の崩れた値は返さない（`docs/specifications/execution/execution-graph.md` §4.1）。
 
 通常画面の実行ビューは **`GET /v1/executions/{executionId}`** と **`GET /v1/executions/{executionId}/graph`** を組み合わせて UI 側で `ExecutionView` を構築する。本エンドポイントは **シーケンス指定のビュー取得**に用いる。
 

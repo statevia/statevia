@@ -54,11 +54,12 @@ public sealed class StateActionExecutorAdapterTests
         Assert.Same(expected, output);
     }
 
-    /// <summary>失敗結果は InvalidOperationException に変換する。</summary>
+    /// <summary>失敗結果は公開コードを持つ StateExecutionFailedException に変換し、結果の本文は例外に載せない。</summary>
     [Fact]
-    public async Task ExecuteAsync_WhenFailure_ThrowsInvalidOperationException()
+    public async Task ExecuteAsync_WhenFailure_ThrowsStateExecutionFailedExceptionWithoutMessage()
     {
         // Arrange
+        const string internalMessage = "Docker sandbox execution timed out at host-7.";
         var sut = new StateActionExecutorAdapter(
             "test.action",
             resolvedModuleVersion: null,
@@ -66,14 +67,18 @@ public sealed class StateActionExecutorAdapterTests
             new StubActionExecutor(new ActionExecutionResult
             {
                 Success = false,
-                ErrorCode = "TestError",
-                ErrorMessage = "execution failed",
+                ErrorCode = "SandboxTimeout",
+                ErrorMessage = internalMessage,
             }));
         var ctx = CreateContext();
 
-        // Act / Assert
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+        // Act
+        var ex = await Assert.ThrowsAsync<StateExecutionFailedException>(
             () => sut.ExecuteAsync(ctx, null, CancellationToken.None));
-        Assert.Equal("execution failed", ex.Message);
+
+        // Assert
+        Assert.Equal(ActionFailureMapper.TimeoutCode, ex.Failure.Code);
+        Assert.DoesNotContain(internalMessage, ex.Message, StringComparison.Ordinal);
+        Assert.Null(ex.InnerException);
     }
 }

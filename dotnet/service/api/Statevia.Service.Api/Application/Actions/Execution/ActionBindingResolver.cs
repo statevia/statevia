@@ -106,24 +106,24 @@ internal sealed class ActionBindingResolver(
     {
         if (!byName.TryGetValue(referenceName, out var row))
         {
-            return ActionBindingDispatch.Unavailable($"Binding '{slot}' was not found.");
+            return ActionBindingDispatch.Unavailable($"Binding '{slot}' was not found.", slot, referenceName);
         }
 
         if (!string.Equals(row.Kind, expectedKind, StringComparison.Ordinal))
         {
-            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' has a different kind.");
+            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' has a different kind.", slot, referenceName);
         }
 
         if (!row.AllowedActions.Any(allowed => string.Equals(allowed.ActionId, actionId, StringComparison.Ordinal)))
         {
-            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' is not allowed for this action.");
+            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' is not allowed for this action.", slot, referenceName);
         }
 
         if (expectedKind == TenantActionBindingKinds.Variable)
         {
             if (string.IsNullOrEmpty(row.ValuePlaintext))
             {
-                return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' could not be restored.");
+                return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' could not be restored.", slot, referenceName);
             }
 
             resolved[slot] = row.ValuePlaintext;
@@ -132,7 +132,7 @@ internal sealed class ActionBindingResolver(
 
         if (string.IsNullOrEmpty(row.ValueProtected))
         {
-            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' could not be restored.");
+            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' could not be restored.", slot, referenceName);
         }
 
         try
@@ -144,7 +144,7 @@ internal sealed class ActionBindingResolver(
         }
         catch (InvalidOperationException)
         {
-            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' could not be restored.");
+            return ActionBindingDispatch.Unavailable($"Binding '{referenceName}' could not be restored.", slot, referenceName);
         }
 
         return null;
@@ -201,11 +201,35 @@ internal static class ActionBindingDispatch
         return await resolver.ResolveAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>引数 <c>slot</c> のキー。定義上のバインディングスロット名。</summary>
+    public const string SlotArgument = "slot";
+
+    /// <summary>引数 <c>bindingName</c> のキー。テナント側の参照名（値ではない）。</summary>
+    public const string BindingNameArgument = "bindingName";
+
     /// <summary>解決できないときの Action 失敗。</summary>
     /// <param name="message">スロット名または参照名までの固定文。</param>
-    /// <returns>失敗結果。</returns>
-    public static ActionExecutionResult Unavailable(string message) =>
-        Failure(UnavailableCode, message);
+    /// <param name="slot">失敗したスロット名。分からないときは null。</param>
+    /// <param name="bindingName">失敗した参照名。分からないときは null。</param>
+    /// <returns>失敗結果。スロット名と参照名は文とは別に <see cref="ActionExecutionResult.ErrorArguments"/> へ載せる。</returns>
+    public static ActionExecutionResult Unavailable(string message, string? slot = null, string? bindingName = null) =>
+        Failure(UnavailableCode, message) with { ErrorArguments = CreateArguments(slot, bindingName) };
+
+    private static Dictionary<string, string>? CreateArguments(string? slot, string? bindingName)
+    {
+        var arguments = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (slot is not null)
+        {
+            arguments[SlotArgument] = slot;
+        }
+
+        if (bindingName is not null)
+        {
+            arguments[BindingNameArgument] = bindingName;
+        }
+
+        return arguments.Count == 0 ? null : arguments;
+    }
 
     private static ActionExecutionResult Failure(string code, string message) =>
         new()

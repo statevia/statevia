@@ -414,4 +414,80 @@ public sealed class ExecutionViewMapperTests
         Assert.Equal("SUCCEEDED", update.Nodes[0].Status);
         Assert.False(update.IsTerminal);
     }
+
+    /// <summary>失敗理由のある FAILED ノードは、コードと引数を <see cref="ExecutionViewNodeDto.Failure"/> に載せる。</summary>
+    [Fact]
+    public void MapNodes_maps_failure_code_and_arguments()
+    {
+        // Arrange
+        const string json =
+            """
+            {
+              "nodes": [
+                {
+                  "nodeId": "nid-1",
+                  "nodeName": "Charge",
+                  "nodeType": "Task",
+                  "startedAt": "2020-01-01T00:00:00Z",
+                  "completedAt": "2020-01-01T00:00:01Z",
+                  "fact": "Failed",
+                  "failure": { "code": "action.binding.unavailable", "arguments": { "slot": "pageSize", "bindingName": "order-page-size" } }
+                }
+              ]
+            }
+            """;
+
+        // Act
+        var node = Assert.Single(ExecutionViewMapper.MapNodes(json));
+
+        // Assert
+        Assert.Equal("FAILED", node.Status);
+        Assert.Equal("action.binding.unavailable", node.Failure!.Code);
+        Assert.Equal("pageSize", node.Failure.Arguments["slot"]);
+        Assert.Equal("order-page-size", node.Failure.Arguments["bindingName"]);
+    }
+
+    /// <summary>failure の無い過去の FAILED ノードは、Failure が null のまま読め、応答 JSON にも failure が出ない。</summary>
+    [Fact]
+    public void MapNodes_without_failure_leaves_failure_null_and_omits_it_from_json()
+    {
+        // Arrange
+        const string json =
+            """
+            { "nodes": [ { "nodeId": "nid-1", "nodeName": "Charge", "startedAt": "2020-01-01T00:00:00Z", "fact": "Failed" } ] }
+            """;
+
+        // Act
+        var node = Assert.Single(ExecutionViewMapper.MapNodes(json));
+        var serialized = JsonSerializer.Serialize(node, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        // Assert
+        Assert.Null(node.Failure);
+        Assert.DoesNotContain("failure", serialized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>形の崩れた failure はノード一覧を壊さない。コードが文字列で無ければ null、文字列で無い引数は捨てる。</summary>
+    [Fact]
+    public void MapNodes_with_malformed_failure_keeps_nodes_and_drops_invalid_parts()
+    {
+        // Arrange
+        const string json =
+            """
+            {
+              "nodes": [
+                { "nodeId": "nid-1", "nodeName": "A", "startedAt": "2020-01-01T00:00:00Z", "fact": "Failed", "failure": { "code": 42 } },
+                { "nodeId": "nid-2", "nodeName": "B", "startedAt": "2020-01-01T00:00:00Z", "fact": "Failed", "failure": { "code": "action.failed", "arguments": { "slot": 1, "bindingName": "ok-name" } } }
+              ]
+            }
+            """;
+
+        // Act
+        var nodes = ExecutionViewMapper.MapNodes(json);
+
+        // Assert
+        Assert.Equal(2, nodes.Count);
+        Assert.Null(nodes[0].Failure);
+        Assert.Equal("action.failed", nodes[1].Failure!.Code);
+        Assert.Equal("ok-name", Assert.Single(nodes[1].Failure!.Arguments).Value);
+    }
 }
