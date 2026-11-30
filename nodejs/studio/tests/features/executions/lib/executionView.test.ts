@@ -125,4 +125,48 @@ describe("buildExecutionView", () => {
     expect(view.nodes[0]?.status).toBe("WAITING");
     expect(view.nodes[0]?.allowedEvents).toEqual(["approve", "reject"]);
   });
+
+  it("graph の failure をコードと文字列の引数だけ引き継ぎ、形の崩れた failure は捨てる", () => {
+    // Arrange
+    const execution: ExecutionDTO = {
+      displayId: "ex-1",
+      resourceId: "r-1",
+      graphId: "def-1",
+      status: "FAILED",
+      startedAt: "2026-01-01T00:00:00Z",
+      cancelRequested: false,
+      restartLost: false,
+      waiting: false
+    };
+    const graph: ExecutionGraphDTO = {
+      nodes: [
+        {
+          nodeId: "n-1",
+          nodeName: "Query",
+          nodeType: "Task",
+          startedAt: "2026-01-01T00:00:00Z",
+          completedAt: "2026-01-01T00:00:01Z",
+          fact: "Failed",
+          failure: { code: "action.binding.unavailable", arguments: { slot: "pageSize", count: 3 } }
+        },
+        {
+          nodeId: "n-2",
+          nodeName: "Other",
+          nodeType: "Task",
+          startedAt: "2026-01-01T00:00:00Z",
+          completedAt: "2026-01-01T00:00:01Z",
+          fact: "Failed",
+          failure: { code: 42 }
+        }
+      ],
+      edges: []
+    };
+
+    // Act
+    const view = buildExecutionView(execution, graph);
+
+    // Assert
+    expect(view.nodes[0]?.failure).toEqual({ code: "action.binding.unavailable", arguments: { slot: "pageSize" } });
+    expect(view.nodes[1]?.failure).toBeUndefined();
+  });
 });

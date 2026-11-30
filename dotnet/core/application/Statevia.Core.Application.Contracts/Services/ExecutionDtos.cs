@@ -228,6 +228,26 @@ public sealed class ExecutionViewNodeDto
 
     /// <summary>条件遷移の評価情報（ExecutionGraph の conditionRouting をそのまま透過）。</summary>
     public JsonElement? ConditionRouting { get; init; }
+
+    /// <summary>
+    /// <c>FAILED</c> のノードの失敗理由（公開コードと許可引数）。理由の無いノードと、本項目より前のグラフでは null で、応答に出さない。
+    /// </summary>
+    /// <remarks>例外の本文・表示文・入力値は含めない。文は利用側がコードから辞書で引く。</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExecutionViewNodeFailureDto? Failure { get; init; }
+}
+
+/// <summary>実行ビュー上のノードの失敗理由。</summary>
+/// <remarks>
+/// 実行グラフ JSON の <c>failure</c> と同じ内容である。公開コードは閉じた一覧で、HTTP の <c>error.code</c> とは別。
+/// </remarks>
+public sealed class ExecutionViewNodeFailureDto
+{
+    /// <summary>公開コード（例: <c>action.binding.unavailable</c>）。</summary>
+    public string Code { get; init; } = string.Empty;
+
+    /// <summary>許可した引数（スロット名や参照名などの識別子）。無ければ空。</summary>
+    public IReadOnlyDictionary<string, string> Arguments { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 }
 
 /// <summary>

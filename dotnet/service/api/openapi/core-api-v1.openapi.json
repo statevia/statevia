@@ -6791,7 +6791,6 @@
       },
       "AdminModuleListItemDto": {
         "required": [
-          "entryAssemblyPath",
           "loadedAtUtc",
           "moduleId",
           "name",
@@ -6838,17 +6837,12 @@
           },
           "message": {
             "type": "string",
-            "description": "状態説明。",
-            "nullable": true
-          },
-          "entryAssemblyPath": {
-            "type": "string",
-            "description": "entry DLL の絶対パス。",
+            "description": "状態説明。ロード結果ごとの固定の文で、例外の本文やファイルのパスは含めない。",
             "nullable": true
           }
         },
         "additionalProperties": false,
-        "description": "GET /v1/admin/modules の 1 件。"
+        "description": "GET /v1/admin/modules の 1 件。呼び出し元テナントの Module のロード結果。"
       },
       "AdminServiceAccountListItemDto": {
         "type": "object",
@@ -7924,6 +7918,26 @@
           "conditionRouting": {
             "type": "object",
             "description": "任意の JSON オブジェクト",
+            "nullable": true
+          },
+          "failure": {
+            "$ref": "#/components/schemas/ExecutionViewNodeFailureDto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutionViewNodeFailureDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "nullable": true
+          },
+          "arguments": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
             "nullable": true
           }
         },

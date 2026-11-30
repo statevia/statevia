@@ -34,8 +34,9 @@ public sealed partial class ExecutionEngine
         [LoggerMessage(EventId = 50007, Level = LogLevel.Information, Message = "State completed ExecutionId={ExecutionId} StateName={StateName} NodeId={NodeId} Fact={Fact}")]
         public static partial void JoinStateCompleted(ILogger logger, string executionId, string stateName, string nodeId, string fact);
 
-        [LoggerMessage(EventId = 50008, Level = LogLevel.Error, Message = "State execute failed ExecutionId={ExecutionId} StateName={StateName} NodeId={NodeId} ErrorType={ErrorType}")]
-        public static partial void StateExecuteFailed(ILogger logger, Exception exception, string executionId, string stateName, string nodeId, string errorType);
+        // 例外インスタンスは渡さない。渡すとプロバイダが ToString() で本文（Message）を書くため（U1: 型名とスタックだけ）。
+        [LoggerMessage(EventId = 50008, Level = LogLevel.Error, Message = "State execute failed ExecutionId={ExecutionId} StateName={StateName} NodeId={NodeId} FailureCode={FailureCode} ErrorType={ErrorType} InnerErrorTypes={InnerErrorTypes} StackTrace={StackTrace}")]
+        public static partial void StateExecuteFailed(ILogger logger, string executionId, string stateName, string nodeId, string failureCode, string errorType, string innerErrorTypes, string stackTrace);
 
         [LoggerMessage(EventId = 50009, Level = LogLevel.Information, Message = "Execution completed ExecutionId={ExecutionId} DefinitionName={DefinitionName}")]
         public static partial void ExecutionCompleted(ILogger logger, string executionId, string definitionName);

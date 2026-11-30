@@ -440,7 +440,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                         instance.ExecutionId,
                         wait.NodeName,
                         wait.NodeId,
-                        ex.GetType().Name);
+                        ToNodeFailure(ex).Code);
                     return (Fact.Failed, (object?)null);
                 }
 #pragma warning restore CA1031
@@ -643,7 +643,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 instance.Graph.CompleteNode(nodeId, Fact.Failed, null, ToNodeFailure(ex));
                 await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
                 sw.Stop();
-                _executionLog.LogStateExecuteFailed(ex, instance.ExecutionId, stateName, nodeId, ex.GetType().Name);
+                _executionLog.LogStateExecuteFailed(ex, instance.ExecutionId, stateName, nodeId, ToNodeFailure(ex).Code);
                 _executionLog.LogStateCompleted(instance.ExecutionId, stateName, nodeId, Fact.Failed, sw.ElapsedMilliseconds);
                 return (Fact.Failed, (object?)null);
             }

@@ -8,7 +8,7 @@
 #   2. 保存できること（参照名 order-page-size が未作成でも登録は成功する）
 #   3. 再取得した YAML に bindings が残ること
 #   4. 実行を開始すると flow.query は InProcess の noop のため失敗する
-#      メッセージは Bindings are not available for InProcess execution.
+#      実行グラフのノードの失敗情報は公開コード action.binding.rejected になる
 #      値や order-page-size の中身は出ない
 #
 # States 形式には bindings を書かない。エンジン単体のローダーは読み飛ばす。

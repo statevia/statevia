@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.2 |
-| 更新日 | 2026-11-23 |
+| Version | 1.3 |
+| 更新日 | 2026-11-29 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.3（2026-11-29）**: Engine の状態失敗ログ（`50008`）のキー `FailureCode` / `InnerErrorTypes` / `StackTrace` を足す。このログは例外の本文を書かず、例外インスタンスもロガーへ渡さない。
 
 **Version 1.2（2026-11-23）**: 領域「集合配送」（`30501`–`30599`、`EventIngressLogMessages`）を足す。範囲の外の購読を除いた件数と、`event.publish` の開始者が無効なことを記録する。
 
@@ -136,7 +138,10 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失 |
 | work item 種別 | `WorkItemKind` | Worker | Start / Resume / Cancel |
 | 恒久失敗理由 | `FailureReason` | Worker | `restore_invalid` / `definition_version_missing` / `max_attempts`。YAML 全文は出さない |
-| 例外型 | `ExceptionType` / `ErrorType` | API / Engine | - |
+| 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |
+| 内側の例外型 | `InnerErrorTypes` | Engine | 状態失敗。`InnerException` をたどった完全修飾名をカンマ区切り。無ければ空 |
+| スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
+| ノード失敗コード | `FailureCode` | Engine | 状態失敗。Node に残した公開コード（`action.*`）。HTTP の `error.code` とは別 |
 | 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更 | 監査。平文・ハッシュは出さない |
 | 操作対象ユーザー | `TargetUserId` | 管理者パスワード更新 | `users.user_id` |
 | 操作対象 Principal | `TargetPrincipalId` | Project メンバー変更 | `principals.principal_id`。シークレットは出さない |

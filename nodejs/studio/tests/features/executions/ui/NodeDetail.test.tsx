@@ -189,6 +189,39 @@ describe("NodeDetail", () => {
       expect(screen.getByText(uiText.nodeDetail.failure.noMessage)).toBeInTheDocument();
     });
 
+    it("failure に一覧のコードがあるとき、許可引数を埋めた辞書の文とコードを表示する", () => {
+      // Arrange
+      const node: ExecutionNodeDTO = {
+        ...baseNode,
+        status: "FAILED",
+        failure: { code: "action.binding.unavailable", arguments: { slot: "pageSize", bindingName: "order-page-size" } }
+      };
+
+      // Act
+      render(<NodeDetail {...defaultProps} node={node} />);
+
+      // Assert
+      expect(screen.getByText(uiText.nodeDetail.failure.bindingUnavailable("pageSize", "order-page-size"))).toBeInTheDocument();
+      expect(screen.getByText(uiText.nodeDetail.failure.code("action.binding.unavailable"))).toBeInTheDocument();
+      expect(screen.queryByText(uiText.nodeDetail.failure.noMessage)).not.toBeInTheDocument();
+    });
+
+    it("failure のコードが一覧に無いとき、汎用の文とコードを表示する", () => {
+      // Arrange
+      const node: ExecutionNodeDTO = {
+        ...baseNode,
+        status: "FAILED",
+        failure: { code: "action.future.reason", arguments: {} }
+      };
+
+      // Act
+      render(<NodeDetail {...defaultProps} node={node} />);
+
+      // Assert
+      expect(screen.getByText(uiText.nodeDetail.failure.unknown)).toBeInTheDocument();
+      expect(screen.getByText(uiText.nodeDetail.failure.code("action.future.reason"))).toBeInTheDocument();
+    });
+
     it("status が RUNNING のとき「失敗情報」を表示しない", () => {
       render(<NodeDetail {...defaultProps} />);
       expect(screen.queryByText(uiText.nodeDetail.failure.title)).not.toBeInTheDocument();

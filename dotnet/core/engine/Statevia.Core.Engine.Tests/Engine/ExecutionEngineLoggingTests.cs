@@ -52,6 +52,81 @@ public sealed partial class ExecutionEngineLoggingTests
     }
 
     /// <summary>
+    /// 状態失敗のログは公開コード・例外の型名（内側を含む）・スタックトレースだけを持ち、
+    /// 外側と内側の例外の本文を含まず、例外インスタンスもロガーへ渡さないことを検証する。
+    /// </summary>
+    [Fact]
+    public async Task Logging_StateFailure_WritesCodeTypesAndStackWithoutMessages()
+    {
+        // Arrange
+        const string outerMessage = "connection=Host=db;Password=s3cr3t";
+        const string innerMessage = "token=abc123-secret";
+        var sink = new ListLogger();
+        var def = new CompiledWorkflowDefinition
+        {
+            Name = "FailureLog",
+            Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>
+            {
+                ["Charge"] = new Dictionary<string, TransitionTarget>(StringComparer.Ordinal)
+                {
+                    [Fact.Completed] = new TransitionTarget { End = true },
+                },
+            },
+            ConditionalTransitions = new Dictionary<string, IReadOnlyDictionary<string, CompiledFactTransition>>(),
+            ForkTable = new Dictionary<string, IReadOnlyList<string>>(),
+            JoinTable = new Dictionary<string, IReadOnlyList<string>>(),
+            WaitEventRouteTable = new Dictionary<string, IReadOnlyDictionary<string, WaitEventRouteDefinition>>(StringComparer.OrdinalIgnoreCase),
+            InitialState = "Charge",
+            StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>
+            {
+                ["Charge"] = new DefaultStateExecutor((_, _, _) => ThrowNestedAsync(outerMessage, innerMessage)),
+            }),
+        };
+        var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1, executionLogger: sink);
+
+        // Act
+        var id = engine.Start(def);
+        (LogLevel Level, string Message, Exception? Exception)? entry = null;
+        var elapsed = Stopwatch.StartNew();
+        while (entry is null && elapsed.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            lock (sink.Entries)
+            {
+                var index = sink.Entries.FindIndex(e => e.Message.Contains("State execute failed", StringComparison.Ordinal));
+                entry = index >= 0 ? sink.Entries[index] : null;
+            }
+
+            await Task.Delay(20);
+        }
+
+        // Assert
+        Assert.NotNull(entry);
+        var (level, message, exception) = entry.Value;
+        Assert.Equal(LogLevel.Error, level);
+        Assert.Null(exception);
+        Assert.Contains(id, message, StringComparison.Ordinal);
+        Assert.Contains($"FailureCode={NodeFailure.GenericCode}", message, StringComparison.Ordinal);
+        Assert.Contains("ErrorType=System.InvalidOperationException", message, StringComparison.Ordinal);
+        Assert.Contains("InnerErrorTypes=System.ArgumentException", message, StringComparison.Ordinal);
+        Assert.Contains(nameof(ThrowNestedAsync), message, StringComparison.Ordinal);
+        Assert.DoesNotContain(outerMessage, message, StringComparison.Ordinal);
+        Assert.DoesNotContain(innerMessage, message, StringComparison.Ordinal);
+    }
+
+    private static async Task<object?> ThrowNestedAsync(string outerMessage, string innerMessage)
+    {
+        await Task.Yield();
+        try
+        {
+            throw new ArgumentException(innerMessage);
+        }
+        catch (ArgumentException inner)
+        {
+            throw new InvalidOperationException(outerMessage, inner);
+        }
+    }
+
+    /// <summary>
     /// 協調 Cancel の実行終端は Information であり、terminal failure（Error）を出さないことを検証する。
     /// エンジンはユーザー操作とサービス起因を区別しない。
     /// </summary>

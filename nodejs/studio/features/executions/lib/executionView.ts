@@ -3,6 +3,7 @@ import type {
   ExecutionGraphDTO,
   ExecutionNodeDTO,
   ExecutionView,
+  NodeFailureDTO,
   RuntimeGraphEdgeDTO
 } from "../types";
 
@@ -24,6 +25,7 @@ function graphNodeToExecutionNode(n: ExecutionGraphDTO["nodes"][0]): ExecutionNo
   const factText = toFactText(fact);
   const canceledByExecution = parseCanceledByExecution(n.canceledByExecution, factText);
   const conditionRouting = n.conditionRouting;
+  const failure = parseNodeFailure(n.failure);
 
   const status = resolveNodeStatus(completedAt, factText, nodeType);
 
@@ -41,8 +43,28 @@ function graphNodeToExecutionNode(n: ExecutionGraphDTO["nodes"][0]): ExecutionNo
     completedAt,
     input,
     output,
-    conditionRouting
+    conditionRouting,
+    ...(failure === undefined ? {} : { failure })
   };
+}
+
+/**
+ * グラフの `failure` を読む。コードが空でない文字列のときだけ返し、引数は文字列の値だけを残す。
+ * 形の崩れた値は無いものとして扱う（ノード一覧は壊さない）。
+ */
+function parseNodeFailure(value: unknown): NodeFailureDTO | undefined {
+  if (!isRecord(value) || typeof value.code !== "string" || value.code.trim() === "") {
+    return undefined;
+  }
+  const rawArguments = isRecord(value.arguments) ? value.arguments : {};
+  const argumentEntries = Object.entries(rawArguments).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string"
+  );
+  return { code: value.code, arguments: Object.fromEntries(argumentEntries) };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseAttempt(node: ExecutionGraphDTO["nodes"][0]): number {

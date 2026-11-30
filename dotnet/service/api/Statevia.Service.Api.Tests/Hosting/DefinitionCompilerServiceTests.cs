@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Visibility;
+using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
 using Statevia.Core.Engine.Definition.Validation;
@@ -2130,6 +2131,46 @@ public sealed class DefinitionCompilerServiceTests
         Assert.Equal("action.binding.rejected", exception.Failure.Code);
         Assert.Empty(exception.Failure.Arguments);
         Assert.DoesNotContain("order-page-size", exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// bindings 付きサンプルを InProcess で実行すると、グラフの失敗ノードに公開コードだけが残り、
+    /// 実行ビューのノードにも同じコードが載る。内部の英文と参照名はどちらにも出ない。
+    /// </summary>
+    [Fact]
+    public async Task Start_ActionBindingsSampleInProcess_GraphAndViewCarryPublicFailureCode()
+    {
+        // Arrange
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", ".."));
+        var yaml = await File.ReadAllTextAsync(Path.Combine(repoRoot, "docs", "samples", "ui-action-bindings.yaml"));
+        var (compiled, _) = CreateSut().ValidateAndCompile("ActionBindingsSample", yaml);
+        var engine = CreateTestEngine();
+
+        // Act
+        var executionId = engine.Start(compiled);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        while (engine.GetSnapshot(executionId) is not { IsFailed: true, ActiveStates.Count: 0 })
+        {
+            Assert.True(stopwatch.ElapsedMilliseconds < 5000, "Execution did not fail within the timeout.");
+            await Task.Delay(20);
+        }
+
+        var graphJson = engine.ExportExecutionGraph(executionId);
+        var viewNode = ExecutionViewMapper.MapNodes(graphJson).Single(node => node.NodeName == "flow.query");
+
+        // Assert
+        using (var document = JsonDocument.Parse(graphJson))
+        {
+            var graphNode = document.RootElement.GetProperty("nodes").EnumerateArray()
+                .Single(node => node.GetProperty("nodeName").GetString() == "flow.query");
+            Assert.Equal("action.binding.rejected", graphNode.GetProperty("failure").GetProperty("code").GetString());
+        }
+
+        Assert.Equal("FAILED", viewNode.Status);
+        Assert.Equal("action.binding.rejected", viewNode.Failure!.Code);
+        Assert.Empty(viewNode.Failure.Arguments);
+        Assert.DoesNotContain("Bindings are not available", graphJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("order-page-size", graphJson, StringComparison.Ordinal);
     }
 
     /// <summary>入れ子 workflow の公式サンプル YAML が nodes としてコンパイルできる。</summary>

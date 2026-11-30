@@ -61,6 +61,19 @@ export type ExecutionGraphNodeDTO = {
   canceledByExecution?: boolean;
   /** 条件遷移の診断。 */
   conditionRouting?: unknown;
+  /** Failed のノードの失敗理由（公開コードと許可引数）。理由の無いノードと過去のグラフには無い。 */
+  failure?: unknown;
+};
+
+/**
+ * ノードの失敗理由。Engine が Node に残した公開コード（`action.*`）と、許可した引数（識別子だけ）。
+ * 例外の本文は含まない。表示文はコードから i18n 辞書で引く。
+ */
+export type NodeFailureDTO = {
+  /** 公開コード（例: `action.binding.unavailable`）。HTTP の `error.code` とは別の一覧。 */
+  code: string;
+  /** 許可した引数（`slot`・`bindingName` など）。値は識別子で、シークレットや入力値ではない。 */
+  arguments: Readonly<Record<string, string>>;
 };
 
 /** v2: GET /v1/executions/:id/graph の辺（C# ExecutionEdge）。 */
@@ -121,6 +134,8 @@ export type ExecutionNodeDTO = {
   output?: unknown;
   /** 条件遷移の診断。 */
   conditionRouting?: unknown;
+  /** 失敗理由（公開コードと許可引数）。GET /graph のノードに `failure` があるときだけ。 */
+  failure?: NodeFailureDTO;
   /** 失敗の情報。無ければ null。 */
   error?: { message?: string } | null;
   /** キャンセルの理由。無ければ null。 */

@@ -122,6 +122,25 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
     failure: {
       title: "失敗情報",
       noMessage: "（メッセージなし）",
+      code: (code: string) => `コード: ${code}`,
+      unknown: "失敗しました。",
+      actionFailed: "アクションの実行に失敗しました。",
+      bindingRejected: "このアクションは同じプロセスで動くため、アクションバインディングを渡せません。",
+      bindingUnavailable: (slot: string | null, bindingName: string | null) => {
+        if (slot != null && bindingName != null) {
+          return `アクションバインディング「${bindingName}」（スロット ${slot}）を使えませんでした。存在するか、このアクションに許可されているかを確かめてください。`;
+        }
+        if (slot != null) {
+          return `スロット ${slot} のアクションバインディングを使えませんでした。存在するか、このアクションに許可されているかを確かめてください。`;
+        }
+        return "アクションバインディングを使えませんでした。存在するか、このアクションに許可されているかを確かめてください。";
+      },
+      hostNotConfigured: "アクションを動かすホストが設定されていません。",
+      hostBusy: "アクションを動かすホストに空きが無く、時間内に実行できませんでした。",
+      hostUnavailable: "アクションを動かすホストに接続できませんでした。",
+      timeout: "アクションの実行が時間切れになりました。",
+      notFound: "アクションが見つからないか、このテナントでは使えません。",
+      sandboxNotConfigured: "アクションを隔離して動かす環境が設定されていません。",
     },
     trace: {
       startedAt: (formattedInstant: string) => `開始: ${formattedInstant}`,

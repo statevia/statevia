@@ -1,6 +1,7 @@
 "use client";
 
 import type { ExecutionNodeDTO } from "../types";
+import { describeNodeFailure } from "../lib/nodeFailureText";
 import { formatExecutionDuration, formatExecutionInstant } from "@/shared/lib/dateTime";
 import { useLocale, useUiText } from "@/shared/i18n/uiTextContext";
 
@@ -95,6 +96,24 @@ export function NodeDetailTraceSection({
   );
 }
 
+/** 失敗情報の本文。公開コードがあれば辞書の文とコード、無ければ従来のメッセージ（または「メッセージなし」）。 */
+function NodeFailureBody({ node }: Readonly<{ node: ExecutionNodeDTO }>) {
+  const uiText = useUiText();
+  const failureText = uiText.nodeDetail.failure;
+  if (node.failure != null) {
+    return (
+      <>
+        <div className="wrap-break-word">{describeNodeFailure(node.failure, failureText)}</div>
+        <div className="mt-0.5 font-mono text-[10px] opacity-80">{failureText.code(node.failure.code)}</div>
+      </>
+    );
+  }
+  if (node.error?.message != null && node.error.message !== "") {
+    return <div className="wrap-break-word">{node.error.message}</div>;
+  }
+  return <div className="opacity-80">{failureText.noMessage}</div>;
+}
+
 type NodeDetailStatusPanelsProps = {
   node: ExecutionNodeDTO;
   isWaiting: boolean;
@@ -140,11 +159,7 @@ export function NodeDetailStatusPanels({
         <div className="mt-2 rounded-lg border p-2 border-md-error/40 bg-md-error-container text-md-on-error-container dark:bg-[color-mix(in_srgb,var(--md-sys-color-error-container)_30%,transparent)]">
           <div className="font-medium">{uiText.nodeDetail.failure.title}</div>
           <div className="mt-1">
-            {node.error?.message != null && node.error.message !== "" ? (
-              <div className="wrap-break-word">{node.error.message}</div>
-            ) : (
-              <div className="opacity-80">{uiText.nodeDetail.failure.noMessage}</div>
-            )}
+            <NodeFailureBody node={node} />
           </div>
         </div>
       )}
