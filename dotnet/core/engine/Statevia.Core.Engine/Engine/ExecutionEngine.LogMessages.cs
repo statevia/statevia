@@ -36,6 +36,10 @@ public sealed partial class ExecutionEngine
 
         // 例外インスタンスは渡さない。渡すとプロバイダが ToString() で本文（Message）を書くため（U1: 型名とスタックだけ）。
         [LoggerMessage(EventId = 50008, Level = LogLevel.Error, Message = "State execute failed ExecutionId={ExecutionId} StateName={StateName} NodeId={NodeId} FailureCode={FailureCode} ErrorType={ErrorType} InnerErrorTypes={InnerErrorTypes} StackTrace={StackTrace}")]
+        [System.Diagnostics.CodeAnalysis.SuppressMessage(
+            "Major Code Smell",
+            "S107:Methods should not have too many parameters",
+            Justification = "LoggerMessage のテンプレートはプレースホルダごとに引数が必要。")]
         public static partial void StateExecuteFailed(ILogger logger, string executionId, string stateName, string nodeId, string failureCode, string errorType, string innerErrorTypes, string stackTrace);
 
         [LoggerMessage(EventId = 50009, Level = LogLevel.Information, Message = "Execution completed ExecutionId={ExecutionId} DefinitionName={DefinitionName}")]
