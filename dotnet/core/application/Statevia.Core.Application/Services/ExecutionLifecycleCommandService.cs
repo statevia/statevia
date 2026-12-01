@@ -83,9 +83,6 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <summary>スケジュール発火の <see cref="CommandRequestContext.Method"/>。</summary>
     private const string SchedulerRequestMethod = "SCHEDULER";
 
-    /// <summary>スケジュール発火で <c>event_store.actor_kind</c> に残す値。</summary>
-    private const string SchedulerActorKind = "scheduler";
-
     /// <summary>
     /// 実行を開始する。HTTP 受理時は work queue へ enqueue、Worker / 同期経路は同一プロセスで Engine を起動する。
     /// </summary>
@@ -1400,7 +1397,7 @@ internal sealed class ExecutionLifecycleCommandService(
             return default;
         }
 
-        return new ScheduleStartActor(SchedulerActorKind, scheduleId.ToString("D"));
+        return new ScheduleStartActor(AuditActorKinds.Scheduler, scheduleId.ToString("D"));
     }
 
     /// <summary>WorkflowStarted に残す主体。</summary>

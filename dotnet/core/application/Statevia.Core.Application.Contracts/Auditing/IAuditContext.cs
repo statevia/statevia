@@ -1,0 +1,20 @@
+namespace Statevia.Core.Application.Contracts.Auditing;
+
+/// <summary>今の要求から、監査に残す Actor と相関 ID を取る。</summary>
+/// <remarks>
+/// Actor はテナント文脈の Principal から決め、Principal が無ければ system にする。相関 ID は HTTP の TraceId で、
+/// クライアントが渡すヘッダーを優先して決まる値なので、記録をまとめる目印に使い、本人確認には使わない。
+/// Worker など HTTP の外では相関 ID は <see langword="null"/>。
+/// </remarks>
+public interface IAuditContext
+{
+    /// <summary>今の要求の Actor を返す。</summary>
+    /// <param name="cancellationToken">キャンセル トークン。</param>
+    /// <returns>Principal があればその種類に応じたユーザーか ServiceAccount の Actor。無ければ system。</returns>
+    /// <exception cref="InvalidOperationException">テナント文脈の Principal が見つからないとき。</exception>
+    Task<AuditActor> ResolveActorAsync(CancellationToken cancellationToken);
+
+    /// <summary>今の要求の相関 ID を返す。</summary>
+    /// <returns>HTTP の TraceId。HTTP の外では <see langword="null"/>。</returns>
+    string? GetCorrelationId();
+}

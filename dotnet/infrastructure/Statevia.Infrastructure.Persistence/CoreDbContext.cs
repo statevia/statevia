@@ -147,6 +147,10 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string SmtpUser = "smtp_user";
         public const string PasswordProtected = "password_protected";
         public const string DefaultFrom = "default_from";
+        public const string AuditRecordId = "audit_record_id";
+        public const string Operation = "operation";
+        public const string TargetKind = "target_kind";
+        public const string TargetId = "target_id";
     }
 
     private static class ColumnTypes
@@ -248,6 +252,9 @@ internal class CoreDbContext : DbContext, ICoreDatabase
 
     /// <summary>テナントの Action 変数とシークレット。</summary>
     public DbSet<TenantActionBindingRow> TenantActionBindings => Set<TenantActionBindingRow>();
+
+    /// <summary>管理操作の監査記録（append-only）。</summary>
+    public DbSet<AuditRecordRow> AuditRecords => Set<AuditRecordRow>();
 
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -593,6 +600,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
 
         ConfigureScheduleEntities(modelBuilder);
         ConfigurePrincipalResourceGrants(modelBuilder);
+        ConfigureAuditRecords(modelBuilder);
 
         ConfigureTenantScopedFilters(modelBuilder);
         ConfigureSecurityEntities(modelBuilder);
@@ -709,6 +717,37 @@ internal class CoreDbContext : DbContext, ICoreDatabase
     }
 
     /// <summary>
+    /// 管理操作の監査記録。テナントと連番の索引で、テナント内を連番順に読めるようにする。
+    /// </summary>
+    private static void ConfigureAuditRecords(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AuditRecordRow>(e =>
+        {
+            e.ToTable("audit_records");
+            e.HasKey(x => x.AuditRecordId);
+            e.Property(x => x.AuditRecordId).HasColumnName(Columns.AuditRecordId);
+            e.Property(x => x.TenantId).HasColumnName(Columns.TenantId);
+            e.Property(x => x.Seq).HasColumnName(Columns.Seq).UseIdentityByDefaultColumn();
+            e.Property(x => x.OccurredAt).HasColumnName(Columns.OccurredAt);
+            e.Property(x => x.ActorKind).HasMaxLength(32).HasColumnName(Columns.ActorKind);
+            e.Property(x => x.ActorId).HasMaxLength(256).HasColumnName(Columns.ActorId);
+            e.Property(x => x.CorrelationId).HasMaxLength(256).HasColumnName(Columns.CorrelationId);
+            e.Property(x => x.Operation).HasMaxLength(128).HasColumnName(Columns.Operation);
+            e.Property(x => x.TargetKind).HasMaxLength(64).HasColumnName(Columns.TargetKind);
+            e.Property(x => x.TargetId).HasMaxLength(256).HasColumnName(Columns.TargetId);
+            e.Property(x => x.ProjectId).HasColumnName(Columns.ProjectId);
+            e.Property(x => x.PayloadJson).HasColumnType(ColumnTypes.Jsonb).HasColumnName(Columns.PayloadJson);
+            e.Property(x => x.SchemaVersion).HasColumnName(Columns.SchemaVersion);
+            e.HasIndex(x => x.Seq).IsUnique();
+            e.HasIndex(x => new { x.TenantId, x.Seq });
+            e.HasOne<TenantRow>()
+                .WithMany()
+                .HasForeignKey(x => x.TenantId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    /// <summary>
     /// テナントスコープ行は <see cref="ITenantContext.TenantId"/> のみで fail-closed フィルタする。
     /// </summary>
     private void ConfigureTenantScopedFilters(ModelBuilder modelBuilder) =>
@@ -721,7 +760,14 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         ConfigureSecurityTenantIdEntityFilters(modelBuilder);
         ConfigureNotificationSmtpTenantIdEntityFilter(modelBuilder);
         ConfigureActionBindingTenantIdEntityFilter(modelBuilder);
+        ConfigureAuditRecordTenantIdEntityFilter(modelBuilder);
     }
+
+    /// <summary>audit_records のテナント query filter。別テナントの監査記録を読ませない。</summary>
+    private void ConfigureAuditRecordTenantIdEntityFilter(ModelBuilder modelBuilder) =>
+        modelBuilder.Entity<AuditRecordRow>().HasQueryFilter(e =>
+            !_queryFilterOptions.IsEnabled ||
+            (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
 
     private void ConfigureCoreTenantIdEntityFilters(ModelBuilder modelBuilder)
     {
