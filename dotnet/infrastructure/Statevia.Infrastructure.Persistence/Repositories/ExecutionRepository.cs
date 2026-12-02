@@ -5,6 +5,14 @@ namespace Statevia.Infrastructure.Persistence.Repositories;
 /// <summary><see cref="IExecutionRepository"/> の EF Core 実装。<c>executions</c> と <c>execution_graph_snapshots</c> を読み書きする。</summary>
 internal sealed class ExecutionRepository : IExecutionRepository
 {
+    /// <summary>終端の投影 status。<see cref="ExecutionProjectionStatuses.IsTerminal"/> と同じ集合を SQL の条件へ渡すために配列で持つ。</summary>
+    private static readonly string[] TerminalProjectionStatuses =
+    [
+        ExecutionProjectionStatuses.Completed,
+        ExecutionProjectionStatuses.Cancelled,
+        ExecutionProjectionStatuses.Failed
+    ];
+
     /// <inheritdoc />
     public Task<ExecutionRow?> GetByIdAsync(ICoreUnitOfWork uow, Guid tenantId, Guid executionId, CancellationToken ct) =>
         uow.GetDb().Executions.AsNoTracking()
@@ -114,9 +122,13 @@ internal sealed class ExecutionRepository : IExecutionRepository
     /// <inheritdoc />
     /// <remarks>
     /// <para>status は <c>ExecuteUpdate</c>（テナント query filter を無視する。Worker など未解決テナントでも ID 指定更新できるようにする）。</para>
-    /// <para>snapshot は Ordinal 比較で未変化なら UPDATE しない（TOAST 回避）。</para>
-    /// <para>変化した graph は終端時も含めて必ず書く。</para>
-    /// <para>明示の Cancel 以外で終端 status を Running に戻さない。graph も逆行しない。</para>
+    /// <para>明示の Cancel 以外で <c>Running</c> を書くときは、「終端でない行だけ」の条件を UPDATE 自体に含める。
+    /// 読んでから書く判定にすると、READ COMMITTED では判定のあとにコミットした終端の投影を遅れた <c>Running</c> が上書きする
+    /// （投影キューと checkpoint の persist が並行するときに起きる）。PostgreSQL は行ロックを待ったあと条件を最新の行で評価し直すので、
+    /// 条件つき UPDATE なら並行しても終端を戻さない。</para>
+    /// <para>条件に合わず status を更新しなかったときは graph も書かない。status と graph の組を逆行させない。</para>
+    /// <para>status の UPDATE で executions の行ロックを取ってから snapshot を読むので、同じ実行への投影の書き込みはこの行ロックで直列になる。</para>
+    /// <para>snapshot は Ordinal 比較で未変化なら UPDATE しない（TOAST 回避）。変化した graph は終端時も含めて必ず書く。</para>
     /// </remarks>
     public async Task UpdateExecutionAndSnapshotAsync(
         ICoreUnitOfWork uow,
@@ -129,18 +141,31 @@ internal sealed class ExecutionRepository : IExecutionRepository
         var db = uow.GetDb();
         var now = DateTime.UtcNow;
 
-        var currentStatus = await db.Executions
+        var guardsTerminal = cancelRequested is null
+            && string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal);
+        var target = db.Executions
             .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(x => x.ExecutionId == executionId)
-            .Select(x => (string?)x.Status)
-            .FirstOrDefaultAsync(ct)
-            .ConfigureAwait(false);
-        var rejectRunningOverTerminal = cancelRequested is null
-            && string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
-            && currentStatus is not null
-            && ExecutionProjectionStatuses.IsTerminal(currentStatus);
-        if (rejectRunningOverTerminal)
+            .Where(x => x.ExecutionId == executionId);
+        if (guardsTerminal)
+            target = target.Where(x => !TerminalProjectionStatuses.Contains(x.Status));
+
+        var updatedRows = cancelRequested is { } cancel
+            ? await target
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(x => x.Status, status)
+                        .SetProperty(x => x.UpdatedAt, now)
+                        .SetProperty(x => x.CancelRequested, cancel),
+                    ct)
+                .ConfigureAwait(false)
+            : await target
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(x => x.Status, status)
+                        .SetProperty(x => x.UpdatedAt, now),
+                    ct)
+                .ConfigureAwait(false);
+        if (guardsTerminal && updatedRows == 0)
             return;
 
         var snapshot = await db.ExecutionGraphSnapshots
@@ -152,31 +177,6 @@ internal sealed class ExecutionRepository : IExecutionRepository
             snapshot.GraphJson = graphJson;
             snapshot.UpdatedAt = now;
         }
-
-        if (cancelRequested is { } cancel)
-        {
-            await db.Executions
-                .IgnoreQueryFilters()
-                .Where(x => x.ExecutionId == executionId)
-                .ExecuteUpdateAsync(
-                    setters => setters
-                        .SetProperty(x => x.Status, status)
-                        .SetProperty(x => x.UpdatedAt, now)
-                        .SetProperty(x => x.CancelRequested, cancel),
-                    ct)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        await db.Executions
-            .IgnoreQueryFilters()
-            .Where(x => x.ExecutionId == executionId)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(x => x.Status, status)
-                    .SetProperty(x => x.UpdatedAt, now),
-                ct)
-            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />
