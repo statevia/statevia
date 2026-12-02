@@ -85,6 +85,9 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
         {
             var leaseOwnerOrdinal = reader.GetOrdinal("lease_owner");
             var leaseUntilOrdinal = reader.GetOrdinal("lease_until");
+            var actorKindOrdinal = reader.GetOrdinal("actor_kind");
+            var actorIdOrdinal = reader.GetOrdinal("actor_id");
+            var correlationIdOrdinal = reader.GetOrdinal("correlation_id");
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 items.Add(new ExecutionWorkItemRow
@@ -101,7 +104,16 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
                         ? null
                         : reader.GetDateTime(leaseUntilOrdinal),
                     Attempts = reader.GetInt32(reader.GetOrdinal("attempts")),
-                    CreatedAt = reader.GetDateTime(reader.GetOrdinal("created_at"))
+                    CreatedAt = reader.GetDateTime(reader.GetOrdinal("created_at")),
+                    ActorKind = await reader.IsDBNullAsync(actorKindOrdinal, ct).ConfigureAwait(false)
+                        ? null
+                        : reader.GetString(actorKindOrdinal),
+                    ActorId = await reader.IsDBNullAsync(actorIdOrdinal, ct).ConfigureAwait(false)
+                        ? null
+                        : reader.GetString(actorIdOrdinal),
+                    CorrelationId = await reader.IsDBNullAsync(correlationIdOrdinal, ct).ConfigureAwait(false)
+                        ? null
+                        : reader.GetString(correlationIdOrdinal)
                 });
             }
         }

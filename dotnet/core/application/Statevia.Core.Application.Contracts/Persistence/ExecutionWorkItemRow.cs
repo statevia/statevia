@@ -48,4 +48,16 @@ public sealed class ExecutionWorkItemRow
 
     /// <summary>作成 UTC 時刻。</summary>
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>
+    /// 受け付けた操作の Actor の種類（<see cref="Statevia.Core.Application.Contracts.Auditing.AuditActorKinds"/>）。
+    /// Worker はここから監査イベントの Actor を組み立てる。null なら system とみなす。
+    /// </summary>
+    public string? ActorKind { get; set; }
+
+    /// <summary>受け付けた操作の Actor の ID。無ければ null。</summary>
+    public string? ActorId { get; set; }
+
+    /// <summary>受け付けた要求の相関 ID（HTTP の TraceId）。HTTP の外で積んだ項目では null。</summary>
+    public string? CorrelationId { get; set; }
 }

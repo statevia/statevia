@@ -103,6 +103,61 @@ public sealed class AuditContextTests
         Assert.Null(correlationId);
     }
 
+    /// <summary>要求の文脈に Actor と相関 ID の指定があれば、Principal を引かずにそれを返す。</summary>
+    [Fact]
+    public async Task ResolveOriginAsync_ReturnsRequestContextOrigin_WhenSpecified()
+    {
+        // Arrange
+        var context = CreateContext(PrincipalId, new MissingPrincipalDataAccess());
+        var specified = new AuditOrigin(AuditActor.ForScheduler(PrincipalId), "trace-specified");
+
+        // Act
+        var origin = await context.ResolveOriginAsync(
+            new CommandRequestContext("SCHEDULER", "/v1/schedules/x/fires", AuditOrigin: specified),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(specified, origin);
+    }
+
+    /// <summary>要求の文脈に指定が無ければ、今の要求の Actor と相関 ID を返す。</summary>
+    [Fact]
+    public async Task ResolveOriginAsync_ResolvesFromCurrentRequest_WhenNotSpecified()
+    {
+        // Arrange
+        var context = CreateContext(PrincipalId, new TypedPrincipalDataAccess(PrincipalType.User), correlationId: "trace-req");
+
+        // Act
+        var origin = await context.ResolveOriginAsync(
+            new CommandRequestContext("POST", "/v1/executions"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new AuditOrigin(AuditActor.ForUser(PrincipalId), "trace-req"), origin);
+    }
+
+    /// <summary>永続化した Actor の種類が空なら、相関 ID を保ったまま system として組み立てる。</summary>
+    [Fact]
+    public void FromPersisted_ReturnsSystem_WhenActorKindIsNull()
+    {
+        // Act
+        var origin = AuditOrigin.FromPersisted(actorKind: null, actorId: null, correlationId: "trace-1");
+
+        // Assert
+        Assert.Equal(new AuditOrigin(AuditActor.System, "trace-1"), origin);
+    }
+
+    /// <summary>永続化した Actor の種類と ID があれば、そのまま組み立てる。</summary>
+    [Fact]
+    public void FromPersisted_ReturnsPersistedActor_WhenActorKindIsPresent()
+    {
+        // Act
+        var origin = AuditOrigin.FromPersisted(AuditActorKinds.ServiceAccount, "sa-1", correlationId: null);
+
+        // Assert
+        Assert.Equal(new AuditOrigin(new AuditActor(AuditActorKinds.ServiceAccount, "sa-1"), null), origin);
+    }
+
     private sealed class FixedCorrelationIdAccessor(string correlationId) : ICorrelationIdAccessor
     {
         public string GetCorrelationId() => correlationId;

@@ -291,7 +291,8 @@ public sealed class PublishActionStateTests
             new DefaultIdGenerator(),
             new AllowAllRuntimePermissionAuthorization(),
             workerContext,
-            NullLogger<EventIngressService>.Instance);
+            NullLogger<EventIngressService>.Instance,
+            new FixedAuditContext());
         return new PublishActionState(BuildScopeFactory(ingress));
     }
 

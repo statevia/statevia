@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Auditing;
+
 namespace Statevia.Core.Application.Contracts.Persistence;
 
 /// <summary>
@@ -5,11 +7,12 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// </summary>
 public interface IEventStoreRepository
 {
-    /// <summary>イベントを追記する。主体は未設定のままにする。</summary>
+    /// <summary>Actor と相関 ID を付けてイベントを追記する。</summary>
     /// <param name="uow">書き込み単位。</param>
     /// <param name="executionId">対象実行。</param>
     /// <param name="eventType">イベント種別。</param>
     /// <param name="payloadJson">ペイロード JSON。無いときは null。</param>
+    /// <param name="origin">監査イベントに残す Actor と相関 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>追記が終わると完了するタスク。</returns>
     Task AppendAsync(
@@ -17,24 +20,7 @@ public interface IEventStoreRepository
         Guid executionId,
         EventStoreEventType eventType,
         string? payloadJson,
-        CancellationToken ct = default);
-
-    /// <summary>主体付きでイベントを追記する。</summary>
-    /// <param name="uow">書き込み単位。</param>
-    /// <param name="executionId">対象実行。</param>
-    /// <param name="eventType">イベント種別。</param>
-    /// <param name="payloadJson">ペイロード JSON。無いときは null。</param>
-    /// <param name="actorKind">主体種別。スケジュール発火の開始では <c>scheduler</c>。未設定時は null。</param>
-    /// <param name="actorId">主体 ID。スケジュール発火ではスケジュール ID。未設定時は null。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>追記が終わると完了するタスク。</returns>
-    Task AppendAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        EventStoreEventType eventType,
-        string? payloadJson,
-        string? actorKind,
-        string? actorId,
+        AuditOrigin origin,
         CancellationToken ct = default);
 
     /// <summary>クライアントイベント ID から決まるイベント ID が未登録のときだけ、監査イベントを次の seq で追記する。</summary>
@@ -43,6 +29,7 @@ public interface IEventStoreRepository
     /// <param name="clientEventId">クライアントイベント ID。</param>
     /// <param name="eventType">監査イベントの種別。</param>
     /// <param name="payloadJson">ペイロードの JSON。無ければ null。</param>
+    /// <param name="origin">監査イベントに残す Actor と相関 ID。</param>
     /// <param name="cancellationToken">キャンセル トークン。</param>
     /// <returns>追記したら <see langword="true"/>。同じクライアントイベント ID の監査イベントが既にあれば <see langword="false"/>。</returns>
     Task<bool> TryAppendIfAbsentByClientEventAsync(
@@ -51,6 +38,7 @@ public interface IEventStoreRepository
         Guid clientEventId,
         EventStoreEventType eventType,
         string? payloadJson,
+        AuditOrigin origin,
         CancellationToken cancellationToken);
 
     /// <summary>指定 seq より後の監査イベントを seq の昇順で返す。</summary>

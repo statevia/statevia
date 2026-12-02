@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Services;
+
 namespace Statevia.Core.Application.Contracts.Auditing;
 
 /// <summary>今の要求から、監査に残す Actor と相関 ID を取る。</summary>
@@ -17,4 +19,20 @@ public interface IAuditContext
     /// <summary>今の要求の相関 ID を返す。</summary>
     /// <returns>HTTP の TraceId。HTTP の外では <see langword="null"/>。</returns>
     string? GetCorrelationId();
+
+    /// <summary>今の要求の Actor と相関 ID を組にして返す。</summary>
+    /// <param name="cancellationToken">キャンセル トークン。</param>
+    /// <returns>Actor と相関 ID。</returns>
+    /// <exception cref="InvalidOperationException">テナント文脈の Principal が見つからないとき。</exception>
+    Task<AuditOrigin> ResolveOriginAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 実行の Command の Actor と相関 ID を返す。要求の文脈に <see cref="CommandRequestContext.AuditOrigin"/> があればそれを使い、
+    /// 無ければ今の要求から決める。
+    /// </summary>
+    /// <param name="requestContext">実行の Command の要求の文脈。</param>
+    /// <param name="cancellationToken">キャンセル トークン。</param>
+    /// <returns>Actor と相関 ID。</returns>
+    /// <exception cref="InvalidOperationException">テナント文脈の Principal が見つからないとき。</exception>
+    Task<AuditOrigin> ResolveOriginAsync(CommandRequestContext requestContext, CancellationToken cancellationToken);
 }

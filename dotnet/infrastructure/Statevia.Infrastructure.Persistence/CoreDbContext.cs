@@ -552,6 +552,9 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.LeaseUntil).HasColumnName(Columns.LeaseUntil);
             e.Property(x => x.Attempts).HasColumnName(Columns.Attempts);
             e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
+            e.Property(x => x.ActorKind).HasMaxLength(32).HasColumnName(Columns.ActorKind);
+            e.Property(x => x.ActorId).HasMaxLength(256).HasColumnName(Columns.ActorId);
+            e.Property(x => x.CorrelationId).HasMaxLength(256).HasColumnName(Columns.CorrelationId);
             e.HasIndex(x => new { x.AvailableAt, x.LeaseUntil });
             e.HasOne<ExecutionRow>()
                 .WithMany()

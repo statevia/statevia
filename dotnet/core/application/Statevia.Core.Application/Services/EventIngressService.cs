@@ -23,6 +23,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="runtimeAuth">Runtime permission 認可。</param>
 /// <param name="tenantContext">現在テナント文脈。</param>
 /// <param name="logger">集合配送のログ。</param>
+/// <param name="auditContext">HTTP 入口の Actor と相関 ID。Resume ワークの列に写し、Worker が EventPublished に残す。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -36,7 +37,8 @@ internal sealed class EventIngressService(
     IIdGenerator idGenerator,
     IRuntimePermissionAuthorization runtimeAuth,
     ITenantContextAccessor tenantContext,
-    ILogger<EventIngressService> logger) : IEventIngressService
+    ILogger<EventIngressService> logger,
+    IAuditContext auditContext) : IEventIngressService
 {
     /// <summary>HTTP 入口のログ上の名前。</summary>
     private const string HttpOrigin = "http";
@@ -63,7 +65,13 @@ internal sealed class EventIngressService(
         if (tenantContext.PrincipalId is not { } callerPrincipalId)
             throw new UnauthorizedException("Authentication required.", ApiErrorCodes.Unauthorized);
 
-        await DispatchInScopeAsync(tenantId, topic, key, callerPrincipalId, HttpOrigin, ct).ConfigureAwait(false);
+        var auditOrigin = await auditContext.ResolveOriginAsync(ct).ConfigureAwait(false);
+        await DispatchInScopeAsync(
+                new DispatchScope(tenantId, callerPrincipalId, HttpOrigin, auditOrigin, PublishingExecutionId: null),
+                topic,
+                key,
+                ct)
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -92,7 +100,19 @@ internal sealed class EventIngressService(
             return;
         }
 
-        await DispatchInScopeAsync(tenantId, topic, key, starterPrincipalId, ExecutionOrigin, ct).ConfigureAwait(false);
+        // 人の操作ではないので Actor は system にする（定期実行が run-as ではなく scheduler を残すのと同じ）。
+        // 発行した実行は Resume ワークに載せ、受け側の EventPublished のペイロードに残す。
+        await DispatchInScopeAsync(
+                new DispatchScope(
+                    tenantId,
+                    starterPrincipalId,
+                    ExecutionOrigin,
+                    AuditOrigin.System,
+                    publishingExecutionId),
+                topic,
+                key,
+                ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>発行した実行の Snapshot から開始者を読む。</summary>
@@ -115,22 +135,34 @@ internal sealed class EventIngressService(
         return snapshot.StartedByPrincipalId;
     }
 
+    /// <summary>集合配送 1 回分の入口の情報。</summary>
+    /// <param name="TenantId">テナント。</param>
+    /// <param name="EvaluatedPrincipalId">範囲を判定する Principal。</param>
+    /// <param name="Origin">ログ上の入口の名前。</param>
+    /// <param name="AuditOrigin">Resume ワークの列に写す Actor と相関 ID。</param>
+    /// <param name="PublishingExecutionId"><c>event.publish</c> で発行した実行。HTTP 入口では null。</param>
+    private sealed record DispatchScope(
+        Guid TenantId,
+        Guid EvaluatedPrincipalId,
+        string Origin,
+        AuditOrigin AuditOrigin,
+        Guid? PublishingExecutionId);
+
     /// <summary>判定する Principal の範囲に入る購読だけ Resume ワークを積む。</summary>
-    /// <param name="tenantId">テナント。</param>
+    /// <param name="scope">入口の情報。</param>
     /// <param name="topic">トピック（未正規化）。</param>
     /// <param name="key">key（未正規化）。</param>
-    /// <param name="evaluatedPrincipalId">範囲を判定する Principal。</param>
-    /// <param name="origin">ログ上の入口の名前。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>enqueue が終わると完了するタスク。</returns>
     private async Task DispatchInScopeAsync(
-        Guid tenantId,
+        DispatchScope scope,
         string topic,
         string key,
-        Guid evaluatedPrincipalId,
-        string origin,
         CancellationToken ct)
     {
+        var tenantId = scope.TenantId;
+        var evaluatedPrincipalId = scope.EvaluatedPrincipalId;
+        var origin = scope.Origin;
         var normalizedTopic = topic.Trim();
         var normalizedKey = NormalizeKey(key);
 
@@ -163,11 +195,15 @@ internal sealed class EventIngressService(
                     new ExecutionResumeWorkItemPayload(
                         ExecutionResumeWorkItemModes.Event,
                         match.NodeId,
-                        match.ResumeEventName),
+                        match.ResumeEventName,
+                        PublishingExecutionId: scope.PublishingExecutionId),
                     ExecutionWorkItemPayloadJson.Options),
                 AvailableAt = now,
                 Attempts = 0,
-                CreatedAt = now
+                CreatedAt = now,
+                ActorKind = scope.AuditOrigin.Actor.Kind,
+                ActorId = scope.AuditOrigin.Actor.Id,
+                CorrelationId = scope.AuditOrigin.CorrelationId
             })
             .ToList();
 

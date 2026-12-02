@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Scheduling;
 using Statevia.Core.Application.Scheduling;
 using Statevia.Core.Application.Services;
@@ -36,6 +37,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
         Assert.Equal("SCHEDULER", executions.LastContext?.Method);
         Assert.Equal($"/v1/schedules/{scheduleId:D}/fires", executions.LastContext?.Path);
         Assert.Equal(scheduleId, executions.LastContext?.ScheduleId);
+        Assert.Equal(new AuditOrigin(AuditActor.ForScheduler(scheduleId), null), executions.LastContext?.AuditOrigin);
         Assert.Equal($"{scheduleId:N}:{SlotUtc:o}", executions.LastIdempotencyKey);
         await using var verify = db.Factory.CreateDbContext();
         var schedule = await verify.ExecutionSchedules.IgnoreQueryFilters().SingleAsync();
@@ -270,6 +272,9 @@ public sealed class ExecutionScheduleDispatchServiceTests
         Assert.Equal("SCHEDULER", executions.LastContext?.Method);
         Assert.Equal($"/v1/schedules/{scheduleId:D}/run", executions.LastContext?.Path);
         Assert.Equal(scheduleId, executions.LastContext?.ScheduleId);
+        Assert.Equal(
+            new AuditOrigin(AuditActor.ForScheduler(scheduleId), FixedAuditContext.DefaultOrigin.CorrelationId),
+            executions.LastContext?.AuditOrigin);
         await using var verify = db.Factory.CreateDbContext();
         var schedule = await verify.ExecutionSchedules.IgnoreQueryFilters().SingleAsync();
         Assert.Equal(SlotUtc, schedule.NextFireAt);
@@ -573,7 +578,8 @@ public sealed class ExecutionScheduleDispatchServiceTests
             new DefaultIdGenerator(),
             new ExecutionScheduleFireSupport(
                 NullLogger<ExecutionScheduleFireSupport>.Instance,
-                actionTimeout ?? EffectiveActionTimeoutSettings.PlatformDefault));
+                actionTimeout ?? EffectiveActionTimeoutSettings.PlatformDefault),
+            new FixedAuditContext());
     }
 
     private sealed class SingleDefinitionGrantStore(Guid principalId, Guid definitionId) : IPrincipalResourceGrantStore

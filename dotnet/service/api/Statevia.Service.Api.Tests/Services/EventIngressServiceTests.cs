@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
@@ -37,6 +38,59 @@ public sealed class EventIngressServiceTests
         Assert.Equal(ExecutionResumeWorkItemModes.Event, payload.Mode);
         Assert.Equal("WaitNode", payload.NodeId);
         Assert.Equal("statevia.event.subscribe.0", payload.EventName);
+    }
+
+    /// <summary>HTTP 入口は、呼び出し元の Actor と相関 ID を Resume ワークの列に写し、発行した実行は空にする。</summary>
+    [Fact]
+    public async Task PublishAsync_CopiesCallerAuditOriginToWorkItem()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var member = await SeedProjectMemberAsync(db, ProjectAccessRole.Executor);
+        var harness = CreateHarness(db, CallerContext(member.PrincipalId));
+        await SeedSubscriptionAsync(db, Guid.NewGuid(), member.DefinitionId, "WaitNode", "audit.topic", "k1", "statevia.event.subscribe.0", DateTime.UtcNow);
+
+        // Act
+        await harness.Service.PublishAsync("audit.topic", "k1", CancellationToken.None);
+
+        // Assert
+        var item = Assert.Single(harness.WorkQueue.Items);
+        Assert.Equal(
+            FixedAuditContext.DefaultOrigin,
+            AuditOrigin.FromPersisted(item.ActorKind, item.ActorId, item.CorrelationId));
+        var payload = JsonSerializer.Deserialize<ExecutionResumeWorkItemPayload>(
+            item.Payload,
+            ExecutionWorkItemPayloadJson.Options);
+        Assert.NotNull(payload);
+        Assert.Null(payload.PublishingExecutionId);
+    }
+
+    /// <summary>event.publish は Actor を system にし、発行した実行を Resume ワークのペイロードに載せる。</summary>
+    [Fact]
+    public async Task PublishFromExecutionAsync_RecordsSystemAndPublishingExecutionOnWorkItem()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var starter = await SeedProjectMemberAsync(db, ProjectAccessRole.Executor);
+        var harness = CreateHarness(db, WorkerContext(), new FixedUserPrincipalDataAccess(starter.PrincipalId, TestTenantIds.T1TenantId));
+        var now = DateTime.UtcNow;
+        var publishingExecution = Guid.NewGuid();
+        await SeedExecutionAsync(db, publishingExecution, starter.DefinitionId, now, TestTenantIds.T1TenantId, starter.PrincipalId);
+        await SeedSubscriptionAsync(db, Guid.NewGuid(), starter.DefinitionId, "wait-a", "audit.publish", "k1", "statevia.event.subscribe.0", now);
+
+        // Act
+        await harness.Service.PublishFromExecutionAsync(publishingExecution, "audit.publish", "k1", CancellationToken.None);
+
+        // Assert
+        var item = Assert.Single(harness.WorkQueue.Items);
+        Assert.Equal(AuditActorKinds.System, item.ActorKind);
+        Assert.Null(item.ActorId);
+        Assert.Null(item.CorrelationId);
+        var payload = JsonSerializer.Deserialize<ExecutionResumeWorkItemPayload>(
+            item.Payload,
+            ExecutionWorkItemPayloadJson.Options);
+        Assert.NotNull(payload);
+        Assert.Equal(publishingExecution, payload.PublishingExecutionId);
     }
 
     /// <summary>key 省略・空白は空文字として照合する。</summary>
@@ -344,7 +398,8 @@ public sealed class EventIngressServiceTests
             new DefaultIdGenerator(),
             runtimeAuth ?? new AllowAllRuntimePermissionAuthorization(),
             tenantContext,
-            logger);
+            logger,
+            new FixedAuditContext());
         return new Harness(service, workQueue, logger);
     }
 

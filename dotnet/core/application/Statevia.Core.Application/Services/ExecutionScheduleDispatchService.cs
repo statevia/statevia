@@ -19,6 +19,11 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executor">claim と skip/fail/start 結果を同一トランザクションにする。</param>
 /// <param name="ids">schedule_runs ID。</param>
 /// <param name="fire">構造化ログと停滞判定の実効 Action タイムアウト。</param>
+/// <param name="auditContext">手動実行の相関 ID（HTTP の TraceId）。</param>
+/// <remarks>
+/// WorkflowStarted の Actor は、発火も手動実行も scheduler（スケジュール ID）にする。テナント文脈は run-as SA に
+/// 差し替えるので、要求の文脈に Actor を明示して渡す。
+/// </remarks>
 internal sealed class ExecutionScheduleDispatchService(
     IExecutionScheduleRepository schedules,
     IExecutionService executions,
@@ -26,7 +31,8 @@ internal sealed class ExecutionScheduleDispatchService(
     ITenantContextAccessor tenantContext,
     ICoreTransactionExecutor executor,
     IIdGenerator ids,
-    ExecutionScheduleFireSupport fire) : IExecutionScheduleDispatchService
+    ExecutionScheduleFireSupport fire,
+    IAuditContext auditContext) : IExecutionScheduleDispatchService
 {
     private const string SchedulerMethod = "SCHEDULER";
     private const string StartFailedCode = "START_FAILED";
@@ -94,7 +100,10 @@ internal sealed class ExecutionScheduleDispatchService(
                                 new CommandRequestContext(
                                     SchedulerMethod,
                                     $"/v1/schedules/{row.ScheduleId:D}/run",
-                                    ScheduleId: row.ScheduleId),
+                                    ScheduleId: row.ScheduleId,
+                                    AuditOrigin: new AuditOrigin(
+                                        AuditActor.ForScheduler(row.ScheduleId),
+                                        auditContext.GetCorrelationId())),
                                 innerCt)
                             .ConfigureAwait(false);
                         run.ExecutionId = response.ResourceId;
@@ -235,7 +244,8 @@ internal sealed class ExecutionScheduleDispatchService(
                         new CommandRequestContext(
                             SchedulerMethod,
                             $"/v1/schedules/{row.ScheduleId:D}/fires",
-                            ScheduleId: row.ScheduleId),
+                            ScheduleId: row.ScheduleId,
+                            AuditOrigin: new AuditOrigin(AuditActor.ForScheduler(row.ScheduleId), null)),
                         cancellationToken)
                     .ConfigureAwait(false);
                 run.ExecutionId = started.ResourceId;

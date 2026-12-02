@@ -37,4 +37,18 @@ internal sealed class AuditContext(
         var correlationId = correlationIdAccessor.GetCorrelationId();
         return string.IsNullOrEmpty(correlationId) ? null : correlationId;
     }
+
+    /// <inheritdoc />
+    public async Task<AuditOrigin> ResolveOriginAsync(CancellationToken cancellationToken) =>
+        new(await ResolveActorAsync(cancellationToken).ConfigureAwait(false), GetCorrelationId());
+
+    /// <inheritdoc />
+    public async Task<AuditOrigin> ResolveOriginAsync(
+        CommandRequestContext requestContext,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(requestContext);
+        return requestContext.AuditOrigin
+            ?? await ResolveOriginAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

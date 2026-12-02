@@ -1,3 +1,4 @@
+using Statevia.Core.Application.Contracts.Auditing;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,24 +15,16 @@ internal sealed class EventStoreRepository : IEventStoreRepository
     public EventStoreRepository(IIdGenerator ids) => _ids = ids;
 
     /// <inheritdoc />
-    public Task AppendAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        EventStoreEventType eventType,
-        string? payloadJson,
-        CancellationToken ct = default) =>
-        AppendAsync(uow, executionId, eventType, payloadJson, actorKind: null, actorId: null, ct);
-
-    /// <inheritdoc />
     public async Task AppendAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         EventStoreEventType eventType,
         string? payloadJson,
-        string? actorKind,
-        string? actorId,
+        AuditOrigin origin,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(origin);
+
         var persistedMax = await uow.GetDb().EventStore
             .AsNoTracking()
             .Where(e => e.ExecutionId == executionId)
@@ -58,8 +51,9 @@ internal sealed class EventStoreRepository : IEventStoreRepository
             SchemaVersion = 1,
             PayloadJson = payloadJson,
             CreatedAt = now,
-            ActorKind = actorKind,
-            ActorId = actorId
+            ActorKind = origin.Actor.Kind,
+            ActorId = origin.Actor.Id,
+            CorrelationId = origin.CorrelationId
         });
     }
 
@@ -70,8 +64,10 @@ internal sealed class EventStoreRepository : IEventStoreRepository
         Guid clientEventId,
         EventStoreEventType eventType,
         string? payloadJson,
+        AuditOrigin origin,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(origin);
         var typeString = eventType.ToPersistedString();
         var fingerprintEventId = ComputeFingerprintEventId(executionId, clientEventId, typeString);
 
@@ -108,7 +104,10 @@ internal sealed class EventStoreRepository : IEventStoreRepository
             OccurredAt = now,
             SchemaVersion = 1,
             PayloadJson = payloadJson,
-            CreatedAt = now
+            CreatedAt = now,
+            ActorKind = origin.Actor.Kind,
+            ActorId = origin.Actor.Id,
+            CorrelationId = origin.CorrelationId
         });
 
         return true;
