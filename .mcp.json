@@ -32,6 +32,26 @@
         "--config",
         "${MELORE_HOME:-../Melore}/melore.json"
       ]
+    },
+    "grafana": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "-e",
+        "GRAFANA_URL=http://host.docker.internal:3001",
+        "grafana/mcp-grafana",
+        "-t",
+        "stdio",
+        "--disable-write",
+        "--usage-stats=disabled"
+      ]
+    },
+    "context7": {
+      "type": "http",
+      "url": "https://mcp.context7.com/mcp"
     }
   }
 }
