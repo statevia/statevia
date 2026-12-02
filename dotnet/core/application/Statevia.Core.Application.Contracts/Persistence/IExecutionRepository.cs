@@ -80,8 +80,9 @@ public interface IExecutionRepository
     /// <param name="graphJson">実行グラフ JSON。未変化なら snapshot UPDATE しない。</param>
     /// <param name="ct">キャンセル。</param>
     /// <remarks>
-    /// 明示の Cancel 以外で、終端 status を <c>Running</c> に戻さない。
-    /// 遅れた persist がキューの Completed を上書きするのを防ぐ。
+    /// 明示の Cancel 以外で、終端 status を <c>Running</c> に戻さない。戻さなかったときは graph も書かない。
+    /// 遅れた persist がキューの Completed を上書きするのを防ぐ。並行するトランザクションのあいだでも成り立つように、
+    /// 判定は status の UPDATE の条件として行う（先に読んで判定しない）。
     /// </remarks>
     /// <returns>更新が終わると完了するタスク。</returns>
     Task UpdateExecutionAndSnapshotAsync(
