@@ -1,7 +1,7 @@
 ---
-description: HTTP 境界の改修後は、起動中の Service API を作り直してから変更したエンドポイントを呼ぶ
-globs: dotnet/service/api/**,dotnet/core/application/**
-alwaysApply: false
+paths:
+  - "dotnet/service/api/**"
+  - "dotnet/core/application/**"
 ---
 
 # API 改修後の実機確認

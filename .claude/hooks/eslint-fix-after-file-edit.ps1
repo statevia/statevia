@@ -4,9 +4,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Get-RepositoryRoot {
-  # .cursor/hooks/eslint-fix-after-file-edit.ps1 -> .cursor/hooks -> .cursor -> repo root
-  $cursorDir = Split-Path -Parent $PSScriptRoot
-  return (Split-Path -Parent $cursorDir)
+  # .claude/hooks/eslint-fix-after-file-edit.ps1 -> .claude/hooks -> .claude -> repo root
+  $claudeDir = Split-Path -Parent $PSScriptRoot
+  return (Split-Path -Parent $claudeDir)
 }
 
 $rawPayload = [Console]::In.ReadToEnd()

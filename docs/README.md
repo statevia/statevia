@@ -2,7 +2,7 @@
 
 **Statevia** は **Definition Driven Execution Platform** です。定義（Definition）を起点に実行・拡張・運用を行います。
 
-第一読者は **API / UI / 運用の利用者**と **Engine ライブラリ利用者**です。Cursor エージェントとコントリビュータは第一読者ではありません。
+第一読者は **API / UI / 運用の利用者**と **Engine ライブラリ利用者**です。エージェントとコントリビュータは第一読者ではありません。
 
 ---
 

@@ -43,8 +43,8 @@
 | CLI | `cd dotnet/service/cli && dotnet test statevia-cli.sln` |
 | UI | `cd nodejs/studio && npm run test:run`（Vitest）、型は `tsc --noEmit` |
 
-- **C# のコメント・XML・テスト**: `.cursor/rules/csharp-standards.mdc`。
-- **TypeScript / React のコメント・テスト**: `.cursor/rules/typescript-standards.mdc`。
+- **C# のコメント・XML・テスト**: `CLAUDE.md` の C# 規約と `.claude/rules/documentation-standards.md`。
+- **TypeScript / React のコメント・テスト**: `CLAUDE.md` の TypeScript 規約と `.claude/rules/documentation-standards.md`。
 - 全体の参照は **`docs/development-guidelines.md` §4**。
 - **ビルド／Analyzer／Markdown／UI の静的チェックの扱い**: 同上 **§4.3**。`.spec/**/*.md` はルート **`.markdownlint.json`** に従い、`markdownlint-cli2` で検証可能。
 

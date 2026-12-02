@@ -2,16 +2,16 @@
 
 <#
 .SYNOPSIS
-  Claude Code の PostToolUse フックから、正本の Cursor フック（.cursor/hooks/*.ps1）を呼ぶ参照ラッパー。
+  Claude Code の PostToolUse フックから、編集後の整形フック（.claude/hooks/*.ps1）を呼ぶラッパー。
 
 .DESCRIPTION
   Claude Code のペイロードは tool_response に編集前後のファイル本文を含むため、そのまま渡すと
-  本文中のパス文字列に正本スクリプトの正規表現が反応し、無関係なソリューションまで整形してしまう。
-  そこで tool_input.file_path だけを取り出し、Cursor と同じ {"file_path": "..."} 形式で正本へ渡す。
+  本文中のパス文字列に整形フックの正規表現が反応し、無関係なソリューションまで整形してしまう。
+  そこで tool_input.file_path だけを取り出し、{"file_path": "..."} 形式で整形フックへ渡す。
   file_path が取れない場合は何もしない。
 
 .PARAMETER HookName
-  呼び出す正本フックのファイル名（拡張子なし）。.cursor/hooks/ 直下に存在するものに限る。
+  呼び出す整形フックのファイル名（拡張子なし）。.claude/hooks/ 直下に存在するものに限る。
 #>
 param(
   [Parameter(Mandatory = $true)]
@@ -42,14 +42,13 @@ if ([string]::IsNullOrWhiteSpace($filePath)) {
   exit 0
 }
 
-# .claude/hooks/run-cursor-hook.ps1 -> .claude/hooks -> .claude -> repo root
-$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$canonicalHookPath = Join-Path $repoRoot ".cursor\hooks\$HookName.ps1"
-if (-not (Test-Path -LiteralPath $canonicalHookPath)) {
-  [Console]::Error.WriteLine("canonical hook not found: $canonicalHookPath")
+# Target hooks live next to this script (.claude/hooks)
+$targetHookPath = Join-Path $PSScriptRoot "$HookName.ps1"
+if (-not (Test-Path -LiteralPath $targetHookPath)) {
+  [Console]::Error.WriteLine("hook not found: $targetHookPath")
   exit 1
 }
 
 $forwardPayload = @{ file_path = $filePath } | ConvertTo-Json -Compress
-$forwardPayload | & powershell -NoProfile -ExecutionPolicy Bypass -File $canonicalHookPath
+$forwardPayload | & powershell -NoProfile -ExecutionPolicy Bypass -File $targetHookPath
 exit $LASTEXITCODE

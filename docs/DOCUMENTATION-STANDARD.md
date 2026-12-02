@@ -20,7 +20,7 @@
 
 **Version 1.2（2026-09-01）**: 第一読者を利用者・ライブラリ利用者と明示する。`AGENTS.md` を正本にしない。samples 導線を書く。
 
-**第一読者**は API / UI / 運用の利用者と Engine ライブラリ利用者である。Cursor エージェントとコントリビュータは第一読者ではない。`AGENTS.md` はエージェント向け索引であり、利用者向け本文の正本にしない。
+**第一読者**は API / UI / 運用の利用者と Engine ライブラリ利用者である。エージェントとコントリビュータは第一読者ではない。`AGENTS.md` はエージェント向け索引であり、利用者向け本文の正本にしない。
 
 コントリビュータ文書（[`development-guidelines.md`](development-guidelines.md)、[`reference/logging-property-keys.md`](reference/logging-property-keys.md)、[`architecture/ui-studio-structure.md`](architecture/ui-studio-structure.md)、[`architecture/domain-model-boundaries.md`](architecture/domain-model-boundaries.md)）は `docs/` に残してよい。Quick Start の必須ステップにしない。冒頭で読者を明示する。
 

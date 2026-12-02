@@ -1,7 +1,6 @@
 ---
-description: CLI の改修後は、編集したソースを dotnet run で実行して確認する
-globs: dotnet/service/cli/**
-alwaysApply: false
+paths:
+  - "dotnet/service/cli/**"
 ---
 
 # CLI 改修後の実機確認

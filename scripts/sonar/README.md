@@ -201,4 +201,4 @@ Set-Location ..\..
 ## 関連ドキュメント
 
 - 開発ガイド Sonar 節: `docs/development-guidelines.md` §5
-- SonarQube MCP: `.cursor/skills/sonarqube-mcp-ops/SKILL.md`
+- SonarQube MCP: `.claude/skills/sonarqube-mcp-ops/SKILL.md`

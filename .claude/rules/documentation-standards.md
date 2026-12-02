@@ -1,7 +1,10 @@
 ---
-description: コメント・API ドキュメント・仕様ドキュメントの充実方針（言語横断）
-alwaysApply: true
+paths:
+  - "dotnet/**/*.cs"
+  - "nodejs/studio/**/*.ts"
+  - "nodejs/studio/**/*.tsx"
 ---
+
 # コメント・ドキュメント規約
 
 実装とあわせて、**読み手が意図・契約・制約をコード外からも追える**ことを今後の標準とする。本文は日本語で記述する。
@@ -18,7 +21,7 @@ alwaysApply: true
 
 - **新規・改修した公開 API**（`public` / `internal` / `export`）には、変更と同じ PR でドキュメントを付ける。
 - **自明でない振る舞い**（セキュリティ境界、サイズ上限、パス解決、上書き、例外、外部連携）には必ず説明を残す。
-- **ユーザー依頼で仕様・制限・運用が変わった**ときは、関連する `docs/` や `.spec/` も整合する範囲で更新する（依頼外の無関係ドキュメント拡大はしない）。ただし **`docs/` から `.spec/` へリンクしない**（`.cursor/rules/docs-no-spec-links.mdc`）。
+- **ユーザー依頼で仕様・制限・運用が変わった**ときは、関連する `docs/` や `.spec/` も整合する範囲で更新する（依頼外の無関係ドキュメント拡大はしない）。ただし **`docs/` から `.spec/` へリンクしない**（`.claude/rules/docs-no-spec-links.md`）。
 
 ## 何を書くか
 
@@ -53,10 +56,10 @@ alwaysApply: true
 
 ## 検索の索引（Melore）
 
-Melore MCP（`.cursor/rules/melore-mcp-research.mdc`）は、`dotnet/**/*.cs` の XML ドキュメントのうち **`<summary>` と `<remarks>` の本文だけ**を全文検索の索引に入れる。エージェントはこの索引で仕様・実装・テストの所在を探すので、次のように書く。
+Melore MCP（`CLAUDE.md` の「Melore MCP」）は、`dotnet/**/*.cs` の XML ドキュメントのうち **`<summary>` と `<remarks>` の本文だけ**を全文検索の索引に入れる。エージェントはこの索引で仕様・実装・テストの所在を探すので、次のように書く。
 
 - 探されたい事柄（何をするか、守る契約、セキュリティ境界、上限、失敗時の振る舞い）は `<summary>` か `<remarks>` に書く。`<param>` / `<returns>` / `<exception>` は索引に入らないので、そこにしか無い契約は検索で見つからない。
-- 用語集の正とする語で書く（`.cursor/rules/ubiquitous-language.mdc`）。旧語の識別子（`WorkflowStarted` など）を説明するときは、正とする語も並べる。
+- 用語集の正とする語で書く（`CLAUDE.md` の「用語と命名」）。旧語の識別子（`WorkflowStarted` など）を説明するときは、正とする語も並べる。
 - `<inheritdoc />` だけのメンバーは索引に説明が入らない。検索はインターフェース側に当たるので、契約はインターフェースの `<summary>` / `<remarks>` に書く。実装にしか無い事情（キャッシュ、ロック、外部 I/O など）は、実装側に `<remarks>` を足す。
 - テストの `/// <summary>` も索引に入る。検証するシナリオを日本語で書く。
 
@@ -64,7 +67,7 @@ Melore MCP（`.cursor/rules/melore-mcp-research.mdc`）は、`dotnet/**/*.cs` �
 
 - **C#**: XML ドキュメント（`///`）。クラスは `<summary>` + 必要なら `<remarks>`（箇条書き・段落）。例外は `<exception>`。
 - **TypeScript / React**: JSDoc（`/** */`）。`export` には説明文、`@param` / `@returns`、必要なら `@remarks`。
-- **Markdown 仕様**: `.cursor/skills/markdown-spec-authoring/SKILL.md` に従う。編集後は `markdownlint-cli2` で確認。
+- **Markdown 仕様**: `.claude/skills/markdown-spec-authoring/SKILL.md` に従う。編集後は `markdownlint-cli2` で確認。
 
 ## 例（C# クラス）
 
@@ -78,5 +81,5 @@ Melore MCP（`.cursor/rules/melore-mcp-research.mdc`）は、`dotnet/**/*.cs` �
 
 ## 補足
 
-- C# / TypeScript の細目はそれぞれ `csharp-standards.mdc` / `typescript-standards.mdc`。
+- C# / TypeScript の細目は`CLAUDE.md` の C# / TypeScript 規約。
 - 人向け正本の要約は `docs/development-guidelines.md` §4.3。
