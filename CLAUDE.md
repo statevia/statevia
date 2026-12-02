@@ -63,7 +63,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 | --- | --- | --- |
 | `grafana`（`mcp__grafana__*`） | ローカルのログ（Loki）と DB の状態を読む。構造化ログのキーや相関 ID が出ているかの確認、障害の原因調査 | ログ基盤込みの compose で Grafana（`http://localhost:3001`）が動いていること。Docker の `grafana/mcp-grafana` を `--disable-write` で起動するので、ダッシュボードやアラートは変えない。データソースは Loki の `statevia-ops` / `statevia-tenant-default` と PostgreSQL の `statevia-postgres` |
 | `context7`（`mcp__context7__*`） | 外部ライブラリ（.NET、EF Core、Next.js、Playwright など）の現行版の API を確かめる。記憶で書かない | 外部サービスに送るのはライブラリ名と質問文だけにし、コードや社内の名前、秘密を入れない。リポジトリ内の仕様は Melore で探す |
-| `csharp-lsp` プラグイン | C# の定義・参照・診断。とくに Serena を使えない worktree で、Grep の代わりに参照を追う | 各自で `dotnet tool install --global csharp-ls` を入れる。本体のチェックアウトでは Serena と役割が重なるので、どちらか一方に寄せる |
+| `csharp-lsp` プラグイン | C# の定義・参照・診断。とくに Serena を使えない worktree で、Grep の代わりに参照を追う | 各自で `dotnet tool install --global csharp-ls --version 0.28.0` を入れる（0.29.0 以降は .NET 11 向けで、.NET 10 SDK では入らない）。本体のチェックアウトでは Serena と役割が重なるので、どちらか一方に寄せる |
 
 ---
 
