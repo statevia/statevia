@@ -1,11 +1,11 @@
 ---
-description: 旧 .workspace-docs アーカイブ（新規編集禁止）
-globs: .spec/archive/workspace-docs/**/*.md
-alwaysApply: false
+paths:
+  - ".spec/archive/workspace-docs/**"
 ---
+
 # 旧 `.workspace-docs`（アーカイブ済み）
 
-詳細は `.cursor/skills/workspace-docs-ops/SKILL.md` を使用する。
+詳細は `.claude/skills/workspace-docs-ops/SKILL.md` を使用する。
 
 ## 常時原則
 

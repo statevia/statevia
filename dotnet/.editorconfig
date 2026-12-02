@@ -1,12 +1,12 @@
 root = true
 
 # =============================================================================
-# SonarAnalyzer（Cursor が読める重大度）
+# SonarAnalyzer（エージェントが読める重大度）
 # =============================================================================
 
 [*.{cs,vb}]
 
-# Cursor は Error と Warning だけを読む。Sonar のコードスメルを Info のままにすると、
+# エージェントの診断（LSP など）は Error と Warning だけを拾う。Sonar のコードスメルを Info のままにすると、
 # IDE の波線には出てもエージェントの診断には届かない。
 # カテゴリ名は Sonar 専用で、CA 系とは重ならない。
 # コマンドラインの dotnet build では Directory.Build.targets がこの Analyzer を外し、Warning 0 を維持する。

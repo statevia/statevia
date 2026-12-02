@@ -10,7 +10,7 @@
 本ドキュメントは、リポジトリでコードを書く際の**共通ルールの正本**です。  
 アーキテクチャ・契約・利用者向けドキュメントの入口は **[`docs/README.md`](README.md)**。起動・テスト・主要 env は **[`AGENTS.md`](../AGENTS.md)** を参照してください。
 
-Markdown 執筆ルールは [`DOCUMENTATION-STANDARD.md`](DOCUMENTATION-STANDARD.md)。Cursor 等のエージェント向けローカル設定は本書と同内容を参照しますが、**Git 上の正本は `docs/` 配下**です。
+Markdown 執筆ルールは [`DOCUMENTATION-STANDARD.md`](DOCUMENTATION-STANDARD.md)。エージェント向けの設定（`CLAUDE.md`、`.claude/`）は本書と同内容を参照しますが、**Git 上の正本は `docs/` 配下**です。
 
 ---
 
@@ -126,7 +126,7 @@ Markdown 執筆ルールは [`DOCUMENTATION-STANDARD.md`](DOCUMENTATION-STANDARD
   - `dotnet/service/cli/statevia-cli.sln`
   - `dotnet/service/action-host/statevia-action-host.sln`
   - `dotnet/service/api/statevia-api.sln`（`dotnet/service/api/Directory.Build.props` の `AnalysisMode=AllEnabledByDefault` を含む）
-- **IDE 用包括ソリューション**: `dotnet/statevia.sln` は Cursor / VS Code の IntelliSense 用。CI・Warning 0・Sonar の正本ではない。VS Code では各自の `.vscode/settings.json`（git 対象外）の `dotnet.defaultSolution` にこのファイルを指定する。品質ゲートと `dotnet test` は上記 6 sln を使う。
+- **IDE 用包括ソリューション**: `dotnet/statevia.sln` は IDE（VS Code など）の IntelliSense 用。CI・Warning 0・Sonar の正本ではない。VS Code では各自の `.vscode/settings.json`（git 対象外）の `dotnet.defaultSolution` にこのファイルを指定する。品質ゲートと `dotnet test` は上記 6 sln を使う。
 - **Service API テスト向け抑制**: `dotnet/.editorconfig` に加え、`dotnet/service/api/Statevia.Service.Api.Tests/.editorconfig` で xUnit 向け CA（例: CA1812）を抑制している。テストの命名・`ConfigureAwait` 方針は Engine.Tests と同趣旨。
 - **Markdown**: リポジトリ直下の **`.markdownlint.json`** に従う。編集した Markdown には例として次で確認できる。
 

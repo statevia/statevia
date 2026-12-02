@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-このファイルは `.cursor/rules/` の内容を Claude Code 向けに変換したものです。
+statevia のエージェント向け規約の正本。対象ファイルに応じて読み込まれる規約は `.claude/rules/`、手順は `.claude/skills/` と `.claude/commands/` に置く。
 
 ---
 
@@ -29,7 +29,7 @@
 
 ## Melore MCP（仕様・実装の所在調査）
 
-Melore（`mcp__melore__*`）は statevia の `docs/` / `.spec/`（アーカイブ除く）/ `AGENTS.md` / `dotnet/**/*.cs` を索引したローカル MCP。`.cursor/mcp.json` / `.mcp.json` は Melore を同じ親フォルダの `../Melore` に置き、`melore-mcp` を発行してある前提。Claude Code の worktree では環境変数 `MELORE_HOME` に Melore のパスを設定する。正本は `.cursor/rules/melore-mcp-research.mdc`。
+Melore（`mcp__melore__*`）は statevia の `docs/` / `.spec/`（アーカイブ除く）/ `AGENTS.md` / `dotnet/**/*.cs` を索引したローカル MCP。`.mcp.json` は Melore を同じ親フォルダの `../Melore` に置き、`melore-mcp` を発行してある前提。Claude Code の worktree では環境変数 `MELORE_HOME` に Melore のパスを設定する。
 
 - **どこに書いてあるか分からない**仕様・実装・テストを探すときは、Grep / Glob / Read の前に `search` を使う。日本語の自然文でよいが、識別子が分かっているならそれも入れる。
 - 型や仕様チャンクが決まったら、`references` で関連する仕様・実装・テストを取る（`basis` を見る）。
@@ -59,7 +59,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 
 ## 用語と命名
 
-用語の正本は `docs/reference/glossary.md`。手順の正本は `.cursor/rules/ubiquitous-language.mdc`。用語の表はルールへ写さない。
+用語の正本は `docs/reference/glossary.md`。この節は手順だけを持ち、用語の表はルールへ写さない（正本が 2 つになる）。
 
 - ドメインの名詞を含む指示を受けたら、検索や実装の前に用語集を読み、どの概念を指すかを決める。仕様文書どうしが食い違うときも、用語集と実装を先に信じる。
 - 検索するときは、用語集の正とする語と、旧語として残る名前（`WorkflowStarted` など）の両方で探す。
@@ -91,7 +91,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 
 ### 設計と保守性（C#）
 
-- 変数名は省略しすぎず、意図が分かる命名を優先する。
+- 変数名は省略しすぎず、意図が分かる命名を優先する。予約語衝突は避ける。
 - コンストラクタはプライマリコンストラクタを優先する。引数はフィールド初期化子や基底コンストラクタ呼び出しで利用する。引数検証や非自明な初期化処理がフィールド初期化子で表現できない場合のみ、通常のコンストラクタを使う。
 - `public` / `internal` の型・メンバーには、識別子が明白でも日本語の XML ドキュメントコメントを付ける（マイグレーション・生成物・テスト・`dotnet/tools/` などは除く）。インターフェース実装と override は `<inheritdoc />`。`private` は意図が自明でない場合だけコメントを付ける。プライマリコンストラクタの引数は型の `<param>` で説明する。
 - 開発中は互換性目的のフォールバックを実装しない。互換性が必要な場合は、ユーザーまたは仕様で明示されたときのみ実装する。
@@ -131,11 +131,12 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 
 ### 品質
 
+- 文字列連結は `+` 連打より、文字列補間・生文字列・`StringBuilder` を優先する。
 - テストは AAA を明示し、1テスト1シナリオで目的が読める構造にする。
 
 ## 補足（C#）
 
-- 詳細規約は `.cursor/rules/csharp-standards.mdc` と `docs/development-guidelines.md` を参照する。
+- 詳細規約は `docs/development-guidelines.md` を参照する。コメント・ドキュメントの詳細は `.claude/rules/documentation-standards.md`。
 
 ---
 
@@ -154,7 +155,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 - **書かない**: 処理を言い換える行コメント、空のタグ、識別子を英語で繰り返すだけの説明、実装と矛盾する説明、機密情報。
 - **仕様・運用に影響する変更**では、関連 `docs/` / `.spec/` を依頼範囲内で整合。
 
-詳細は `.cursor/rules/documentation-standards.mdc` と `docs/development-guidelines.md` §4.3。
+詳細（対象外のプロジェクト、欠落の検出手段、Melore の索引に合わせた書き方）は `.claude/rules/documentation-standards.md` と `docs/development-guidelines.md` §4.3。
 
 ---
 
@@ -216,7 +217,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 
 ## 補足（TypeScript）
 
-- 詳細規約は `.cursor/rules/typescript-standards.mdc` と `docs/development-guidelines.md` を参照する。横断方針は `.cursor/rules/documentation-standards.mdc`。
+- 詳細規約は `docs/development-guidelines.md` を参照する。横断方針は `.claude/rules/documentation-standards.md`。
 
 ---
 
@@ -224,25 +225,26 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 
 手順詳細はルールへ重複記載せず、対応するスキルを参照する。
 
-- Markdown / Spec 作業: `.cursor/skills/markdown-spec-authoring/SKILL.md`
-- コメント・ドキュメント方針: `.cursor/rules/documentation-standards.mdc`
-- 利用者向け `docs/` の読者・契約正本: `.cursor/rules/docs-user-facing.mdc`
-- 旧 `.workspace-docs` アーカイブ（参照のみ）: `.cursor/skills/workspace-docs-ops/SKILL.md`
-- SonarQube MCP 作業: `.cursor/skills/sonarqube-mcp-ops/SKILL.md`
-- Serena MCP（プロジェクト別 MCP の UI トグル切替）: `.cursor/skills/serena-mcp-project-switch/SKILL.md`
-- Serena MCP（調査・設計前調査・実装でのシンボル活用）: `.cursor/skills/serena-workflow-research-impl/SKILL.md`
+- Markdown / Spec 作業: `.claude/skills/markdown-spec-authoring/SKILL.md`
+- コメント・ドキュメント方針: `.claude/rules/documentation-standards.md`
+- 利用者向け `docs/` の読者・契約正本: `.claude/rules/docs-user-facing.md`、`.claude/rules/docs-no-spec-links.md`
+- 旧 `.workspace-docs` アーカイブ（参照のみ）: `.claude/skills/workspace-docs-ops/SKILL.md`
+- SonarQube MCP 作業: `.claude/skills/sonarqube-mcp-ops/SKILL.md`
+- Serena MCP（調査・設計前調査・実装でのシンボル活用）: `.claude/skills/serena-workflow-research-impl/SKILL.md`
 - Serena MCP 旧仕様（参照のみ。現行は `serena-csharp` と `serena-ui`）: `.spec/archive/specs/serena-mcp-project-toggle/`
+- API / CLI / UI 改修後の実機確認: `.claude/rules/api-runtime-verification.md`、`.claude/rules/cli-runtime-verification.md`、`.claude/rules/ui-runtime-verification.md`
 
-明示的に Serena を切り替えるチャットコマンド: `/serena-project-csharp`（C#）、`/serena-project-ui`（UI）（`.cursor/commands/`）。切替は `activate_project` ではなく Cursor の MCP トグル（対象を On、もう一方を Off）。
+`.claude/rules/` の規約は、frontmatter の `paths` に合うファイルを扱うときに読み込まれる。
 
-Plan の設計を `.spec/specs/` に書き起こすチャットコマンド: `/spec-from-plan-design`（`.cursor/commands/spec-from-plan-design.md`）。
+Plan の設計を `.spec/specs/` に書き起こすチャットコマンド: `/spec-from-plan-design`（`.claude/commands/spec-from-plan-design.md`）。
 
-完了した仕様セットを `.spec/archive/specs/` へ移すチャットコマンド: `/spec-archive`（`.cursor/commands/spec-archive.md`）。却下した仕様は `.spec/reject/specs/` へ移す（同コマンド）。
+完了した仕様セットを `.spec/archive/specs/` へ移すチャットコマンド: `/spec-archive`（`.claude/commands/spec-archive.md`）。却下した仕様は `.spec/reject/specs/` へ移す（同コマンド）。
 
 常時原則としては次を維持する。
 
 - Markdown 本文は日本語で記述する（テンプレート由来の英語見出しは維持可）。
 - Markdown 編集後は `npx markdownlint-cli2 "<変更したファイルパス>"` を実行する。
 - 旧 `.workspace-docs` は `.spec/archive/workspace-docs/` にアーカイブ済み。新規編集禁止。
-- SonarQube のプロジェクトキーは推測しない。
+- SonarQube のプロジェクトキーは推測しない。修正直後の即時反映を前提にしない。
+- Serena（`serena-csharp` / `serena-ui`）は両方が同時に有効。主戦場に応じて呼び先を選び、`activate_project` は使わない。
 - **Claude Code の worktree では Serena で編集しない。** 常駐サーバーは本体のチェックアウトに固定されているので、編集が worktree ではなく本体に入る。読み取りの結果も本体の内容で、worktree の変更は含まない。worktree の編集は Edit、確認は Read / Grep を使う。

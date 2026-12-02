@@ -1,7 +1,6 @@
 ---
-description: UI の画面改修後は、起動中の ui-studio を再ビルドしてからブラウザで操作確認する
-globs: nodejs/studio/**
-alwaysApply: false
+paths:
+  - "nodejs/studio/**"
 ---
 
 # UI 改修後の実機確認

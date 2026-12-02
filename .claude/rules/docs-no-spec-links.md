@@ -1,8 +1,8 @@
 ---
-description: docs/ から .spec/ 等の内部作業フォルダへのリンク禁止
-globs: docs/**
-alwaysApply: false
+paths:
+  - "docs/**"
 ---
+
 # docs 境界（内部 Spec へのリンク禁止）
 
 ## 常時原則

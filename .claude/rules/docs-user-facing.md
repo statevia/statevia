@@ -1,15 +1,15 @@
 ---
-description: docs/ は利用者・ライブラリ利用者向け。実装を正とし、無い契約と作業メモを混ぜない
-globs: docs/**
-alwaysApply: false
+paths:
+  - "docs/**"
 ---
+
 # docs 読者と契約の正本
 
-詳細の体裁は `docs/DOCUMENTATION-STANDARD.md`。内部 Spec リンクは `docs-no-spec-links.mdc`。
+詳細の体裁は `docs/DOCUMENTATION-STANDARD.md`。内部 Spec リンクは `.claude/rules/docs-no-spec-links.md`。
 
 ## 常時原則
 
-- **第一読者**は API / UI / 運用の利用者と Engine ライブラリ利用者。Cursor エージェントとコントリビュータは第一読者ではない。
+- **第一読者**は API / UI / 運用の利用者と Engine ライブラリ利用者。エージェントとコントリビュータは第一読者ではない。
 - **実装が正。** Controller / Middleware / compose に無い振る舞いを現行契約として書かない。
 - **無い契約は落とす。** 実装に無い `error.code` や、API が読まないヘッダを推奨・必須にしない。
 - **`AGENTS.md` を正本にしない。** 利用者向け本文から指さない。逆方向（AGENTS → docs）は可。

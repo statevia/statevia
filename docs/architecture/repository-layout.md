@@ -36,8 +36,7 @@ statevia/
 ├─ README.md
 ├─ LICENSE
 ├─ AGENTS.md                     # エージェント向けの起動・テスト・構成の要約
-├─ CLAUDE.md                     # Claude Code 向けの規約（.cursor/rules の変換）
-├─ .cursorignore
+├─ CLAUDE.md                     # Claude Code 向けの規約
 ├─ .gitignore
 ├─ .gitleaks.toml                # 秘密情報の検出設定
 ├─ .lychee.toml                  # Markdown のリンク検査の設定
@@ -45,8 +44,7 @@ statevia/
 ├─ docker-compose.yml            # ローカル起動の入口（postgres + service-api (C#) + action-host + ui）
 ├─ .env.example                  # POSTGRES_*・COMPOSE_FILE の例（.env はコミットしない）
 │
-├─ .claude/                      # Claude Code の設定・コマンド・スキル・フック（多くは .cursor/ の正本を参照）
-├─ .cursor/                      # Cursor のルール・コマンド・スキル・フック（エージェント設定の正本）
+├─ .claude/                      # Claude Code のルール・コマンド・スキル・フック（エージェント設定の正本）
 ├─ .github/workflows/            # CI（ci.yml）と Sonar（sonar.yml）
 ├─ .spec/                        # Spec の Steering とテンプレート（specs/ は gitignore）
 │
@@ -196,7 +194,7 @@ statevia/
 | 種類 | ファイル |
 | --- | --- |
 | リポジトリ説明 | `README.md`, `LICENSE` |
-| エージェント設定 | `AGENTS.md`, `CLAUDE.md`, `.cursorignore` |
+| エージェント設定 | `AGENTS.md`, `CLAUDE.md` |
 | リポジトリ全体のツール設定 | `.gitignore`, `.gitleaks.toml`, `.lychee.toml`, `.markdownlint.json` |
 | ローカル起動の入口 | `docker-compose.yml`, `.env.example` |
 
@@ -213,7 +211,7 @@ statevia/
 | 支援 | `compose/` | Compose の重ね合わせ定義と、その設定ファイル（logging、Sonar サーバ）。入口の `docker-compose.yml` だけはルートに置く |
 | 支援 | `scripts/` | 言語をまたぐ、またはリポジトリ全体の運用スクリプト（`scripts/sonar/` を含む） |
 | 文書 | `docs/` | 利用者・開発者向け文書 |
-| エージェント・CI | `.claude/`, `.cursor/`, `.github/`, `.spec/` | 各ツールの設定と Spec |
+| エージェント・CI | `.claude/`, `.github/`, `.spec/` | 各ツールの設定と Spec |
 | 生成物（gitignore） | `artifacts/` | ビルド・スキャンの出力 |
 | 実行時データ（gitignore） | `modules/` | 実行時の modules ルート（§2.5） |
 | ローカルデータ（gitignore） | `.local/` | 手元の秘密情報・実験データ |
