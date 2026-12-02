@@ -26,14 +26,17 @@ disable-model-invocation: false
 ## 調査・設計前調査の流れ
 
 1. 主戦場を決め、対応する **`serena-*` が ready** か確認する。C# は `serena-csharp`、UI は `serena-ui`。違う／未起動ならトグルを促して停止する。
-2. **シンボルの場所がはっきりしない**
+2. **仕様・実装・テストの場所が分からない（型名も分からない）**
+   - Melore の **`search`** を日本語の自然文で呼ぶ（Claude Code では、先に ToolSearch で `select:mcp__melore__search,mcp__melore__get` を読み込む）。ヒットのパスと行範囲は Read で確かめる。
+   - 呼び出し元・書き込み元・リテラルの値は grep で探す。Melore が未接続なら grep に切り替えてよい（Serena と違い、作業は止めない）。
+3. **シンボルの場所がはっきりしない**
    - 広く候補を拾うなら **`find_symbol`**（`name_path_pattern`、`relative_path` でディレクトリを絞ると速い）。
    - ファイルが決まっているなら **`get_symbols_overview`** で構成を把握。
-3. **定義・参照・実装の追跡**
+4. **定義・参照・実装の追跡**
    - **`find_declaration`** / **`find_referencing_symbols`** / **`find_implementations`** を用途に応じて使う。
-4. **型チェック・診断**
+5. **型チェック・診断**
    - 必要に応じて **`get_diagnostics_for_file`**。
-5. **メモリ**
+6. **メモリ**
    - 名前から有用そうなら **`list_memories`** / **`read_memory`**（Serena メモリ）。
 
 調査では **`include_body`** は必要になるまで `false` にし、必要なシンボルだけ本文を読む。

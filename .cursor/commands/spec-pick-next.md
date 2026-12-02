@@ -19,6 +19,7 @@
      - [implementation-rollout-checklist-safety.md](../../.spec/specs/implementation-rollout-checklist-safety.md)
    - 直近完了候補 Spec の `tasks.md`（未完了・Cancelled・委譲先の有無）
    - ユーザーが言及した依存・ブロッカー（手動 UAT、他 PR、未 push など）
+   - 候補に関わる仕様・実装・テストの場所が分からないときは、Melore の `search` を日本語の自然文で呼ぶ（Claude Code では、先に ToolSearch で `select:mcp__melore__search,mcp__melore__get` を読み込む）。ヒットのパスと行範囲は Read で確かめる。呼び出し元・書き込み元・リテラルの値は grep で探す。Melore が未接続なら grep に切り替えてよい。
 
 2. **候補を 1〜3 件に絞る**:
    - **推奨 1 件**を先頭にし、根拠を短く書く（依存が揃っている／同一トラックの自然な続き／ブロッカー解消後など）。

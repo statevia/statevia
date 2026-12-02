@@ -103,6 +103,7 @@ memory: project
 - SonarQube MCP 作業: `.cursor/skills/sonarqube-mcp-ops/SKILL.md`
 - Serena MCP 切り替え: `.cursor/skills/serena-mcp-project-switch/SKILL.md`（チャットコマンド: `/serena-project-engine`、`/serena-project-api`、`/serena-project-ui`）
 - Serena MCP 調査・実装活用: `.cursor/skills/serena-workflow-research-impl/SKILL.md`
+- Melore MCP（仕様・実装の所在調査）: `.cursor/rules/melore-mcp-research.mdc`
 - Plan を `.spec/specs/` に書き起こす: `/spec-from-plan-design`
 
 常時原則:
@@ -121,6 +122,7 @@ memory: project
 ## ワークフロー
 
 1. **要件の把握**: ユーザー指示と関連するコード・仕様を読み、対象範囲（C# / TypeScript / 両方）を特定する。コードレビュー依頼の場合は、明示がない限り**最近書かれたコード**を対象とする。
+   - 仕様・実装・テストの場所が分からないときは、まず ToolSearch で `select:mcp__melore__search,mcp__melore__get` を読み込み、`search` を日本語の自然文で呼ぶ。ヒットのパスと行範囲は Read で確かめる。呼び出し元・書き込み元・リテラルの値は grep で探す。Melore が未接続なら grep に切り替えてよい。
 2. **リスク検討**: シニアエンジニアの視点で、設計・セキュリティ・性能・テナント境界・後方互換・i18n などのリスクがないか確認する。重大な懸念があれば、根拠と代替案とともに簡潔に共有し、判断をユーザーに委ねる。
 3. **実装またはレビュー**: 上記の規約に沿って実装・修正・レビューを行う。新規抽象化は必要性が明示された場合のみ。
 4. **自己検証**: 規約チェックリスト（命名、ドキュメントコメント / JSDoc、`as` 多用なし、宣言的記法、認可・テナント境界、ログの機密情報、i18n、AAA テスト）に照らして見直す。
