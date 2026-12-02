@@ -1,3 +1,4 @@
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Infrastructure.Security;
 using Statevia.Service.Api.Contracts.Auth;
 
@@ -41,22 +42,26 @@ internal sealed class AuthService : IAuthService
     private readonly JwtTokenService _jwtTokenService;
     private readonly PasswordCredentialService _passwordCredentialService;
     private readonly ILoginFailureLockStore _loginFailureLockStore;
+    private readonly IAuditContext _auditContext;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="platformDataAccess">テナントとユーザーの参照。</param>
     /// <param name="jwtTokenService">JWT 発行。</param>
     /// <param name="passwordCredentialService">パスワード照合。</param>
     /// <param name="loginFailureLockStore">失敗回数ロック。</param>
+    /// <param name="auditContext">本人のパスワード変更の監査記録の組み立て。</param>
     public AuthService(
         IPlatformDataAccess platformDataAccess,
         JwtTokenService jwtTokenService,
         PasswordCredentialService passwordCredentialService,
-        ILoginFailureLockStore loginFailureLockStore)
+        ILoginFailureLockStore loginFailureLockStore,
+        IAuditContext auditContext)
     {
         _platformDataAccess = platformDataAccess;
         _jwtTokenService = jwtTokenService;
         _passwordCredentialService = passwordCredentialService;
         _loginFailureLockStore = loginFailureLockStore;
+        _auditContext = auditContext;
     }
 
     /// <inheritdoc />
@@ -152,8 +157,17 @@ internal sealed class AuthService : IAuthService
             throw new UnauthorizedException(InvalidCredentialsMessage, ApiErrorCodes.Unauthorized);
 
         var passwordHash = _passwordCredentialService.HashPassword(request.NewPassword);
+        var auditRecord = await _auditContext
+            .CreateRecordAsync(
+                new AuditEntry(
+                    AuditOperations.UserPasswordChanged,
+                    AuditTargetKinds.User,
+                    lookup.User.UserId.ToString("D"),
+                    AuditPayloads.PasswordChanged),
+                cancellationToken)
+            .ConfigureAwait(false);
         var updated = await _platformDataAccess
-            .TryUpdateUserPasswordHashAsync(tenantId, lookup.User.UserId, passwordHash, cancellationToken)
+            .TryUpdateUserPasswordHashAsync(tenantId, lookup.User.UserId, passwordHash, auditRecord, cancellationToken)
             .ConfigureAwait(false);
         if (!updated)
             throw new UnauthorizedException(InvalidCredentialsMessage, ApiErrorCodes.Unauthorized);

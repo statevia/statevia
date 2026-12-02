@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition.Validation;
@@ -1145,6 +1146,7 @@ public sealed class DefinitionServiceTests
             Guid principalId,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken)
         {
             _ = principalId;

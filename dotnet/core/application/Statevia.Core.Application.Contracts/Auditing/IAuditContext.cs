@@ -35,4 +35,11 @@ public interface IAuditContext
     /// <returns>Actor と相関 ID。</returns>
     /// <exception cref="InvalidOperationException">テナント文脈の Principal が見つからないとき。</exception>
     Task<AuditOrigin> ResolveOriginAsync(CommandRequestContext requestContext, CancellationToken cancellationToken);
+
+    /// <summary>今の要求のテナント・Actor・相関 ID を付けて、管理操作の監査記録を組み立てる。</summary>
+    /// <param name="entry">操作・対象・ペイロード。ペイロードは camelCase の JSON にする。</param>
+    /// <param name="cancellationToken">キャンセル トークン。</param>
+    /// <returns>書く前の監査記録。保存は呼び出し元が業務の変更と同じトランザクションで行う。</returns>
+    /// <exception cref="InvalidOperationException">テナント文脈が無いとき、または Principal が見つからないとき。</exception>
+    Task<AuditRecord> CreateRecordAsync(AuditEntry entry, CancellationToken cancellationToken);
 }

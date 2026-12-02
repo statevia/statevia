@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Tests.Infrastructure;
@@ -1134,6 +1135,7 @@ public sealed class ExecutionScheduleServiceTests
             Guid principalId,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }

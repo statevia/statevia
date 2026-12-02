@@ -1,3 +1,6 @@
+using Statevia.Core.Application.Infrastructure;
+using System.Text.Json;
+
 namespace Statevia.Core.Application.Services;
 
 /// <summary><see cref="IAuditContext"/> の実装。テナント文脈の Principal と <see cref="ICorrelationIdAccessor"/> から監査の Actor と相関 ID を決める。</summary>
@@ -50,5 +53,22 @@ internal sealed class AuditContext(
         ArgumentNullException.ThrowIfNull(requestContext);
         return requestContext.AuditOrigin
             ?? await ResolveOriginAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<AuditRecord> CreateRecordAsync(AuditEntry entry, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var tenantId = tenantContext.GetRequiredTenantId();
+        var actor = await ResolveActorAsync(cancellationToken).ConfigureAwait(false);
+        return new AuditRecord(
+            tenantId,
+            actor,
+            GetCorrelationId(),
+            entry.Operation,
+            entry.TargetKind,
+            entry.TargetId,
+            entry.ProjectId,
+            entry.Payload is null ? null : JsonSerializer.Serialize(entry.Payload, JsonSerializerProfiles.CamelCase));
     }
 }

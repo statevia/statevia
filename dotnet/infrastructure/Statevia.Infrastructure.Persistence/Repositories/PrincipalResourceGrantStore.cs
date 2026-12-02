@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 
 namespace Statevia.Infrastructure.Persistence.Repositories;
 
@@ -10,9 +11,11 @@ namespace Statevia.Infrastructure.Persistence.Repositories;
 /// </remarks>
 /// <param name="dbFactory">テナント文脈付き DbContext 工場。</param>
 /// <param name="tenantContext">呼び出しスコープのテナント文脈。登録済みのアクセサを使う。</param>
+/// <param name="auditWriter">置き換えの監査記録を同じトランザクションに載せる書き手。</param>
 internal sealed class PrincipalResourceGrantStore(
     IDbContextFactory<CoreDbContext> dbFactory,
-    ITenantContextAccessor tenantContext) : IPrincipalResourceGrantStore
+    ITenantContextAccessor tenantContext,
+    AuditRecordWriter auditWriter) : IPrincipalResourceGrantStore
 {
     /// <inheritdoc />
     public async Task<IReadOnlyList<PrincipalResourceGrantRow>> ListAsync(
@@ -37,10 +40,12 @@ internal sealed class PrincipalResourceGrantStore(
         Guid principalId,
         IReadOnlyCollection<Guid> projectIds,
         IReadOnlyCollection<Guid> definitionIds,
+        AuditRecord auditRecord,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projectIds);
         ArgumentNullException.ThrowIfNull(definitionIds);
+        ArgumentNullException.ThrowIfNull(auditRecord);
         if (principalId == Guid.Empty)
             throw new ArgumentException("Principal ID is required.", nameof(principalId));
 
@@ -61,6 +66,7 @@ internal sealed class PrincipalResourceGrantStore(
             .Concat(definitions.Select(resourceId =>
                 CreateRow(tenantId, principalId, PrincipalResourceGrantKinds.Definition, resourceId, now)));
         db.PrincipalResourceGrants.AddRange(rows);
+        auditWriter.Append(db, auditRecord);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }

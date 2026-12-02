@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Infrastructure.Persistence;
+using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Infrastructure.Security;
 using Statevia.Service.Api.Contracts.Admin;
 using System.Text.Json;
@@ -237,6 +239,8 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
     private readonly IIdGenerator _idGenerator;
     private readonly ILogger<TenantAdministrationService> _logger;
     private readonly PrincipalResourceGrantAdminService _resourceGrants;
+    private readonly IAuditContext _auditContext;
+    private readonly AuditRecordWriter _auditWriter;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="dbFactory">テナントフィルタ付きの DbContext。</param>
@@ -246,6 +250,12 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
     /// <param name="idGenerator">新規 ID。</param>
     /// <param name="logger">管理操作ログ。</param>
     /// <param name="resourceGrants">実行リソース許可。</param>
+    /// <param name="auditContext">監査記録の Actor と相関 ID。</param>
+    /// <param name="auditWriter">監査記録を業務の変更と同じ DbContext に載せる書き手。</param>
+    /// <remarks>
+    /// 変更系の操作は、業務の変更と監査記録（<c>audit_records</c>）を 1 回の <c>SaveChangesAsync</c> で保存する。
+    /// 監査記録の INSERT が失敗すると業務の変更も残らない。パスワードと API キー本体は監査記録に入れない。
+    /// </remarks>
     public TenantAdministrationService(
         IDbContextFactory<CoreDbContext> dbFactory,
         ITenantContextAccessor tenantContext,
@@ -253,7 +263,9 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
         PasswordCredentialService passwordCredentialService,
         IIdGenerator idGenerator,
         ILogger<TenantAdministrationService> logger,
-        PrincipalResourceGrantAdminService resourceGrants)
+        PrincipalResourceGrantAdminService resourceGrants,
+        IAuditContext auditContext,
+        AuditRecordWriter auditWriter)
     {
         _dbFactory = dbFactory;
         _tenantContext = tenantContext;
@@ -262,6 +274,8 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
         _idGenerator = idGenerator;
         _logger = logger;
         _resourceGrants = resourceGrants;
+        _auditContext = auditContext;
+        _auditWriter = auditWriter;
     }
 
     /// <inheritdoc />
@@ -412,6 +426,22 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
         foreach (var groupId in groupIds)
             db.UserGroupMembers.Add(new UserGroupMemberRow { UserId = userId, GroupId = groupId });
 
+        // メールアドレスは個人情報なので値を残さない。パスワードは平文もハッシュも残さない。
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.UserCreated,
+                    AuditTargetKinds.User,
+                    userId.ToString("D"),
+                    new
+                    {
+                        principalId,
+                        username,
+                        isTenantAdmin = request.IsTenantAdmin ?? false,
+                        groupIds
+                    }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         return new AdminUserListItemDto
@@ -456,8 +486,14 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             throw new NotFoundException(PrincipalNotFoundMessage);
 
         var now = DateTime.UtcNow;
-        if (request.IsTenantAdmin is { } isTenantAdmin)
-            user.IsTenantAdmin = isTenantAdmin;
+        var changes = new Dictionary<string, AuditValueChange>(StringComparer.Ordinal);
+        if (request.IsTenantAdmin is { } isTenantAdmin && user.IsTenantAdmin != isTenantAdmin)
+            changes["isTenantAdmin"] = new AuditValueChange(user.IsTenantAdmin, isTenantAdmin);
+        if (request.IsActive is { } requestedActive && user.IsActive != requestedActive)
+            changes["isActive"] = new AuditValueChange(user.IsActive, requestedActive);
+
+        if (request.IsTenantAdmin is { } isTenantAdminValue)
+            user.IsTenantAdmin = isTenantAdminValue;
         if (request.IsActive is { } isActive)
         {
             user.IsActive = isActive;
@@ -468,6 +504,11 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
 
         user.UpdatedAt = now;
         principal.UpdatedAt = now;
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(AuditOperations.UserUpdated, AuditTargetKinds.User, userId.ToString("D"), new { changes }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         var groupIds = await db.UserGroupMembers
@@ -508,6 +549,15 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
 
         user.PasswordHash = _passwordCredentialService.HashPassword(request.NewPassword);
         user.UpdatedAt = DateTime.UtcNow;
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.UserPasswordReset,
+                    AuditTargetKinds.User,
+                    userId.ToString("D"),
+                    AuditPayloads.PasswordChanged),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         _logger.UserPasswordUpdatedByAdmin(callerPrincipalId, userId);
@@ -565,6 +615,11 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             CreatedAt = now,
             UpdatedAt = now
         });
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(AuditOperations.GroupCreated, AuditTargetKinds.Group, groupId.ToString("D"), new { name }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         return new AdminGroupDetailDto
@@ -625,6 +680,15 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             db.UserGroupMembers.Add(new UserGroupMemberRow { UserId = userId, GroupId = groupId });
 
         group.UpdatedAt = DateTime.UtcNow;
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.GroupMembersReplaced,
+                    AuditTargetKinds.Group,
+                    groupId.ToString("D"),
+                    new { userIds = new AuditValueChange(existing.Select(m => m.UserId).ToList(), userIds) }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return await LoadGroupDetailAsync(groupId, cancellationToken).ConfigureAwait(false);
     }
@@ -667,6 +731,18 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             db.GroupPermissions.Add(new GroupPermissionRow { GroupId = groupId, PermissionKey = key });
 
         group.UpdatedAt = DateTime.UtcNow;
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.GroupPermissionsReplaced,
+                    AuditTargetKinds.Group,
+                    groupId.ToString("D"),
+                    new
+                    {
+                        permissionKeys = new AuditValueChange(existing.Select(gp => gp.PermissionKey).ToList(), keys)
+                    }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return await LoadGroupDetailAsync(groupId, cancellationToken).ConfigureAwait(false);
     }
@@ -779,6 +855,16 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             ExpiresAt = request.ExpiresAt,
             CreatedAt = now
         });
+        // キー本体・ハッシュ・prefix は残さない。
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.ApiKeyIssued,
+                    AuditTargetKinds.ApiKey,
+                    apiKeyId.ToString("D"),
+                    new { name, principalId, serviceAccountId, allowedScopes, expiresAt = request.ExpiresAt }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         return new CreatedAdminApiKeyDto
@@ -817,6 +903,15 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
         principal.DisabledAt = now;
         principal.UpdatedAt = now;
 
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.ApiKeyRevoked,
+                    AuditTargetKinds.ApiKey,
+                    apiKeyId.ToString("D"),
+                    new { principalId = principal.PrincipalId }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -912,6 +1007,15 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             });
         }
 
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.ServiceAccountCreated,
+                    AuditTargetKinds.ServiceAccount,
+                    serviceAccountId.ToString("D"),
+                    new { name, principalId, groupIds }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         return new AdminServiceAccountListItemDto
@@ -961,6 +1065,12 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             throw new NotFoundException(PrincipalNotFoundMessage);
 
         var now = DateTime.UtcNow;
+        var changes = new Dictionary<string, AuditValueChange>(StringComparer.Ordinal);
+        if (request.DisplayName is { } requestedName && !string.Equals(account.Name, requestedName.Trim(), StringComparison.Ordinal))
+            changes["displayName"] = new AuditValueChange(account.Name, requestedName.Trim());
+        if (request.IsActive is { } requestedActive && principal.IsActive != requestedActive)
+            changes["isActive"] = new AuditValueChange(principal.IsActive, requestedActive);
+
         if (request.DisplayName is { } displayName)
         {
             var trimmed = displayName.Trim();
@@ -982,6 +1092,7 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
                 .Where(member => member.ServiceAccountId == serviceAccountId)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
+            changes["groupIds"] = new AuditValueChange(existing.Select(member => member.GroupId).ToList(), groupIds);
             db.ServiceAccountGroupMembers.RemoveRange(existing);
             foreach (var groupId in groupIds)
             {
@@ -994,6 +1105,15 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
         }
 
         principal.UpdatedAt = now;
+        await AppendAuditAsync(
+                db,
+                new AuditEntry(
+                    AuditOperations.ServiceAccountUpdated,
+                    AuditTargetKinds.ServiceAccount,
+                    serviceAccountId.ToString("D"),
+                    new { changes }),
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return await LoadServiceAccountDtoAsync(db, serviceAccountId, cancellationToken).ConfigureAwait(false);
     }
@@ -1253,7 +1373,9 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
         var tenantId = RequireTenantId();
         var principalId = await ResolveGrantPrincipalIdAsync(tenantId, subjectId, principalType, cancellationToken)
             .ConfigureAwait(false);
-        return await _resourceGrants.ReplaceAsync(tenantId, principalId, request, cancellationToken)
+        var targetKind = principalType == PrincipalType.User ? AuditTargetKinds.User : AuditTargetKinds.ServiceAccount;
+        return await _resourceGrants
+            .ReplaceAsync(tenantId, principalId, request, new ResourceGrantAuditTarget(targetKind, subjectId), cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -1323,6 +1445,10 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
             .ConfigureAwait(false);
         return account?.PrincipalId ?? throw new NotFoundException("Service account not found.");
     }
+
+    /// <summary>監査記録を組み立て、業務の変更と同じ DbContext に載せる（保存は呼び出し元）。</summary>
+    private async Task AppendAuditAsync(CoreDbContext db, AuditEntry entry, CancellationToken cancellationToken) =>
+        _auditWriter.Append(db, await _auditContext.CreateRecordAsync(entry, cancellationToken).ConfigureAwait(false));
 
     private async Task EnsureTenantAdminAsync(Guid principalId, CancellationToken cancellationToken)
     {

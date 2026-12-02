@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Contracts.Admin;
 using Statevia.Service.Api.Services;
@@ -9,7 +10,7 @@ using Statevia.Service.Api.Tests.Infrastructure.Security;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary><see cref="TenantAdministrationService"/> の管理者 CRUD。</summary>
-public sealed class TenantAdministrationServiceTests
+public sealed partial class TenantAdministrationServiceTests
 {
     private static TenantAdministrationService CreateService(
         SqliteTestDatabase database,
@@ -17,7 +18,13 @@ public sealed class TenantAdministrationServiceTests
         Guid callerPrincipalId,
         TenantContextState? tenant = null)
     {
-        tenantContext.Set((tenant ?? TestTenantIds.DefaultContext) with { PrincipalId = callerPrincipalId });
+        var tenantState = (tenant ?? TestTenantIds.DefaultContext) with { PrincipalId = callerPrincipalId };
+        tenantContext.Set(tenantState);
+        var auditContext = new AuditContext(
+            tenantContext,
+            new FixedUserPrincipalDataAccess(callerPrincipalId, tenantState.TenantId),
+            new FixedCorrelationIdAccessor(AuditTraceId));
+        var auditWriter = new AuditRecordWriter(new DefaultIdGenerator());
         return new TenantAdministrationService(
             database.Factory,
             tenantContext,
@@ -27,9 +34,12 @@ public sealed class TenantAdministrationServiceTests
             NullLogger<TenantAdministrationService>.Instance,
             new PrincipalResourceGrantAdminService(
                 database.Factory,
-                new PrincipalResourceGrantStore(database.Factory, tenantContext),
+                new PrincipalResourceGrantStore(database.Factory, tenantContext, auditWriter),
                 new ProjectRepository(new DefaultIdGenerator()),
-                new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(database.Factory))));
+                new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(database.Factory)),
+                auditContext),
+            auditContext,
+            auditWriter);
     }
 
     /// <summary>非管理者はユーザー一覧を拒否される。</summary>

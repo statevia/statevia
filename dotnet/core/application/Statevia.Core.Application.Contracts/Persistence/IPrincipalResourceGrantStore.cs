@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Auditing;
+
 namespace Statevia.Core.Application.Contracts.Persistence;
 
 /// <summary>Principal の project / definition 許可の正本。</summary>
@@ -14,10 +16,11 @@ public interface IPrincipalResourceGrantStore
         Guid principalId,
         CancellationToken cancellationToken);
 
-    /// <summary>project と definition の許可を一括で置き換える。</summary>
+    /// <summary>project と definition の許可を一括で置き換え、同じトランザクションで監査記録を書く。</summary>
     /// <param name="principalId">対象 Principal。</param>
     /// <param name="projectIds">残す project ID。空なら project 許可を消す。重複は 1 件にする。</param>
     /// <param name="definitionIds">残す定義 ID。空なら definition 許可を消す。重複は 1 件にする。</param>
+    /// <param name="auditRecord">置き換えの監査記録。書き込みに失敗すると置き換えも残らない。</param>
     /// <param name="cancellationToken">キャンセル。</param>
     /// <exception cref="ArgumentException">ID が空 GUID のとき。</exception>
     /// <exception cref="InvalidOperationException">テナント文脈が未解決のとき。</exception>
@@ -26,5 +29,6 @@ public interface IPrincipalResourceGrantStore
         Guid principalId,
         IReadOnlyCollection<Guid> projectIds,
         IReadOnlyCollection<Guid> definitionIds,
+        AuditRecord auditRecord,
         CancellationToken cancellationToken);
 }

@@ -1374,6 +1374,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             Guid tenantId,
             Guid userId,
             string passwordHash,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 

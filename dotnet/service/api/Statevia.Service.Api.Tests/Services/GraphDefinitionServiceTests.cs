@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Service.Api.Services;
@@ -515,6 +516,7 @@ public sealed class GraphDefinitionServiceTests
             Guid principalId,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken)
         {
             _ = principalId;

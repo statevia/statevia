@@ -11,6 +11,11 @@ internal sealed class FixedAuditContext(AuditOrigin origin) : IAuditContext
         AuditActor.ForUser(Guid.Parse("11111111-1111-4111-8111-111111111111")),
         "trace-unit-test");
 
+    private static readonly System.Text.Json.JsonSerializerOptions CamelCase = new()
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+    };
+
     /// <summary>既定値（<see cref="DefaultOrigin"/>）で初期化する。</summary>
     public FixedAuditContext()
         : this(DefaultOrigin)
@@ -29,4 +34,15 @@ internal sealed class FixedAuditContext(AuditOrigin origin) : IAuditContext
         CommandRequestContext requestContext,
         CancellationToken cancellationToken) =>
         Task.FromResult(requestContext.AuditOrigin ?? origin);
+
+    public Task<AuditRecord> CreateRecordAsync(AuditEntry entry, CancellationToken cancellationToken) =>
+        Task.FromResult(new AuditRecord(
+            TestTenantIds.DefaultTenantId,
+            origin.Actor,
+            origin.CorrelationId,
+            entry.Operation,
+            entry.TargetKind,
+            entry.TargetId,
+            entry.ProjectId,
+            entry.Payload is null ? null : System.Text.Json.JsonSerializer.Serialize(entry.Payload, CamelCase)));
 }

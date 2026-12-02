@@ -610,6 +610,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
             Guid id,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
