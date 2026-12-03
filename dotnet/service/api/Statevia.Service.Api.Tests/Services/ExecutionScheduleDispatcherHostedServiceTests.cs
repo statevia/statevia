@@ -90,6 +90,7 @@ public sealed class ExecutionScheduleDispatcherHostedServiceTests
         public Task<ExecutionResponse> RunManuallyAsync(
             Guid scheduleId,
             string? idempotencyKey,
+            Guid projectId,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }

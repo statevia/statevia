@@ -9,6 +9,11 @@ namespace Statevia.Core.Application.Services;
 /// <para>作成は <c>projectId</c> 必須。<c>default</c> へは落とさない。Publisher 以上を <see cref="IProjectAuthorizationService"/> で要求する。</para>
 /// <para>一覧の project 可視性は Repository の DB フィルタ（Reader）に委譲する。任意の <c>projectId</c> はその中でさらに絞る。取得と一覧は、所属のあと実行リソース許可でさらに絞る。空の許可は所属の範囲を狭めない。</para>
 /// <para><see cref="ValidateAsync"/> は catalog へ保存せず、create / publish と同じコンパイル写像だけを使う。</para>
+/// <para>
+/// 作成・版の公開・削除・復元は、同じトランザクションで監査記録（<c>definition.created</c> /
+/// <c>definition.version_published</c> / <c>definition.deleted</c> / <c>definition.restored</c>）を書く。
+/// 定義 YAML の本体は残さず、版番号と版 ID だけを残す。既に削除済みの削除（冪等成功）は変更が無いので書かない。
+/// </para>
 /// </remarks>
 internal sealed class DefinitionService : IDefinitionService
 {
@@ -24,6 +29,8 @@ internal sealed class DefinitionService : IDefinitionService
     private readonly ICoreTransactionExecutor _executor;
     private readonly PrincipalResourceGrantAuthorization _resourceGrants;
     private readonly IExecutionSummaryRepository _executionSummaries;
+    private readonly IAuditContext _auditContext;
+    private readonly IAuditRecordWriter _auditWriter;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="displayIds">表示用 ID の解決と採番に使うサービス。<see cref="IDisplayIdWriteService"/> も実装していること。</param>
@@ -37,6 +44,8 @@ internal sealed class DefinitionService : IDefinitionService
     /// <param name="executor">トランザクションの実行器。</param>
     /// <param name="resourceGrants">Principal のリソース許可を評価する認可。</param>
     /// <param name="executionSummaries">一覧に付ける最後の実行の読み取り。</param>
+    /// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
+    /// <param name="auditWriter">監査記録を同じトランザクションに載せる。</param>
     /// <exception cref="InvalidOperationException"><paramref name="displayIds"/> が <see cref="IDisplayIdWriteService"/> を実装していないとき。</exception>
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Major Code Smell",
@@ -53,7 +62,9 @@ internal sealed class DefinitionService : IDefinitionService
         IIdGenerator idGenerator,
         ICoreTransactionExecutor executor,
         PrincipalResourceGrantAuthorization resourceGrants,
-        IExecutionSummaryRepository executionSummaries)
+        IExecutionSummaryRepository executionSummaries,
+        IAuditContext auditContext,
+        IAuditRecordWriter auditWriter)
     {
         _displayIds = displayIds;
         _displayIdWrites = displayIds as IDisplayIdWriteService
@@ -68,6 +79,8 @@ internal sealed class DefinitionService : IDefinitionService
         _executor = executor;
         _resourceGrants = resourceGrants;
         _executionSummaries = executionSummaries;
+        _auditContext = auditContext;
+        _auditWriter = auditWriter;
     }
 
     /// <inheritdoc />
@@ -121,6 +134,14 @@ internal sealed class DefinitionService : IDefinitionService
                     CreatedAt = now
                 };
                 await _definitions.AddWithInitialVersionAsync(uow, definition, version, innerCt).ConfigureAwait(false);
+                await AppendAuditAsync(
+                        uow,
+                        AuditOperations.DefinitionCreated,
+                        id,
+                        project.ProjectId,
+                        new { name = request.Name, version = 1, definitionVersionId = versionId },
+                        innerCt)
+                    .ConfigureAwait(false);
 
                 return new DefinitionResponse
                 {
@@ -282,6 +303,20 @@ internal sealed class DefinitionService : IDefinitionService
                 if (detail is null)
                     throw new NotFoundException(DefinitionValidationMessages.NotFound);
 
+                await AppendAuditAsync(
+                        uow,
+                        AuditOperations.DefinitionVersionPublished,
+                        uuid.Value,
+                        active.ProjectId,
+                        new
+                        {
+                            name = detail.Definition.Name,
+                            version = detail.Version.Version,
+                            definitionVersionId = detail.Version.DefinitionVersionId
+                        },
+                        innerCt)
+                    .ConfigureAwait(false);
+
                 var displayId = await _displayIds.GetDisplayIdAsync(DisplayIdResourceTypes.Definition, idOrUuid, innerCt)
                     .ConfigureAwait(false);
                 return ToResponse(detail, displayId, includeYaml: true);
@@ -304,9 +339,17 @@ internal sealed class DefinitionService : IDefinitionService
         var outcome = await _executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
-                await EnsureCanPublishOnDefinitionAsync(uow, tenantId, uuid.Value, innerCt).ConfigureAwait(false);
-                return await _definitions.SoftDeleteAsync(uow, tenantId, uuid.Value, deletedAt, innerCt)
+                var projectId = await EnsureCanPublishOnDefinitionAsync(uow, tenantId, uuid.Value, innerCt)
                     .ConfigureAwait(false);
+                var deleteOutcome = await _definitions.SoftDeleteAsync(uow, tenantId, uuid.Value, deletedAt, innerCt)
+                    .ConfigureAwait(false);
+                if (deleteOutcome == DefinitionSoftDeleteOutcome.Deleted)
+                {
+                    await AppendAuditAsync(uow, AuditOperations.DefinitionDeleted, uuid.Value, projectId, payload: null, innerCt)
+                        .ConfigureAwait(false);
+                }
+
+                return deleteOutcome;
             },
             ct).ConfigureAwait(false);
 
@@ -332,7 +375,7 @@ internal sealed class DefinitionService : IDefinitionService
             return await _executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
-                    await EnsureCanPublishOnDefinitionAsync(uow, tenantId, uuid.Value, innerCt)
+                    var projectId = await EnsureCanPublishOnDefinitionAsync(uow, tenantId, uuid.Value, innerCt)
                         .ConfigureAwait(false);
 
                     var deleted = await RequireDeletedDefinitionAsync(uow, tenantId, uuid.Value, innerCt)
@@ -355,6 +398,15 @@ internal sealed class DefinitionService : IDefinitionService
                         .ConfigureAwait(false);
                     if (detail is null)
                         throw new NotFoundException(DefinitionValidationMessages.NotFound);
+
+                    await AppendAuditAsync(
+                            uow,
+                            AuditOperations.DefinitionRestored,
+                            uuid.Value,
+                            projectId,
+                            new { name = detail.Definition.Name },
+                            innerCt)
+                        .ConfigureAwait(false);
 
                     var displayId = await _displayIds
                         .GetDisplayIdAsync(DisplayIdResourceTypes.Definition, idOrUuid, innerCt)
@@ -387,7 +439,9 @@ internal sealed class DefinitionService : IDefinitionService
     }
 
     /// <summary>definition の project に Publisher 以上を要求する。論理削除済みも含む。無ければ NotFound。</summary>
-    private async Task EnsureCanPublishOnDefinitionAsync(
+    /// <summary>定義の Project で publisher 以上を求める。論理削除済みの定義も所属 Project で判定する。</summary>
+    /// <returns>定義が属する Project ID。</returns>
+    private async Task<Guid> EnsureCanPublishOnDefinitionAsync(
         ICoreUnitOfWork uow,
         Guid tenantId,
         Guid definitionId,
@@ -406,6 +460,24 @@ internal sealed class DefinitionService : IDefinitionService
             throw new NotFoundException(DefinitionValidationMessages.NotFound);
 
         await _projectAuth.EnsureCanPublishAsync(uow, tenantId, projectId.Value, ct).ConfigureAwait(false);
+        return projectId.Value;
+    }
+
+    /// <summary>定義を対象にした監査記録を同じトランザクションに載せる。</summary>
+    private async Task AppendAuditAsync(
+        ICoreUnitOfWork uow,
+        string operation,
+        Guid definitionId,
+        Guid projectId,
+        object? payload,
+        CancellationToken ct)
+    {
+        var record = await _auditContext
+            .CreateRecordAsync(
+                new AuditEntry(operation, AuditTargetKinds.Definition, definitionId.ToString("D"), payload, projectId),
+                ct)
+            .ConfigureAwait(false);
+        _auditWriter.Append(uow, record);
     }
 
     private async Task<DefinitionRow> RequireDeletedDefinitionAsync(

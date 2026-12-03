@@ -56,8 +56,8 @@ internal sealed class ExecutionAuthorizationGuard(
     /// <param name="definitionId">定義 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <exception cref="NotFoundException">定義が見つからない、または論理削除済みのとき。</exception>
-    /// <returns>認可を確かめ終わると完了するタスク。拒否するときは例外で失敗する。</returns>
-    public Task EnsureCanExecuteOnDefinitionAsync(
+    /// <returns>定義が属する Project ID（監査記録の Project ID に使う）。拒否するときは例外で失敗する。</returns>
+    public Task<Guid> EnsureCanExecuteOnDefinitionAsync(
         Guid tenantId,
         Guid definitionId,
         CancellationToken ct) =>
@@ -73,6 +73,7 @@ internal sealed class ExecutionAuthorizationGuard(
                 await projectAuth
                     .EnsureCanExecuteAsync(uow, tenantId, projectId.Value, innerCt)
                     .ConfigureAwait(false);
+                return projectId.Value;
             },
             ct);
 
@@ -125,8 +126,8 @@ internal sealed class ExecutionAuthorizationGuard(
     /// <param name="ct">キャンセル。</param>
     /// <exception cref="NotFoundException">定義行が無い、または Project 未所属のとき。</exception>
     /// <exception cref="ForbiddenException">所属が executor 未満のとき。コードは <c>PROJECT_ACCESS_DENIED</c>。</exception>
-    /// <returns>認可を確かめ終わると完了するタスク。拒否するときは例外で失敗する。</returns>
-    public Task EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
+    /// <returns>定義が属する Project ID（監査記録の Project ID に使う）。拒否するときは例外で失敗する。</returns>
+    public Task<Guid> EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
         Guid tenantId,
         Guid definitionId,
         CancellationToken ct) =>
@@ -142,6 +143,7 @@ internal sealed class ExecutionAuthorizationGuard(
                 await projectAuth
                     .EnsureCanExecuteAsync(uow, tenantId, projectId.Value, innerCt)
                     .ConfigureAwait(false);
+                return projectId.Value;
             },
             ct);
 

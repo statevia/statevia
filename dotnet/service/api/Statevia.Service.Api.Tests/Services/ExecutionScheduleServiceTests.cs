@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary><see cref="ExecutionScheduleService"/> の CRUD と認可境界。</summary>
-public sealed class ExecutionScheduleServiceTests
+public sealed partial class ExecutionScheduleServiceTests
 {
     /// <summary>作成で next_fire_at が UTC の未来になり、定義 YAML は変わらない。</summary>
     [Fact]
@@ -1042,7 +1042,7 @@ public sealed class ExecutionScheduleServiceTests
 
         var transactionExecutor = new TestCoreTransactionExecutor(uowFactory);
         return new ExecutionScheduleService(
-            new ExecutionScheduleRepository(db.Factory),
+            new ExecutionScheduleRepository(db.Factory, new AuditRecordWriter(new DefaultIdGenerator())),
             guard,
             new ExecutionScheduleDefinitionResolver(
                 new GuidParsingDisplayIdService(),
@@ -1052,7 +1052,8 @@ public sealed class ExecutionScheduleServiceTests
             principalAccess,
             accessor,
             new DefaultIdGenerator(),
-            dispatch ?? new RecordingDispatchService());
+            dispatch ?? new RecordingDispatchService(),
+            new FixedAuditContext());
     }
 
     private sealed class GuidParsingDisplayIdService : IDisplayIdService
@@ -1152,9 +1153,11 @@ public sealed class ExecutionScheduleServiceTests
         public Task<ExecutionResponse> RunManuallyAsync(
             Guid scheduleId,
             string? idempotencyKey,
+            Guid projectId,
             CancellationToken cancellationToken)
         {
             _ = scheduleId;
+            _ = projectId;
             _ = cancellationToken;
             RunCount++;
             LastIdempotencyKey = idempotencyKey;

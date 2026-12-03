@@ -1,7 +1,9 @@
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Validation;
 using Statevia.Infrastructure.Persistence;
+using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Infrastructure.Security;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Contracts.Admin;
@@ -50,19 +52,31 @@ public interface ITenantActionBindingService
 }
 
 /// <summary>テナント Action バインディングの保存。シークレットは保護 API だけを使う。</summary>
+/// <remarks>
+/// 作成・更新・削除は、同じ保存で監査記録（<c>action_binding.created</c> / <c>.updated</c> / <c>.deleted</c>）を書く。
+/// 変数の値も秘密を含みうるので、種別を問わず値は残さず、値を送ったことだけを <c>changedFields</c> に残す。
+/// </remarks>
 /// <param name="dbFactory">テナントフィルタ付きの DbContext。</param>
 /// <param name="tenantContext">呼び出しテナント。</param>
 /// <param name="tenantAdminAuthorization">テナント管理者判定。</param>
 /// <param name="secretProtector">シークレットの可逆保護。</param>
 /// <param name="ids">永続主キー。</param>
 /// <param name="logger">保存ログ。値と保護文字列は出さない。</param>
+/// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
+/// <param name="auditWriter">監査記録を同じ DbContext に載せる。</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Major Code Smell",
+    "S107:Methods should not have too many parameters",
+    Justification = "DI による明示的コンストラクタ注入。")]
 internal sealed class TenantActionBindingService(
     IDbContextFactory<CoreDbContext> dbFactory,
     ITenantContextAccessor tenantContext,
     ITenantAdminAuthorization tenantAdminAuthorization,
     ITenantSecretProtector secretProtector,
     IIdGenerator ids,
-    ILogger<TenantActionBindingService> logger) : ITenantActionBindingService
+    ILogger<TenantActionBindingService> logger,
+    IAuditContext auditContext,
+    AuditRecordWriter auditWriter) : ITenantActionBindingService
 {
     /// <summary>テナントあたりの合計上限。一覧を 1 クエリに収める。</summary>
     public const int MaxBindingsPerTenant = 64;
@@ -132,6 +146,13 @@ internal sealed class TenantActionBindingService(
         ApplyValue(row, tenantId, normalized.Kind, normalized.Value, keepExistingSecret: false);
         ReplaceAllowed(row, normalized.AllowedActionIds);
         db.TenantActionBindings.Add(row);
+        await AppendAuditAsync(
+                db,
+                AuditOperations.ActionBindingCreated,
+                row.BindingId,
+                new { name = row.Name, kind = row.Kind, allowedActionIds = SortedActionIds(row) },
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         logger.ActionBindingSaved(callerPrincipalId, normalized.Kind, secretValueReplaced: normalized.Kind == TenantActionBindingKinds.Secret);
         return ToDto(row);
@@ -168,6 +189,7 @@ internal sealed class TenantActionBindingService(
         }
 
         var allowed = NormalizeAllowed(request.AllowedActionIds);
+        var allowedBefore = SortedActionIds(row);
         var keepExistingSecret = kind == TenantActionBindingKinds.Secret && request.Value is null;
         if (!keepExistingSecret)
         {
@@ -176,6 +198,18 @@ internal sealed class TenantActionBindingService(
 
         ReplaceAllowed(row, allowed);
         row.UpdatedAt = DateTime.UtcNow;
+        await AppendAuditAsync(
+                db,
+                AuditOperations.ActionBindingUpdated,
+                row.BindingId,
+                new
+                {
+                    name = row.Name,
+                    changes = BuildAllowedChanges(allowedBefore, SortedActionIds(row)),
+                    changedFields = keepExistingSecret ? Array.Empty<string>() : ["value"]
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         logger.ActionBindingSaved(callerPrincipalId, kind, secretValueReplaced: !keepExistingSecret && kind == TenantActionBindingKinds.Secret);
         return ToDto(row);
@@ -200,6 +234,8 @@ internal sealed class TenantActionBindingService(
         }
 
         db.TenantActionBindings.Remove(row);
+        await AppendAuditAsync(db, AuditOperations.ActionBindingDeleted, row.BindingId, new { name = row.Name }, cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -314,6 +350,38 @@ internal sealed class TenantActionBindingService(
         }
     }
 
+    /// <summary>許可する actionId を名前順に並べる。</summary>
+    private static string[] SortedActionIds(TenantActionBindingRow row) =>
+        row.AllowedActions
+            .Select(action => action.ActionId)
+            .OrderBy(actionId => actionId, StringComparer.Ordinal)
+            .ToArray();
+
+    /// <summary>許可する actionId が変わったときだけ前後を入れた変更を返す。</summary>
+    private static Dictionary<string, AuditValueChange> BuildAllowedChanges(string[] before, string[] after) =>
+        before.SequenceEqual(after, StringComparer.Ordinal)
+            ? new Dictionary<string, AuditValueChange>(StringComparer.Ordinal)
+            : new Dictionary<string, AuditValueChange>(StringComparer.Ordinal)
+            {
+                ["allowedActionIds"] = new AuditValueChange(before, after)
+            };
+
+    /// <summary>監査記録を業務の変更と同じ DbContext に載せる。保存は呼び出し元が行う。</summary>
+    private async Task AppendAuditAsync(
+        CoreDbContext db,
+        string operation,
+        Guid bindingId,
+        object payload,
+        CancellationToken cancellationToken)
+    {
+        var record = await auditContext
+            .CreateRecordAsync(
+                new AuditEntry(operation, AuditTargetKinds.ActionBinding, bindingId.ToString("D"), payload),
+                cancellationToken)
+            .ConfigureAwait(false);
+        auditWriter.Append(db, record);
+    }
+
     /// <summary>行を応答へ写す。シークレットの値は含めない。</summary>
     private static TenantActionBindingDto ToDto(TenantActionBindingRow row)
     {
@@ -322,10 +390,7 @@ internal sealed class TenantActionBindingService(
         {
             Name = row.Name,
             Kind = row.Kind,
-            AllowedActionIds = row.AllowedActions
-                .Select(action => action.ActionId)
-                .OrderBy(actionId => actionId, StringComparer.Ordinal)
-                .ToArray(),
+            AllowedActionIds = SortedActionIds(row),
             UpdatedAt = row.UpdatedAt,
             Value = isSecret ? null : row.ValuePlaintext,
             ValueConfigured = isSecret,

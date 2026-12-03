@@ -31,7 +31,7 @@ public sealed class SystemScheduleProvisionerTests
     {
         // Arrange
         using var database = new SqliteTestDatabase();
-        var repository = new ExecutionScheduleRepository(database.Factory);
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         var provisioner = new SystemScheduleProvisioner(repository, new DefaultIdGenerator());
         var tenantId = TestTenantIds.DefaultTenantId;
 

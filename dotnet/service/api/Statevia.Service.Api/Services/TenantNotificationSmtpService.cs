@@ -1,6 +1,8 @@
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Infrastructure.Persistence;
+using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Infrastructure.Security;
 using Statevia.Service.Api.Contracts.Admin;
 
@@ -35,18 +37,28 @@ public interface ITenantNotificationSmtpService
 }
 
 /// <summary>テナント通知 SMTP の保存。パスワードは保護 API だけを使う。</summary>
-/// <remarks>テナント管理者サービスはコンストラクタ引数の上限に達しているため、SMTP だけ分ける。</remarks>
+/// <remarks>
+/// <para>テナント管理者サービスはコンストラクタ引数の上限に達しているため、SMTP だけ分ける。</para>
+/// <para>
+/// 置換と削除は、同じ保存で監査記録（<c>notification_smtp.replaced</c> / <c>notification_smtp.deleted</c>）を書く。
+/// ホストとポートは前後の値を残し、パスワード・ユーザー・既定 From は個人情報か秘密なので名前だけを残す。
+/// </para>
+/// </remarks>
 /// <param name="dbFactory">テナントフィルタ付きの DbContext。</param>
 /// <param name="tenantContext">呼び出しテナント。</param>
 /// <param name="tenantAdminAuthorization">テナント管理者判定。</param>
 /// <param name="secretProtector">SMTP パスワードの可逆保護。</param>
 /// <param name="logger">置換ログ。パスワードとホストは出さない。</param>
+/// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
+/// <param name="auditWriter">監査記録を同じ DbContext に載せる。</param>
 internal sealed class TenantNotificationSmtpService(
     IDbContextFactory<CoreDbContext> dbFactory,
     ITenantContextAccessor tenantContext,
     ITenantAdminAuthorization tenantAdminAuthorization,
     ITenantSecretProtector secretProtector,
-    ILogger<TenantNotificationSmtpService> logger) : ITenantNotificationSmtpService
+    ILogger<TenantNotificationSmtpService> logger,
+    IAuditContext auditContext,
+    AuditRecordWriter auditWriter) : ITenantNotificationSmtpService
 {
     /// <inheritdoc />
     public async Task<TenantNotificationSmtpDto> GetAsync(
@@ -75,6 +87,7 @@ internal sealed class TenantNotificationSmtpService(
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.TenantNotificationSmtps.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        var payload = BuildReplaceAuditPayload(row, normalized, passwordProtected is not null);
         if (row is null)
         {
             row = new TenantNotificationSmtpRow { TenantId = tenantId };
@@ -87,6 +100,7 @@ internal sealed class TenantNotificationSmtpService(
         row.PasswordProtected = passwordProtected;
         row.DefaultFrom = normalized.DefaultFrom;
         row.UpdatedAt = DateTime.UtcNow;
+        await AppendAuditAsync(db, AuditOperations.NotificationSmtpReplaced, payload, cancellationToken).ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         logger.NotificationSmtpReplaced(callerPrincipalId, passwordProtected is not null);
         return ToDto(row);
@@ -103,7 +117,53 @@ internal sealed class TenantNotificationSmtpService(
             return;
 
         db.TenantNotificationSmtps.Remove(row);
+        await AppendAuditAsync(db, AuditOperations.NotificationSmtpDeleted, payload: null, cancellationToken)
+            .ConfigureAwait(false);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>置換の監査記録のペイロードを作る。</summary>
+    /// <remarks>
+    /// ホストとポートは前後の値を残す。ユーザーと既定 From はメールアドレスでありうるので、パスワードと同じく名前だけを残す。
+    /// 保護したパスワードは毎回違う値になり比べられないので、新しく保存したときと消したときに変わったとみなす。
+    /// </remarks>
+    /// <param name="before">置換前の行。未設定なら null。</param>
+    /// <param name="after">保存する値。</param>
+    /// <param name="passwordSet">今回パスワードを保存するか。</param>
+    /// <returns>変わった項目だけを入れたペイロード。</returns>
+    private static AuditChangeSet BuildReplaceAuditPayload(TenantNotificationSmtpRow? before, NormalizedSmtp after, bool passwordSet)
+    {
+        var changes = new Dictionary<string, AuditValueChange>(StringComparer.Ordinal);
+        if (!string.Equals(before?.Host, after.Host, StringComparison.Ordinal))
+            changes["host"] = new AuditValueChange(before?.Host, after.Host);
+
+        if (before?.Port != after.Port)
+            changes["port"] = new AuditValueChange(before?.Port, after.Port);
+
+        var changedFields = new List<string>(3);
+        if (!string.Equals(before?.SmtpUser, after.User, StringComparison.Ordinal))
+            changedFields.Add("user");
+
+        if (passwordSet || before?.PasswordProtected is not null)
+            changedFields.Add("password");
+
+        if (!string.Equals(before?.DefaultFrom, after.DefaultFrom, StringComparison.Ordinal))
+            changedFields.Add("defaultFrom");
+
+        return new AuditChangeSet(changes, changedFields);
+    }
+
+    /// <summary>監査記録を業務の変更と同じ DbContext に載せる。保存は呼び出し元が行う。</summary>
+    /// <param name="db">業務の変更と同じ DbContext。</param>
+    /// <param name="operation">操作名。</param>
+    /// <param name="payload">ペイロード。無ければ null。</param>
+    /// <param name="cancellationToken">キャンセル。</param>
+    private async Task AppendAuditAsync(CoreDbContext db, string operation, object? payload, CancellationToken cancellationToken)
+    {
+        var record = await auditContext
+            .CreateRecordAsync(new AuditEntry(operation, AuditTargetKinds.NotificationSmtp, TargetId: null, payload), cancellationToken)
+            .ConfigureAwait(false);
+        auditWriter.Append(db, record);
     }
 
     /// <summary>PUT のホスト、ポート、資格情報を契約どおりに正規化する。失敗メッセージにパスワードは出さない。</summary>

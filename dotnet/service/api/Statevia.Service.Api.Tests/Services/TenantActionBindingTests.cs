@@ -1,3 +1,4 @@
+using Statevia.Infrastructure.Persistence.Repositories;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -15,7 +16,7 @@ using Statevia.Service.Api.Tests.Infrastructure.Security;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary>テナント Action バインディングの保存、非返却、解決。</summary>
-public sealed class TenantActionBindingTests
+public sealed partial class TenantActionBindingTests
 {
     private const string SecretValue = "binding-secret-value-9f3a";
     private const string ActionId = "acme.order.query";
@@ -353,7 +354,9 @@ public sealed class TenantActionBindingTests
             new TenantAdminAuthorization(new PlatformDataAccess(database.Factory, new DefaultIdGenerator())),
             protector ?? CreateDevelopmentProtector(),
             new DefaultIdGenerator(),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<TenantActionBindingService>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TenantActionBindingService>.Instance,
+            new FixedAuditContext(),
+            new AuditRecordWriter(new DefaultIdGenerator()));
     }
 
     private static TenantSecretProtector CreateDevelopmentProtector() =>

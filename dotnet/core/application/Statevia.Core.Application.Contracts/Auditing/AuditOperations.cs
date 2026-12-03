@@ -39,4 +39,55 @@ public static class AuditOperations
 
     /// <summary>ユーザーか ServiceAccount の実行リソース許可を置き換えた。</summary>
     public const string ResourceGrantsReplaced = "resource_grants.replaced";
+
+    /// <summary>通知 SMTP を置き換えた。</summary>
+    public const string NotificationSmtpReplaced = "notification_smtp.replaced";
+
+    /// <summary>通知 SMTP を消した。</summary>
+    public const string NotificationSmtpDeleted = "notification_smtp.deleted";
+
+    /// <summary>Action の別名（変数かシークレット）を作った。</summary>
+    public const string ActionBindingCreated = "action_binding.created";
+
+    /// <summary>Action の別名の値か許可する actionId を変えた。</summary>
+    public const string ActionBindingUpdated = "action_binding.updated";
+
+    /// <summary>Action の別名を消した。</summary>
+    public const string ActionBindingDeleted = "action_binding.deleted";
+
+    /// <summary>Project を作った。作成者を admin で所属させるのも含む。</summary>
+    public const string ProjectCreated = "project.created";
+
+    /// <summary>Project の表示名・説明・slug を変えた。</summary>
+    public const string ProjectUpdated = "project.updated";
+
+    /// <summary>Project の所属を足したか、ロールを変えた。</summary>
+    public const string ProjectMemberSet = "project.member_set";
+
+    /// <summary>Project の所属を外した。</summary>
+    public const string ProjectMemberRemoved = "project.member_removed";
+
+    /// <summary>定期実行を作った。</summary>
+    public const string ScheduleCreated = "schedule.created";
+
+    /// <summary>定期実行を変えた。</summary>
+    public const string ScheduleUpdated = "schedule.updated";
+
+    /// <summary>定期実行を消した（論理削除）。</summary>
+    public const string ScheduleDeleted = "schedule.deleted";
+
+    /// <summary>定期実行の手動実行を求めた。Start の成否は枠結果と実行の監査イベントに残る。</summary>
+    public const string ScheduleRunRequested = "schedule.run_requested";
+
+    /// <summary>定義を作った（版 1）。</summary>
+    public const string DefinitionCreated = "definition.created";
+
+    /// <summary>定義の新しい版を公開した。</summary>
+    public const string DefinitionVersionPublished = "definition.version_published";
+
+    /// <summary>定義を消した（論理削除）。</summary>
+    public const string DefinitionDeleted = "definition.deleted";
+
+    /// <summary>論理削除した定義を戻した。</summary>
+    public const string DefinitionRestored = "definition.restored";
 }

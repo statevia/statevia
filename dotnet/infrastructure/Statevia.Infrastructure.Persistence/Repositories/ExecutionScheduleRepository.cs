@@ -2,12 +2,16 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using System.Data;
 using System.Data.Common;
+using Statevia.Core.Application.Contracts.Auditing;
 
 namespace Statevia.Infrastructure.Persistence.Repositories;
 
 /// <summary>PostgreSQL / SQLite 上のスケジュール正本。</summary>
 /// <param name="dbFactory">テナント文脈付き DbContext 工場。</param>
-internal sealed class ExecutionScheduleRepository(IDbContextFactory<CoreDbContext> dbFactory)
+/// <param name="auditWriter">作成・更新・削除の監査記録を同じ保存に載せる書き手。</param>
+internal sealed class ExecutionScheduleRepository(
+    IDbContextFactory<CoreDbContext> dbFactory,
+    AuditRecordWriter auditWriter)
     : IExecutionScheduleRepository
 {
     /// <inheritdoc />
@@ -86,20 +90,24 @@ internal sealed class ExecutionScheduleRepository(IDbContextFactory<CoreDbContex
     }
 
     /// <inheritdoc />
-    public async Task AddAsync(ExecutionScheduleRow row, CancellationToken cancellationToken)
+    public async Task AddAsync(ExecutionScheduleRow row, AuditRecord? auditRecord, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(row);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         db.ExecutionSchedules.Add(row);
+        if (auditRecord is not null)
+            auditWriter.Append(db, auditRecord);
+
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public async Task UpdateAsync(ExecutionScheduleRow row, CancellationToken cancellationToken)
+    public async Task UpdateAsync(ExecutionScheduleRow row, AuditRecord auditRecord, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(row);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         db.ExecutionSchedules.Update(row);
+        auditWriter.Append(db, auditRecord);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
