@@ -45,7 +45,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string CausationId = "causation_id";
         public const string SchemaVersion = "schema_version";
         public const string PayloadJson = "payload_json";
-        public const string ExecutionEventId = "execution_event_id";
         public const string GraphJson = "graph_json";
         public const string DedupKey = "dedup_key";
         public const string Endpoint = "endpoint";
@@ -186,8 +185,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
     public DbSet<ExecutionRow> Executions => Set<ExecutionRow>();
     /// <summary><c>event_store</c>（監査イベントのイベントソース）テーブル。</summary>
     public DbSet<EventStoreRow> EventStore => Set<EventStoreRow>();
-    /// <summary><c>execution_events</c>（監査用）テーブル。</summary>
-    public DbSet<ExecutionEventRow> ExecutionEvents => Set<ExecutionEventRow>();
     /// <summary><c>execution_graph_snapshots</c>（実行グラフのスナップショット）テーブル。</summary>
     public DbSet<ExecutionGraphSnapshotRow> ExecutionGraphSnapshots => Set<ExecutionGraphSnapshotRow>();
     /// <summary><c>execution_cursors</c> テーブル。</summary>
@@ -381,19 +378,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.CorrelationId).HasMaxLength(256).HasColumnName(Columns.CorrelationId);
             e.Property(x => x.CausationId).HasColumnName(Columns.CausationId);
             e.Property(x => x.SchemaVersion).HasColumnName(Columns.SchemaVersion);
-            e.Property(x => x.PayloadJson).HasColumnName(Columns.PayloadJson);
-            e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
-        });
-
-        // execution_events (監査)
-        modelBuilder.Entity<ExecutionEventRow>(e =>
-        {
-            e.ToTable("execution_events");
-            e.HasKey(x => x.ExecutionEventId);
-            e.Property(x => x.ExecutionEventId).HasColumnName(Columns.ExecutionEventId);
-            e.Property(x => x.ExecutionId).HasColumnName(Columns.ExecutionId);
-            e.Property(x => x.Seq).HasColumnName(Columns.Seq);
-            e.Property(x => x.Type).HasMaxLength(128).HasColumnName(Columns.Type);
             e.Property(x => x.PayloadJson).HasColumnName(Columns.PayloadJson);
             e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
         });

@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.27 |
-| 更新日 | 2026-11-14 |
+| Version | 1.28 |
+| 更新日 | 2026-12-04 |
+
+**Version 1.28（2026-12-04）**: 書き込みの無かった監査用テーブル `execution_events` を削除した（マイグレーション `DropExecutionEvents`）。実行の監査イベントの正本は `event_store`。
 
 **Version 1.27（2026-11-14）**: `executions` に `(tenant_id, started_at)` と `(definition_id, started_at)` の索引を足した（マイグレーション `AddExecutionStartedAtIndexes`）。FK 用の `IX_executions_tenant_id` は `(tenant_id, started_at)` に置き換わる。
 
@@ -86,7 +88,6 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | workflow_definitions | （レガシー） | 旧 mutable 定義（移行前データ。参照専用） |
 | executions | ExecutionSpace | 実行インスタンスの projection（状態・版固定・キャンセル要求） |
 | event_store | ExecutionSpace | イベントソース（append-only、execution 単位で seq 付与） |
-| execution_events | ExecutionSpace | 監査用イベント（event_store と同一トランザクションで記録） |
 | execution_graph_snapshots | ExecutionSpace | 実行グラフのスナップショット（projection） |
 | execution_cursors | ExecutionSpace | 現在位置の operational projection（read-model 正本外） |
 | execution_waits | ExecutionSpace | durable wait（EventWait / CallbackWait / DelayWait）の永続化 |
@@ -271,17 +272,6 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | correlation_id | varchar(256) | NULL | 相関 ID |
 | causation_id | uuid | NULL | 原因イベント ID |
 | schema_version | int | NOT NULL | ペイロードスキーマ版 |
-| payload_json | text | NULL | ペイロード（JSON） |
-| created_at | timestamptz | NOT NULL | 登録日時 |
-
-### 2.9 execution_events（監査用）
-
-| カラム | 型 | 制約 | 説明 |
-| --- | --- | --- | --- |
-| execution_event_id | uuid | PK, NOT NULL | 監査レコードの一意 ID |
-| execution_id | uuid | NOT NULL | 実行 ID |
-| seq | bigint | NOT NULL | event_store と同一 seq |
-| type | varchar(128) | NOT NULL | イベント種別 |
 | payload_json | text | NULL | ペイロード（JSON） |
 | created_at | timestamptz | NOT NULL | 登録日時 |
 
@@ -670,7 +660,6 @@ erDiagram
   definition_versions ||--o{ executions : "definition_version_id"
   definitions ||--o{ executions : "definition_id"
   executions ||--o{ event_store : "execution_id"
-  executions ||--o{ execution_events : "execution_id"
   executions ||--o| execution_graph_snapshots : "execution_id"
 
   projects {
@@ -733,15 +722,6 @@ erDiagram
     timestamptz created_at
   }
 
-  execution_events {
-    uuid execution_event_id PK
-    uuid execution_id
-    bigint seq
-    string type
-    text payload_json
-    timestamptz created_at
-  }
-
   execution_graph_snapshots {
     uuid execution_id PK
     text graph_json
@@ -754,7 +734,7 @@ erDiagram
 - **definitions.deleted_at**: catalog 論理削除（NULL = Active）。
 - **executions.definition_version_id** → **definition_versions.definition_version_id**（実行開始時の版固定）。
 - **executions.definition_id** → **definitions.definition_id**（論理参照。版の正は `definition_version_id`）。
-- **event_store** / **execution_events** / **execution_graph_snapshots** → **executions.execution_id**。
+- **event_store** / **execution_graph_snapshots** → **executions.execution_id**。
 - **operational / durable 実行系**（cursors / waits / checkpoints / work_items）は §3.3 を参照。
 - **workflow_definitions** は図から省略（レガシー。バックフィル後は `definitions` / `definition_versions` が正）。
 
@@ -1118,6 +1098,7 @@ erDiagram
 | `20260929071454_AddSystemScheduleJobKey` | `schedules.job_key`、定義と run-as の NULL 許可、点検用チェックと部分一意、`schedule_runs.summary_json` |
 | `20261020131054_ProjectPrincipalAccesses` | `projects.owner_tenant_id` を `tenant_id` に改名。`visibility` を削除。`project_accesses` の付与先を `principal_id` にし、PK を `(project_id, principal_id)` にする |
 | `20261022121947_BackfillDefaultProjectAdmins` | 既存 `slug=default` のユーザーと API キーを admin で一度だけ載せる。再実行では既存メンバーを上書きしない |
+| `20261203153506_DropExecutionEvents` | 書き込みの無かった `execution_events` を削除。Down は空のテーブルを作り直すだけ |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

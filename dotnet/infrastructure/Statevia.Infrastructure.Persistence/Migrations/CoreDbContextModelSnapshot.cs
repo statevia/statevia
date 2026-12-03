@@ -612,7 +612,7 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_schedules_job_key", "job_key IS NULL OR job_key = 'stuck-execution-report'");
 
-                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
+                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\r\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
                         });
                 });
 
@@ -1090,40 +1090,6 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "Seq");
 
                     b.ToTable("audit_records", (string)null);
-                });
-
-            modelBuilder.Entity("Statevia.Infrastructure.Persistence.ExecutionEventRow", b =>
-                {
-                    b.Property<Guid>("ExecutionEventId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid")
-                        .HasColumnName("execution_event_id");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("created_at");
-
-                    b.Property<Guid>("ExecutionId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("execution_id");
-
-                    b.Property<string>("PayloadJson")
-                        .HasColumnType("text")
-                        .HasColumnName("payload_json");
-
-                    b.Property<long>("Seq")
-                        .HasColumnType("bigint")
-                        .HasColumnName("seq");
-
-                    b.Property<string>("Type")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)")
-                        .HasColumnName("type");
-
-                    b.HasKey("ExecutionEventId");
-
-                    b.ToTable("execution_events", (string)null);
                 });
 
             modelBuilder.Entity("Statevia.Infrastructure.Persistence.GroupPermissionRow", b =>

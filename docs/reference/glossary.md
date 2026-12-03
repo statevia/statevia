@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.8 |
-| 更新日 | 2026-11-25 |
+| Version | 1.9 |
+| 更新日 | 2026-12-04 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -92,7 +92,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 用語 | UI | 意味 | 書き方 | 使わない語・区別 |
 | --- | --- | --- | --- | --- |
 | Command | — | 外部からの操作要求（実行の Start / Cancel / 待機イベントの配送、定義の publish など）。監査イベントを残すのは実行への Start / Cancel / 待機イベントの配送だけ | `command_dedup` | Fact とは別（要求であって結果ではない） |
-| 監査イベント（Event） | イベント | Execution に起きたことを `event_store` に残した記録。種別は 3 つだけ | `event_store.type` の値 `WorkflowStarted` / `WorkflowCancelled` / `EventPublished`（`EventStoreEventType`） | Fact ではない。`WorkflowCancelled` はキャンセルの処理が終わった後に残る。種別名の `Workflow` は旧語（[旧語として残る Workflow](#旧語として残る-workflow)）。`execution_events` テーブル（列 `execution_event_id`）は別のテーブルで、今の実装は書き込まない |
+| 監査イベント（Event） | イベント | Execution に起きたことを `event_store` に残した記録。種別は 3 つだけ | `event_store.type` の値 `WorkflowStarted` / `WorkflowCancelled` / `EventPublished`（`EventStoreEventType`） | Fact ではない。`WorkflowCancelled` はキャンセルの処理が終わった後に残る。種別名の `Workflow` は旧語（[旧語として残る Workflow](#旧語として残る-workflow)） |
 | Read Model | — | UI と `GET /v1/executions*` が返す、表示用の正本 | `executions`、`execution_graph_snapshots` | Operational Projection とは別 |
 | Operational Projection | — | Worker の運用のための投影。Read API の正本ではない | `execution_cursors`、`execution_waits` | Read Model とは別 |
 | 冪等キー | — | 同じ Command やイベント配送を二重に適用しないための記録 | `command_dedup`、`event_delivery_dedup` | — |
