@@ -256,6 +256,10 @@ internal sealed class TenantAdministrationService : ITenantAdministrationService
     /// 変更系の操作は、業務の変更と監査記録（<c>audit_records</c>）を 1 回の <c>SaveChangesAsync</c> で保存する。
     /// 監査記録の INSERT が失敗すると業務の変更も残らない。パスワードと API キー本体は監査記録に入れない。
     /// </remarks>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Major Code Smell",
+        "S107:Methods should not have too many parameters",
+        Justification = "DI による明示的コンストラクタ注入。")]
     public TenantAdministrationService(
         IDbContextFactory<CoreDbContext> dbFactory,
         ITenantContextAccessor tenantContext,
