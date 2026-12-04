@@ -10,6 +10,7 @@ import {
   Package,
   Play,
   Plug,
+  ScrollText,
   UserCog,
   Users,
   UsersRound,
@@ -45,6 +46,7 @@ export type NavItemId =
   | "adminProjects"
   | "adminActionBindings"
   | "adminNotificationSmtp"
+  | "adminAuditRecords"
   | "adminModules";
 
 /** サイドメニューの 1 項目。 */
@@ -147,6 +149,13 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         matchPrefixes: ["/admin/notification-smtp"],
         visibility: "tenantAdmin",
         icon: Mail,
+      },
+      {
+        id: "adminAuditRecords",
+        href: "/admin/audit-records",
+        matchPrefixes: ["/admin/audit-records"],
+        visibility: "tenantAdmin",
+        icon: ScrollText,
       },
       {
         id: "adminModules",

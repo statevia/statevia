@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Statevia.Service.Api.Contracts;
 using Statevia.Service.Api.Contracts.Admin;
 using Statevia.Service.Api.Services;
 
@@ -12,22 +13,26 @@ public sealed class AdminController : ControllerBase
     private readonly ITenantAdministrationService _administration;
     private readonly ITenantNotificationSmtpService _notificationSmtp;
     private readonly ITenantActionBindingService _actionBindings;
+    private readonly ITenantAuditRecordService _auditRecords;
     private readonly ITenantContextAccessor _tenantContext;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="administration">ユーザー、グループ、API キー、ServiceAccount。</param>
     /// <param name="notificationSmtp">通知 SMTP。</param>
     /// <param name="actionBindings">Action の変数とシークレット。</param>
+    /// <param name="auditRecords">監査記録の読み取り。</param>
     /// <param name="tenantContext">呼び出し主体。</param>
     public AdminController(
         ITenantAdministrationService administration,
         ITenantNotificationSmtpService notificationSmtp,
         ITenantActionBindingService actionBindings,
+        ITenantAuditRecordService auditRecords,
         ITenantContextAccessor tenantContext)
     {
         _administration = administration;
         _notificationSmtp = notificationSmtp;
         _actionBindings = actionBindings;
+        _auditRecords = auditRecords;
         _tenantContext = tenantContext;
     }
 
@@ -358,6 +363,29 @@ public sealed class AdminController : ControllerBase
     {
         await _actionBindings.DeleteAsync(RequirePrincipalId(), name, ct).ConfigureAwait(false);
         return NoContent();
+    }
+
+    /// <summary>
+    /// GET /v1/admin/audit-records — 自テナントの監査記録を <c>seq</c> の降順でページング一覧する。<c>limit</c> は必須。
+    /// <c>?limit=&amp;offset=&amp;operation=&amp;actorId=&amp;targetKind=&amp;targetId=&amp;projectId=&amp;correlationId=&amp;occurredFrom=&amp;occurredTo=</c> で絞り込む。
+    /// </summary>
+    /// <remarks>
+    /// <para>テナント管理者だけが読める（それ以外は 403）。<c>operation</c> は繰り返しで複数を受け、閉じた一覧に無い値は 422。</para>
+    /// <para>各要素の <c>actorDisplayName</c> は読んだ時点の表示名。<c>payload</c> は保存した JSON のまま返す。読み取りは監査しない。</para>
+    /// </remarks>
+    /// <param name="query">ページングと絞り込みの条件。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>200 と監査記録のページ。</returns>
+    [HttpGet("audit-records")]
+    [ProducesResponseType(typeof(PagedResult<AuditRecordResponse>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResult<AuditRecordResponse>>> ListAuditRecords(
+        [FromQuery] AuditRecordListQuery query,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return Ok(await _auditRecords
+            .ListAsync(RequirePrincipalId(), query.ToFilter(), query.ToPageQuery(), ct)
+            .ConfigureAwait(false));
     }
 
     private Guid RequirePrincipalId()

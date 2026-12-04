@@ -60,6 +60,7 @@ export type UiText = DefinitionsFeatureUiText &
     adminServiceAccounts: string;
     adminActionBindings: string;
     adminNotificationSmtp: string;
+    adminAuditRecords: string;
     adminModules: string;
     adminProjects: string;
     account: string;
@@ -227,6 +228,7 @@ export const uiText: UiText = {
     adminServiceAccounts: "サービスアカウント",
     adminActionBindings: "アクションバインディング",
     adminNotificationSmtp: "通知メールの設定",
+    adminAuditRecords: "監査記録",
     adminModules: "アクションモジュール",
     adminProjects: "プロジェクト",
     account: "アカウント",

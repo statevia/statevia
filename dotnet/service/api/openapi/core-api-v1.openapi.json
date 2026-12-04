@@ -2608,6 +2608,169 @@
         }
       }
     },
+    "/v1/admin/audit-records": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "GET /v1/admin/audit-records — 自テナントの監査記録を `seq` の降順でページング一覧する。`limit` は必須。\r\n`?limit=&offset=&operation=&actorId=&targetKind=&targetId=&projectId=&correlationId=&occurredFrom=&occurredTo=` で絞り込む。",
+        "description": "\r\nテナント管理者だけが読める（それ以外は 403）。`operation` は繰り返しで複数を受け、閉じた一覧に無い値は 422。\r\n\r\n各要素の `actorDisplayName` は読んだ時点の表示名。`payload` は保存した JSON のまま返す。読み取りは監査しない。",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "ページサイズ（必須。1〜500）。",
+            "required": true,
+            "schema": {
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "オフセット（0 以上）。",
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 0,
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "operation",
+            "in": "query",
+            "description": "操作名（繰り返しで複数可。どれかに一致）。",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "actorId",
+            "in": "query",
+            "description": "Actor の ID と等しい記録だけ。",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetKind",
+            "in": "query",
+            "description": "対象の種類と等しい記録だけ。",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetId",
+            "in": "query",
+            "description": "対象の ID と等しい記録だけ。",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "description": "Project ID と等しい記録だけ。",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "correlationId",
+            "in": "query",
+            "description": "相関 ID と等しい記録だけ。",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "occurredFrom",
+            "in": "query",
+            "description": "発生日時の下限（含む。ISO 8601、`Z` かオフセットが必須）。",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "occurredTo",
+            "in": "query",
+            "description": "発生日時の上限（含まない。ISO 8601、`Z` かオフセットが必須）。",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Tenant-Id",
+            "in": "header",
+            "description": "テナント ID。未指定時は \"default\"。",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRecordResponsePagedResult"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRecordResponsePagedResult"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRecordResponsePagedResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/modules": {
       "get": {
         "tags": [
@@ -6962,6 +7125,107 @@
         },
         "additionalProperties": false,
         "description": "契約の error オブジェクト。"
+      },
+      "AuditRecordResponse": {
+        "type": "object",
+        "properties": {
+          "auditRecordId": {
+            "type": "string",
+            "description": "監査記録の ID。",
+            "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "description": "全体で単調増加する連番。一覧の並び（降順）の根拠。",
+            "format": "int64"
+          },
+          "occurredAt": {
+            "type": "string",
+            "description": "操作が起きた日時（UTC）。",
+            "format": "date-time"
+          },
+          "actorKind": {
+            "type": "string",
+            "description": "Actor の種類（`user` / `service_account` / `system` / `scheduler` / `external`）。",
+            "nullable": true
+          },
+          "actorId": {
+            "type": "string",
+            "description": "Actor の ID。持たない種類では null。",
+            "nullable": true
+          },
+          "actorDisplayName": {
+            "type": "string",
+            "description": "読んだ時点の Actor の表示名。user と service_account で Principal が見つかったときだけ入り、それ以外は null。",
+            "nullable": true
+          },
+          "correlationId": {
+            "type": "string",
+            "description": "相関 ID（HTTP の TraceId）。HTTP の外の操作では null。",
+            "nullable": true
+          },
+          "operation": {
+            "type": "string",
+            "description": "操作名（例: `api_key.issued`）。",
+            "nullable": true
+          },
+          "targetKind": {
+            "type": "string",
+            "description": "対象の種類（例: `api_key`）。",
+            "nullable": true
+          },
+          "targetId": {
+            "type": "string",
+            "description": "対象の ID。対象が 1 つに決まらない操作では null。",
+            "nullable": true
+          },
+          "projectId": {
+            "type": "string",
+            "description": "Project に属する操作のときの Project ID。それ以外は null。",
+            "format": "uuid",
+            "nullable": true
+          },
+          "payload": {
+            "type": "object",
+            "description": "変えた項目の名前と秘密でない前後の値（保存した JSON のまま）。無ければ null。",
+            "nullable": true
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "description": "payload の形の版。",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false,
+        "description": "監査記録の一覧の 1 件（GET /v1/admin/audit-records の要素）。"
+      },
+      "AuditRecordResponsePagedResult": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditRecordResponse"
+            },
+            "nullable": true
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "AuthMeResponse": {
         "type": "object",

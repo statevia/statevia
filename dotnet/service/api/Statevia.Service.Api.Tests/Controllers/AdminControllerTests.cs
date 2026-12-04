@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Statevia.Service.Api.Contracts;
 using Statevia.Service.Api.Contracts.Admin;
 using Statevia.Service.Api.Controllers;
 using Statevia.Service.Api.Services;
@@ -33,6 +34,7 @@ public sealed class AdminControllerTests
             new FakeAdminService { Users = expected },
             new FakeNotificationSmtpService(),
             new FakeActionBindingService(),
+            new FakeAuditRecordService(),
             accessor);
 
         // Act
@@ -53,6 +55,7 @@ public sealed class AdminControllerTests
             new FakeAdminService(),
             new FakeNotificationSmtpService(),
             new FakeActionBindingService(),
+            new FakeAuditRecordService(),
             new SettableTenantContextAccessor());
 
         // Act
@@ -61,6 +64,61 @@ public sealed class AdminControllerTests
 
         // Assert
         Assert.Equal(ApiErrorCodes.Unauthorized, exception.Code);
+    }
+
+    /// <summary>監査記録の一覧は、検証済みのクエリを絞り込み条件とページに写してサービスへ渡し、結果を 200 で返す。</summary>
+    [Fact]
+    public async Task ListAuditRecords_DelegatesFilterAndPage_ReturnsOk()
+    {
+        // Arrange
+        var principalId = Guid.NewGuid();
+        var accessor = new SettableTenantContextAccessor();
+        accessor.Set(TestTenantIds.DefaultContext with { PrincipalId = principalId });
+        var auditRecords = new FakeAuditRecordService
+        {
+            Result = new PagedResult<AuditRecordResponse> { Items = [new AuditRecordResponse { Operation = "api_key.issued" }], TotalCount = 1, Limit = 10 },
+        };
+        var controller = new AdminController(
+            new FakeAdminService(),
+            new FakeNotificationSmtpService(),
+            new FakeActionBindingService(),
+            auditRecords,
+            accessor);
+        var query = new AuditRecordListQuery { Limit = 10, Offset = 20, Operation = ["api_key.issued"], ActorId = " actor " };
+
+        // Act
+        var result = await controller.ListAuditRecords(query, CancellationToken.None);
+
+        // Assert
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        Assert.Same(auditRecords.Result, ok.Value);
+        Assert.Equal(principalId, auditRecords.CallerPrincipalId);
+        Assert.Equal(["api_key.issued"], auditRecords.Filter!.Operations);
+        Assert.Equal("actor", auditRecords.Filter.ActorId);
+        Assert.Equal(new PageQuery(20, 10), auditRecords.Page);
+    }
+
+    private sealed class FakeAuditRecordService : ITenantAuditRecordService
+    {
+        public PagedResult<AuditRecordResponse> Result { get; init; } = new();
+
+        public Guid? CallerPrincipalId { get; private set; }
+
+        public AuditRecordListFilter? Filter { get; private set; }
+
+        public PageQuery? Page { get; private set; }
+
+        public Task<PagedResult<AuditRecordResponse>> ListAsync(
+            Guid callerPrincipalId,
+            AuditRecordListFilter filter,
+            PageQuery page,
+            CancellationToken cancellationToken)
+        {
+            CallerPrincipalId = callerPrincipalId;
+            Filter = filter;
+            Page = page;
+            return Task.FromResult(Result);
+        }
     }
 
     private sealed class FakeAdminService : ITenantAdministrationService

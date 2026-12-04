@@ -1,5 +1,6 @@
 import { actionBindingText } from "./actionBindingText";
 import { moduleText } from "./moduleText";
+import { auditRecordText } from "./auditRecordText";
 import { notificationSmtpText } from "./notificationSmtpText";
 import { resourceGrantText } from "./resourceGrantText";
 import { serviceAccountText } from "./serviceAccountText";
@@ -121,6 +122,7 @@ export const adminUiTextEn: AdminFeatureUiText = {
     actionBindings: actionBindingText("en"),
     modules: moduleText("en"),
     notificationSmtp: notificationSmtpText("en"),
+    auditRecords: auditRecordText("en"),
     serviceAccounts: serviceAccountText("en"),
     resourceGrants: resourceGrantText("en"),
 

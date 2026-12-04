@@ -200,6 +200,91 @@ export type AdminFeatureUiText = {
       deleteFailed: string;
       retry: string;
     };
+    /** 監査記録の画面。 */
+    auditRecords: {
+      /** 画面の見出し。 */
+      title: string;
+      /** 画面の説明。 */
+      description: string;
+      /** 絞り込みの見出し。 */
+      filterTitle: string;
+      /** 操作の選択欄。 */
+      operationLabel: string;
+      /** 操作で絞らない選択肢。 */
+      allOperations: string;
+      /** Project の選択欄。 */
+      projectLabel: string;
+      /** Project で絞らない選択肢。 */
+      allProjects: string;
+      /** 期間の開始日。 */
+      occurredFromLabel: string;
+      /** 期間の終了日（その日を含む）。 */
+      occurredToLabel: string;
+      /** 操作者の ID の欄。 */
+      actorIdLabel: string;
+      /** 対象の種類の選択欄。 */
+      targetKindLabel: string;
+      /** 対象の種類で絞らない選択肢。 */
+      allTargetKinds: string;
+      /** 対象の ID の欄。 */
+      targetIdLabel: string;
+      /** 相関 ID の欄。 */
+      correlationIdLabel: string;
+      /** 絞り込みを当てるボタン。 */
+      applyFilters: string;
+      /** 開始日が終了日より後のときの誤り。 */
+      invalidDateRange: string;
+      /** 一覧の列: 発生日時。 */
+      occurredAtColumn: string;
+      /** 一覧の列: 操作者。 */
+      actorColumn: string;
+      /** 一覧の列: 操作。 */
+      operationColumn: string;
+      /** 一覧の列: 対象。 */
+      targetColumn: string;
+      /** 詳細を開くボタン。 */
+      showDetail: string;
+      /** 詳細を閉じるボタン。 */
+      hideDetail: string;
+      /** 詳細: 相関 ID。 */
+      correlationIdDetail: string;
+      /** 詳細: Project ID。 */
+      projectIdDetail: string;
+      /** 詳細: 操作者の ID。 */
+      actorIdDetail: string;
+      /** 詳細: 前後の値の見出し。 */
+      changesTitle: string;
+      /** 前後の表の列: 項目。 */
+      fieldColumn: string;
+      /** 前後の表の列: 変更前。 */
+      beforeColumn: string;
+      /** 前後の表の列: 変更後。 */
+      afterColumn: string;
+      /** 詳細: 値を残さない項目の見出し。 */
+      changedFieldsTitle: string;
+      /** 詳細: 値を残さない項目の説明。 */
+      changedFieldsHint: string;
+      /** 詳細: その他の内容の見出し。 */
+      otherPayloadTitle: string;
+      /** 詳細: payload が無いとき。 */
+      noPayload: string;
+      /** 一覧が空のとき。 */
+      empty: string;
+      /** 読み込みに失敗したとき。 */
+      loadFailed: string;
+      /** 再試行のボタン。 */
+      retry: string;
+      /** ページの位置。 */
+      pageLabel: (page: number, totalCount: number) => string;
+      /** ページ送りの aria-label。 */
+      paginationLabel: string;
+      /** 操作名の表示。辞書に無い操作名は値のまま出す。 */
+      operations: Readonly<Record<string, string>>;
+      /** Actor の種類の表示。 */
+      actorKinds: Readonly<Record<string, string>>;
+      /** 対象の種類の表示。 */
+      targetKinds: Readonly<Record<string, string>>;
+    };
     serviceAccounts: {
       title: string;
       description: string;
