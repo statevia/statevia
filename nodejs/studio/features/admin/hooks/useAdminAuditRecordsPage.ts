@@ -3,18 +3,23 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { listAdminProjects } from "@/features/projects";
+import { apiGet } from "@/shared/api";
 import type { ProjectSummary } from "@/shared/project/types";
 import {
   AUDIT_RECORDS_PAGE_SIZE,
+  buildAuditActorOptions,
   buildAuditRecordsPath,
   EMPTY_AUDIT_RECORDS_QUERY,
   isoToLocalDate,
   listAuditRecords,
   localDateToIso,
   readAuditRecordsQuery,
+  type AuditActorOption,
   type AuditRecord,
   type AuditRecordsQuery
 } from "../auditRecordsApi";
+import { listServiceAccounts } from "../serviceAccountsApi";
+import type { AdminUserListItem } from "../types";
 
 /** 絞り込みの入力欄の値。日付は `YYYY-MM-DD`（地方時）で持ち、当てるときに ISO 8601 へ直す。 */
 export type AuditRecordFilterDraft = {
@@ -60,6 +65,12 @@ export type AdminAuditRecordsPageModel = {
   reload: () => Promise<void>;
   /** 絞り込みの選択肢に出す Project。読めなければ空。 */
   projects: ProjectSummary[];
+  /** 操作者の絞り込みで選べるユーザーとサービスアカウント。読めなければ空。 */
+  actorOptions: AuditActorOption[];
+  /** 行の操作者で絞る（他の条件は保ち、先頭ページに戻す）。 */
+  filterByActor: (actorId: string) => void;
+  /** 行の対象で絞る（他の条件は保ち、先頭ページに戻す）。 */
+  filterByTarget: (targetKind: string, targetId: string) => void;
   /** 今のページ（1 始まり）。 */
   currentPage: number;
   /** 前のページがあるか。 */
@@ -100,6 +111,7 @@ export function useAdminAuditRecordsPage(): AdminAuditRecordsPageModel {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [actorOptions, setActorOptions] = useState<AuditActorOption[]>([]);
 
   useEffect(() => {
     setDraft(toDraft(query));
@@ -110,6 +122,11 @@ export function useAdminAuditRecordsPage(): AdminAuditRecordsPageModel {
     listAdminProjects()
       .then(setProjects)
       .catch(() => setProjects([]));
+    // 片方が読めなくても、読めた方だけで候補を作る。
+    void Promise.all([
+      apiGet<AdminUserListItem[]>("/admin/users").catch(() => []),
+      listServiceAccounts().catch(() => [])
+    ]).then(([users, serviceAccounts]) => setActorOptions(buildAuditActorOptions(users, serviceAccounts)));
   }, []);
 
   const reload = useCallback(async () => {
@@ -174,6 +191,9 @@ export function useAdminAuditRecordsPage(): AdminAuditRecordsPageModel {
     loadFailed,
     reload,
     projects,
+    actorOptions,
+    filterByActor: (actorId) => applyQuery({ ...query, actorId, offset: 0 }),
+    filterByTarget: (targetKind, targetId) => applyQuery({ ...query, targetKind, targetId, offset: 0 }),
     currentPage: Math.floor(query.offset / AUDIT_RECORDS_PAGE_SIZE) + 1,
     hasPrev,
     hasNext,

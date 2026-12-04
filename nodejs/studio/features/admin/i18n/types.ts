@@ -220,8 +220,16 @@ export type AdminFeatureUiText = {
       occurredFromLabel: string;
       /** 期間の終了日（その日を含む）。 */
       occurredToLabel: string;
-      /** 操作者の ID の欄。 */
-      actorIdLabel: string;
+      /** 操作者の選択欄。 */
+      actorLabel: string;
+      /** 操作者で絞らない選択肢。 */
+      allActors: string;
+      /** 候補に無い操作者の ID（行から絞った定期実行など）の選択肢。 */
+      actorIdOption: (actorId: string) => string;
+      /** 行の操作者で絞るボタン。 */
+      filterByActor: string;
+      /** 行の対象で絞るボタン。 */
+      filterByTarget: string;
       /** 対象の種類の選択欄。 */
       targetKindLabel: string;
       /** 対象の種類で絞らない選択肢。 */

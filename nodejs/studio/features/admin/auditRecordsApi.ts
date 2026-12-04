@@ -18,7 +18,7 @@ export type AuditRecord = {
   actorKind: string;
   /** Actor の ID。持たない種類では null。 */
   actorId: string | null;
-  /** 読んだ時点の Actor の表示名。見つからないときと Principal でない種類では null。 */
+  /** 読んだ時点の Actor の表示名（ユーザー・サービスアカウント・定期実行）。見つからないときと、それ以外の種類では null。 */
   actorDisplayName: string | null;
   /** 相関 ID。HTTP の外の操作では null。 */
   correlationId: string | null;
@@ -28,6 +28,8 @@ export type AuditRecord = {
   targetKind: string;
   /** 対象の ID。対象が 1 つに決まらない操作では null。 */
   targetId: string | null;
+  /** 読んだ時点の対象の名前。対象が消えたときと、名前を持たない種類では null。 */
+  targetDisplayName: string | null;
   /** Project に属する操作のときの Project ID。 */
   projectId: string | null;
   /** 変えた項目と秘密でない前後の値。無ければ null。 */
@@ -158,3 +160,30 @@ export function isoToLocalDate(iso: string, addDays = 0): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
 }
+
+/** 操作者の絞り込みで選べる候補（ユーザーとサービスアカウント）。 */
+export type AuditActorOption = {
+  /** Principal ID。監査記録の操作者の ID と同じ値。 */
+  principalId: string;
+  /** 表示名。 */
+  label: string;
+  /** Actor の種類（`user` / `service_account`）。 */
+  kind: "user" | "service_account";
+};
+
+/**
+ * ユーザーとサービスアカウントを、操作者の候補（Principal ID と名前）にまとめる。名前順に並べる。
+ * @param users ユーザー一覧。
+ * @param serviceAccounts サービスアカウント一覧。
+ * @returns 操作者の候補。
+ */
+export function buildAuditActorOptions(
+  users: readonly { principalId: string; displayName: string }[],
+  serviceAccounts: readonly { principalId: string; name: string }[]
+): AuditActorOption[] {
+  return [
+    ...users.map((user) => ({ principalId: user.principalId, label: user.displayName, kind: "user" as const })),
+    ...serviceAccounts.map((account) => ({ principalId: account.principalId, label: account.name, kind: "service_account" as const }))
+  ].sort((left, right) => left.label.localeCompare(right.label));
+}
+

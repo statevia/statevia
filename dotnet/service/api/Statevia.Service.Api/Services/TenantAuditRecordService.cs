@@ -32,7 +32,7 @@ public interface ITenantAuditRecordService
 /// <summary><see cref="ITenantAuditRecordService"/> の実装。</summary>
 /// <remarks>
 /// <para>テナントの query filter に加えて、テナント ID を明示の条件にも入れる（query filter が無効な構成でもテナントを跨がない）。</para>
-/// <para>Actor の表示名は 1 ページ分の user / service_account の ID をまとめて、<c>principals</c> から 1 クエリで引く（N+1 にしない）。</para>
+/// <para>Actor と対象の表示名は、1 ページ分の ID を名前の種類ごとにまとめて 1 クエリずつで引く（N+1 にしない）。</para>
 /// </remarks>
 /// <param name="dbFactory">テナントフィルタ付きの DbContext。</param>
 /// <param name="tenantContext">呼び出しテナント。</param>
@@ -67,7 +67,7 @@ internal sealed class TenantAuditRecordService(
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var displayNames = await LoadActorDisplayNamesAsync(db, tenantId, rows, cancellationToken).ConfigureAwait(false);
+        var displayNames = await LoadDisplayNamesAsync(db, tenantId, rows, cancellationToken).ConfigureAwait(false);
         return new PagedResult<AuditRecordResponse>
         {
             Items = rows.Select(row => ToResponse(row, displayNames)).ToArray(),
@@ -104,39 +104,120 @@ internal sealed class TenantAuditRecordService(
     }
 
     /// <summary>
-    /// ページ内の user / service_account の Actor の表示名を引く。ID が GUID として読めないものは引かない。
-    /// 削除済み・無効の Principal も名前は返す（記録の読み手には誰だったかが要る）。
+    /// ページ内の Actor と対象の表示名を、読んだ時点の値で引く。名前の種類ごとに 1 クエリで、ページ全体をまとめて引く（N+1 にしない）。
+    /// 削除済み・無効の Principal も名前は返す（記録の読み手には誰だったかが要る）。行が消えた対象（削除したアクションバインディングなど）は引けない。
     /// </summary>
-    private static async Task<IReadOnlyDictionary<Guid, string>> LoadActorDisplayNamesAsync(
+    private static async Task<IReadOnlyDictionary<DisplayNameKey, string>> LoadDisplayNamesAsync(
         CoreDbContext db,
         Guid tenantId,
         IReadOnlyList<AuditRecordRow> rows,
         CancellationToken cancellationToken)
     {
-        var principalIds = rows
-            .Select(TryGetPrincipalId)
-            .OfType<Guid>()
+        var idsByKind = rows
+            .SelectMany(row => new[] { ActorNameKey(row), TargetNameKey(row) })
+            .OfType<DisplayNameKey>()
             .Distinct()
-            .ToArray();
-        if (principalIds.Length == 0)
-            return new Dictionary<Guid, string>();
+            .GroupBy(key => key.Kind, key => key.Id)
+            .ToDictionary(group => group.Key, group => group.ToArray());
 
-        return await db.Principals
-            .AsNoTracking()
-            .Where(principal => principal.TenantId == tenantId && principalIds.Contains(principal.PrincipalId))
-            .ToDictionaryAsync(principal => principal.PrincipalId, principal => principal.DisplayName, cancellationToken)
-            .ConfigureAwait(false);
+        var names = new Dictionary<DisplayNameKey, string>();
+        foreach (var (kind, ids) in idsByKind)
+        {
+            var resolved = await LoadNamesOfKindAsync(db, tenantId, kind, ids, cancellationToken).ConfigureAwait(false);
+            foreach (var (id, name) in resolved)
+                names[new DisplayNameKey(kind, id)] = name;
+        }
+
+        return names;
     }
 
-    /// <summary>Actor が Principal（user / service_account）で、ID が GUID として読めるときだけ Principal ID を返す。</summary>
-    private static Guid? TryGetPrincipalId(AuditRecordRow row) =>
-        row.ActorKind switch
+    /// <summary>名前の種類 1 つについて、ID から今の名前を引く。テナントで絞る。</summary>
+    private static Task<Dictionary<Guid, string>> LoadNamesOfKindAsync(
+        CoreDbContext db,
+        Guid tenantId,
+        DisplayNameKind kind,
+        Guid[] ids,
+        CancellationToken cancellationToken) =>
+        kind switch
         {
-            AuditActorKinds.User or AuditActorKinds.ServiceAccount when Guid.TryParse(row.ActorId, out var principalId) => principalId,
-            _ => null,
+            DisplayNameKind.Principal => db.Principals.AsNoTracking()
+                .Where(principal => principal.TenantId == tenantId && ids.Contains(principal.PrincipalId))
+                .ToDictionaryAsync(principal => principal.PrincipalId, principal => principal.DisplayName, cancellationToken),
+            DisplayNameKind.User => (
+                    from link in db.UserPrincipals.AsNoTracking()
+                    join principal in db.Principals.AsNoTracking() on link.PrincipalId equals principal.PrincipalId
+                    where principal.TenantId == tenantId && ids.Contains(link.UserId)
+                    select new { link.UserId, principal.DisplayName })
+                .ToDictionaryAsync(row => row.UserId, row => row.DisplayName, cancellationToken),
+            DisplayNameKind.ApiKey => (
+                    from key in db.ApiKeys.AsNoTracking()
+                    join principal in db.Principals.AsNoTracking() on key.PrincipalId equals principal.PrincipalId
+                    where key.TenantId == tenantId && ids.Contains(key.ApiKeyId)
+                    select new { key.ApiKeyId, principal.DisplayName })
+                .ToDictionaryAsync(row => row.ApiKeyId, row => row.DisplayName, cancellationToken),
+            DisplayNameKind.Group => db.Groups.AsNoTracking()
+                .Where(group => group.TenantId == tenantId && ids.Contains(group.GroupId))
+                .ToDictionaryAsync(group => group.GroupId, group => group.Name, cancellationToken),
+            DisplayNameKind.ServiceAccount => db.ServiceAccounts.AsNoTracking()
+                .Where(account => account.TenantId == tenantId && ids.Contains(account.ServiceAccountId))
+                .ToDictionaryAsync(account => account.ServiceAccountId, account => account.Name, cancellationToken),
+            DisplayNameKind.ActionBinding => db.TenantActionBindings.AsNoTracking()
+                .Where(binding => binding.TenantId == tenantId && ids.Contains(binding.BindingId))
+                .ToDictionaryAsync(binding => binding.BindingId, binding => binding.Name, cancellationToken),
+            DisplayNameKind.Project => db.Projects.AsNoTracking()
+                .Where(project => project.TenantId == tenantId && ids.Contains(project.ProjectId))
+                .ToDictionaryAsync(project => project.ProjectId, project => project.DisplayName, cancellationToken),
+            DisplayNameKind.Schedule => db.ExecutionSchedules.AsNoTracking()
+                .Where(schedule => schedule.TenantId == tenantId && ids.Contains(schedule.ScheduleId))
+                .ToDictionaryAsync(schedule => schedule.ScheduleId, schedule => schedule.Name, cancellationToken),
+            DisplayNameKind.Definition => db.Definitions.AsNoTracking()
+                .Where(definition => definition.TenantId == tenantId && ids.Contains(definition.DefinitionId))
+                .ToDictionaryAsync(definition => definition.DefinitionId, definition => definition.Name, cancellationToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown display name kind."),
         };
 
-    private static AuditRecordResponse ToResponse(AuditRecordRow row, IReadOnlyDictionary<Guid, string> displayNames) =>
+    /// <summary>
+    /// Actor の名前の引き先。user / service_account は Principal ID、scheduler はスケジュール ID。
+    /// それ以外の種類と、ID が GUID として読めないときは引かない。
+    /// </summary>
+    private static DisplayNameKey? ActorNameKey(AuditRecordRow row) =>
+        Guid.TryParse(row.ActorId, out var id)
+            ? row.ActorKind switch
+            {
+                AuditActorKinds.User or AuditActorKinds.ServiceAccount => new DisplayNameKey(DisplayNameKind.Principal, id),
+                AuditActorKinds.Scheduler => new DisplayNameKey(DisplayNameKind.Schedule, id),
+                _ => null,
+            }
+            : null;
+
+    /// <summary>
+    /// 対象の名前の引き先。対象の ID は種類ごとの主キー（user はユーザー ID、service_account は ServiceAccount ID で、Principal ID ではない）。
+    /// 名前を持たない種類（notification_smtp）と、ID が GUID として読めないときは引かない。
+    /// </summary>
+    private static DisplayNameKey? TargetNameKey(AuditRecordRow row)
+    {
+        if (!Guid.TryParse(row.TargetId, out var id))
+            return null;
+
+        DisplayNameKind? kind = row.TargetKind switch
+        {
+            AuditTargetKinds.User => DisplayNameKind.User,
+            AuditTargetKinds.Group => DisplayNameKind.Group,
+            AuditTargetKinds.ApiKey => DisplayNameKind.ApiKey,
+            AuditTargetKinds.ServiceAccount => DisplayNameKind.ServiceAccount,
+            AuditTargetKinds.ActionBinding => DisplayNameKind.ActionBinding,
+            AuditTargetKinds.Project => DisplayNameKind.Project,
+            AuditTargetKinds.Schedule => DisplayNameKind.Schedule,
+            AuditTargetKinds.Definition => DisplayNameKind.Definition,
+            _ => null,
+        };
+        return kind is { } resolved ? new DisplayNameKey(resolved, id) : null;
+    }
+
+    private static string? LookupName(IReadOnlyDictionary<DisplayNameKey, string> names, DisplayNameKey? key) =>
+        key is { } resolved && names.TryGetValue(resolved, out var name) ? name : null;
+
+    private static AuditRecordResponse ToResponse(AuditRecordRow row, IReadOnlyDictionary<DisplayNameKey, string> displayNames) =>
         new()
         {
             AuditRecordId = row.AuditRecordId,
@@ -144,13 +225,12 @@ internal sealed class TenantAuditRecordService(
             OccurredAt = DateTime.SpecifyKind(row.OccurredAt, DateTimeKind.Utc),
             ActorKind = row.ActorKind,
             ActorId = row.ActorId,
-            ActorDisplayName = TryGetPrincipalId(row) is { } principalId && displayNames.TryGetValue(principalId, out var displayName)
-                ? displayName
-                : null,
+            ActorDisplayName = LookupName(displayNames, ActorNameKey(row)),
             CorrelationId = row.CorrelationId,
             Operation = row.Operation,
             TargetKind = row.TargetKind,
             TargetId = row.TargetId,
+            TargetDisplayName = LookupName(displayNames, TargetNameKey(row)),
             ProjectId = row.ProjectId,
             Payload = ParsePayload(row.PayloadJson),
             SchemaVersion = row.SchemaVersion,
@@ -169,4 +249,21 @@ internal sealed class TenantAuditRecordService(
         tenantContext.IsResolved && tenantContext.TenantId is { } tenantId
             ? tenantId
             : throw new UnauthorizedException("Authentication required.", ApiErrorCodes.Unauthorized);
+
+    /// <summary>表示名を引く先のテーブル。</summary>
+    private enum DisplayNameKind
+    {
+        Principal,
+        User,
+        ApiKey,
+        Group,
+        ServiceAccount,
+        ActionBinding,
+        Project,
+        Schedule,
+        Definition,
+    }
+
+    /// <summary>表示名を引く先と ID の組。</summary>
+    private readonly record struct DisplayNameKey(DisplayNameKind Kind, Guid Id);
 }

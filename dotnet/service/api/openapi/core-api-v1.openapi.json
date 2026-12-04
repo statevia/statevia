@@ -7156,7 +7156,7 @@
           },
           "actorDisplayName": {
             "type": "string",
-            "description": "読んだ時点の Actor の表示名。user と service_account で Principal が見つかったときだけ入り、それ以外は null。",
+            "description": "読んだ時点の Actor の表示名。user と service_account は Principal の表示名、scheduler は定期実行の名前。\r\n見つからないときと、それ以外の種類では null。",
             "nullable": true
           },
           "correlationId": {
@@ -7177,6 +7177,11 @@
           "targetId": {
             "type": "string",
             "description": "対象の ID。対象が 1 つに決まらない操作では null。",
+            "nullable": true
+          },
+          "targetDisplayName": {
+            "type": "string",
+            "description": "読んだ時点の対象の名前（ユーザー・グループ・API キー・サービスアカウント・アクションバインディング・Project・定期実行・定義）。\r\n対象が消えたとき、名前を持たない種類（通知 SMTP）、対象の ID が無いときは null。",
             "nullable": true
           },
           "projectId": {

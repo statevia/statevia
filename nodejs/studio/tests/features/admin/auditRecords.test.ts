@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatAuditValue, splitAuditPayload } from "@/features/admin/auditRecordPayload";
 import {
+  buildAuditActorOptions,
   buildAuditRecordsPath,
   EMPTY_AUDIT_RECORDS_QUERY,
   isoToLocalDate,
@@ -152,5 +153,22 @@ describe("formatAuditValue", () => {
     expect(formatAuditValue(null)).toBe("—");
     expect(formatAuditValue(false)).toBe("false");
     expect(formatAuditValue(["a"])).toBe('["a"]');
+  });
+});
+
+describe("buildAuditActorOptions", () => {
+  it("ユーザーとサービスアカウントを Principal ID と名前の候補にまとめ、名前順に並べる", () => {
+    // Arrange
+    const users = [{ principalId: "p-user", displayName: "zoe" }];
+    const serviceAccounts = [{ principalId: "p-sa", name: "batch" }];
+
+    // Act
+    const options = buildAuditActorOptions(users, serviceAccounts);
+
+    // Assert
+    expect(options).toEqual([
+      { principalId: "p-sa", label: "batch", kind: "service_account" },
+      { principalId: "p-user", label: "zoe", kind: "user" }
+    ]);
   });
 });

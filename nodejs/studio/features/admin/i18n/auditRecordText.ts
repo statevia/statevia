@@ -25,7 +25,10 @@ const auditRecordCopy = {
   allProjects: { en: "All projects", ja: "すべてのプロジェクト" },
   occurredFromLabel: { en: "From", ja: "開始日" },
   occurredToLabel: { en: "To (inclusive)", ja: "終了日（この日を含む）" },
-  actorIdLabel: { en: "Actor ID", ja: "操作者の ID" },
+  actorLabel: { en: "Actor", ja: "操作者" },
+  allActors: { en: "All actors", ja: "すべての操作者" },
+  filterByActor: { en: "Show this actor's records", ja: "この操作者で絞る" },
+  filterByTarget: { en: "Show this target's records", ja: "この対象で絞る" },
   targetKindLabel: { en: "Target type", ja: "対象の種類" },
   allTargetKinds: { en: "All types", ja: "すべての種類" },
   targetIdLabel: { en: "Target ID", ja: "対象の ID" },
@@ -124,6 +127,7 @@ export function auditRecordText(locale: "en" | "ja"): AuditRecordText {
   const base = pick(auditRecordCopy) as Record<keyof typeof auditRecordCopy, string>;
   return {
     ...base,
+    actorIdOption: (actorId) => `ID: ${actorId}`,
     pageLabel: (page, totalCount) =>
       locale === "ja" ? `${page} ページ目（全 ${totalCount} 件）` : `Page ${page} (${totalCount} total)`,
     operations: pick(operationCopy),

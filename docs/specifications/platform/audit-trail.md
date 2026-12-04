@@ -154,7 +154,8 @@ payload は camelCase の JSON で、次の形を使う。
 
 - テナント管理者だけが、自テナントの監査記録を `GET /v1/admin/audit-records` と Studio の「監査記録」の画面で読める。契約は [api-http.md](../api-http.md) §4.1.3。
 - 並びは `seq` の降順。操作名・Actor の ID・対象・Project・発生日時の期間・相関 ID で絞り込める。
-- Actor の表示名は、記録の時点ではなく読んだ時点の名前を返す。名前の変更そのものは `user.updated` などの監査記録に残る。
+- Actor と対象の名前は、記録の時点ではなく読んだ時点の名前を返す。名前の変更そのものは `user.updated` などの監査記録に残る。対象が消えたときは名前を返せないので、確実に追うときは ID で絞る。
+- 同じ人でも、Actor の ID（Principal ID）と、対象が `user` のときの対象の ID（ユーザー ID）は別の値である。
 - payload は保存した形のまま返す。読むときに値を足したり削ったりしない。
 - 読み取りは監査しない（Normative 要約）。
 

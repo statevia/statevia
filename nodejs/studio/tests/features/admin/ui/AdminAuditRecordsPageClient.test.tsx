@@ -29,6 +29,7 @@ const record: AuditRecord = {
   operation: "user.updated",
   targetKind: "user",
   targetId: "user-1",
+  targetDisplayName: "bob",
   projectId: null,
   payload: { changes: { isActive: { before: true, after: false } }, changedFields: ["password"] },
   schemaVersion: 1
@@ -42,6 +43,8 @@ function mockApi(list: () => Promise<AuditRecordPage>): void {
   vi.mocked(api.apiGet).mockImplementation(async (path: string) => {
     if (path.startsWith("/admin/audit-records?")) return list();
     if (path === "/admin/projects") return [];
+    if (path === "/admin/users") return [{ userId: "user-1", principalId: "principal-1", displayName: "Alice" }];
+    if (path === "/admin/service-accounts") return [{ serviceAccountId: "sa-1", principalId: "principal-sa", name: "nightly-sync", isActive: true }];
     throw new Error(`unexpected path: ${path}`);
   });
 }
@@ -60,7 +63,7 @@ describe("AdminAuditRecordsPageClient", () => {
     searchParams = new URLSearchParams();
   });
 
-  it("一覧に発生日時・操作者・操作・対象を出し、操作名は辞書の文に写す", async () => {
+  it("一覧に操作者の名前と ID、対象の種類・名前・ID を出し、操作名は辞書の文に写す", async () => {
     // Arrange
     mockApi(async () => page([record]));
 
@@ -68,15 +71,58 @@ describe("AdminAuditRecordsPageClient", () => {
     renderWithUiText(<AdminAuditRecordsPageClient />);
 
     // Assert
-    expect(await screen.findByText("Alice")).toBeInTheDocument();
+    expect(await screen.findByText("principal-1")).toBeInTheDocument();
+    expect(screen.getAllByText("Alice").length).toBeGreaterThan(0);
     expect(screen.getAllByText("ユーザーを更新").length).toBeGreaterThan(0);
+    expect(screen.getByText("bob")).toBeInTheDocument();
     expect(screen.getByText("user-1")).toBeInTheDocument();
   });
 
-  it("表示名が無い操作者は種類の文言と ID を出し、辞書に無い操作名は値のまま出す", async () => {
+  it("行の絞り込みボタンで、その操作者・その対象に絞った URL に移る（他の条件は保つ）", async () => {
+    // Arrange
+    searchParams = new URLSearchParams("offset=50&correlationId=trace-1");
+    mockApi(async () => page([record], 60));
+    renderWithUiText(<AdminAuditRecordsPageClient />);
+    await screen.findByText("principal-1");
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "この操作者で絞る" }));
+    fireEvent.click(screen.getByRole("button", { name: "この対象で絞る" }));
+
+    // Assert
+    expect(replace).toHaveBeenNthCalledWith(
+      1,
+      "/admin/audit-records?limit=50&offset=0&actorId=principal-1&correlationId=trace-1",
+      { scroll: false }
+    );
+    expect(replace).toHaveBeenNthCalledWith(
+      2,
+      "/admin/audit-records?limit=50&offset=0&targetKind=user&targetId=user-1&correlationId=trace-1",
+      { scroll: false }
+    );
+  });
+
+  it("操作者は名前から選び、選ぶと Principal ID で絞る", async () => {
+    // Arrange
+    mockApi(async () => page([record]));
+    renderWithUiText(<AdminAuditRecordsPageClient />);
+    await screen.findByText("principal-1");
+    await screen.findByRole("option", { name: "nightly-sync" });
+
+    // Act
+    fireEvent.change(screen.getByLabelText("操作者"), { target: { value: "principal-sa" } });
+    fireEvent.click(screen.getByRole("button", { name: "絞り込む" }));
+
+    // Assert
+    expect(replace).toHaveBeenCalledWith("/admin/audit-records?limit=50&offset=0&actorId=principal-sa", { scroll: false });
+  });
+
+  it("名前が無い操作者と対象は種類の文言と ID を出し、辞書に無い操作名は値のまま出す", async () => {
     // Arrange
     mockApi(async () =>
-      page([{ ...record, actorDisplayName: null, actorKind: "scheduler", actorId: "schedule-9", operation: "future.thing" }])
+      page([
+        { ...record, actorDisplayName: null, actorKind: "scheduler", actorId: "schedule-9", targetDisplayName: null, operation: "future.thing" }
+      ])
     );
 
     // Act
@@ -92,7 +138,7 @@ describe("AdminAuditRecordsPageClient", () => {
     // Arrange
     mockApi(async () => page([record]));
     renderWithUiText(<AdminAuditRecordsPageClient />);
-    await screen.findByText("Alice");
+    await screen.findByText("principal-1");
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: "詳細" }));
@@ -110,7 +156,7 @@ describe("AdminAuditRecordsPageClient", () => {
     searchParams = new URLSearchParams("offset=50");
     mockApi(async () => page([record], 60));
     renderWithUiText(<AdminAuditRecordsPageClient />);
-    await screen.findByText("Alice");
+    await screen.findByText("principal-1");
 
     // Act
     fireEvent.change(screen.getByLabelText("操作"), { target: { value: "api_key.issued" } });
@@ -128,7 +174,7 @@ describe("AdminAuditRecordsPageClient", () => {
     // Arrange
     mockApi(async () => page([record]));
     renderWithUiText(<AdminAuditRecordsPageClient />);
-    await screen.findByText("Alice");
+    await screen.findByText("principal-1");
 
     // Act
     fireEvent.change(screen.getByLabelText("開始日"), { target: { value: "2026-12-05" } });
@@ -149,7 +195,7 @@ describe("AdminAuditRecordsPageClient", () => {
     renderWithUiText(<AdminAuditRecordsPageClient />);
 
     // Assert
-    await screen.findByText("Alice");
+    await screen.findByText("principal-1");
     expect(api.apiGet).toHaveBeenCalledWith("/admin/audit-records?limit=50&offset=0&operation=user.updated&actorId=principal-1");
   });
 
@@ -169,6 +215,6 @@ describe("AdminAuditRecordsPageClient", () => {
     fireEvent.click(screen.getByRole("button", { name: "再試行" }));
 
     // Assert
-    await waitFor(() => expect(screen.getByText("Alice")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("principal-1")).toBeInTheDocument());
   });
 });

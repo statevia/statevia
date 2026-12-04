@@ -1,5 +1,6 @@
 "use client";
 
+import { Filter } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { getDateTimeLocale } from "@/shared/i18n/i18n";
 import { useI18n } from "@/shared/i18n/uiTextContext";
@@ -48,7 +49,7 @@ export function AdminAuditRecordsPageClient() {
     setDateError(!page.applyDraft());
   };
 
-  const columns = buildColumns(text, dateTimeLocale, expanded, toggle);
+  const columns = buildColumns(text, dateTimeLocale, expanded, toggle, page);
   const items = page.items;
 
   return (
@@ -87,6 +88,36 @@ export function AdminAuditRecordsPageClient() {
         </>
       ) : null}
     </PageShell>
+  );
+}
+
+/** 行の ID と絞り込みボタンの引数。 */
+type RowFilterIdProps = Readonly<{
+  /** 表示する ID。 */
+  id: string;
+  /** この ID で絞り込み中か（ボタンを出さない）。 */
+  active: boolean;
+  /** ボタンの文言（aria-label と title にも使う）。 */
+  label: string;
+  /** この ID で絞る。 */
+  onFilter: () => void;
+}>;
+
+/**
+ * 一覧の行の ID と、その ID で絞り込むボタン。絞り込み中の ID にはボタンを出さない。
+ * @param props ID・絞り込み中か・文言・絞り込み。
+ * @returns ID と絞り込みボタン。
+ */
+function RowFilterId({ id, active, label, onFilter }: RowFilterIdProps) {
+  return (
+    <div className="flex items-start gap-1">
+      <p className="min-w-0 break-all font-mono text-xs text-md-on-surface-variant">{id}</p>
+      {active ? null : (
+        <Button variant="ghost" size="icon" aria-label={label} title={label} onClick={onFilter}>
+          <Filter aria-hidden="true" className="h-3.5 w-3.5" />
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -153,14 +184,28 @@ function AuditRecordFilterForm({ text, page, dateError, onSubmit }: AuditRecordF
           value={draft.occurredToDate}
           onChange={(event) => setDraftField("occurredToDate", event.target.value)}
         />
-        <TextField
-          id="audit-actor-id"
-          label={text.actorIdLabel}
+        <SelectField
+          id="audit-actor"
+          label={text.actorLabel}
           value={draft.actorId}
-          maxLength={256}
-          autoComplete="off"
           onChange={(event) => setDraftField("actorId", event.target.value)}
-        />
+        >
+          <option value="">{text.allActors}</option>
+          {draft.actorId && !page.actorOptions.some((option) => option.principalId === draft.actorId) ? (
+            <option value={draft.actorId}>{text.actorIdOption(draft.actorId)}</option>
+          ) : null}
+          {(["user", "service_account"] as const).map((kind) => (
+            <optgroup key={kind} label={labelOf(text.actorKinds, kind)}>
+              {page.actorOptions
+                .filter((option) => option.kind === kind)
+                .map((option) => (
+                  <option key={option.principalId} value={option.principalId}>
+                    {option.label}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </SelectField>
         <SelectField
           id="audit-target-kind"
           label={text.targetKindLabel}
@@ -202,18 +247,21 @@ function AuditRecordFilterForm({ text, page, dateError, onSubmit }: AuditRecordF
 
 /**
  * 一覧の列（発生日時・操作者・操作・対象・詳細の開閉）。
- * 操作者は表示名があれば表示名、無ければ種類の文言と ID を出す。
+ * 操作者は種類・名前・ID、対象は種類・名前・ID を出す。名前は読んだ時点のもので、引けないときは出さない。
+ * ID の横の絞り込みボタンで、その操作者・対象の履歴に移る。
  * @param text 監査記録の辞書。
  * @param dateTimeLocale 日時の書式のロケール。
  * @param expanded 詳細を開いている監査記録の ID。
  * @param toggle 詳細を開閉する。
+ * @param page 画面の状態（行からの絞り込みに使う）。
  * @returns 列の定義。
  */
 function buildColumns(
   text: AuditRecordText,
   dateTimeLocale: string,
   expanded: ReadonlySet<string>,
-  toggle: (auditRecordId: string) => void
+  toggle: (auditRecordId: string) => void,
+  page: AdminAuditRecordsPageModel
 ): DataListColumn<AuditRecord>[] {
   return [
     {
@@ -228,9 +276,15 @@ function buildColumns(
       width: "minmax(0,1.5fr)",
       cell: (record) => (
         <div className="min-w-0">
-          <p className="break-all text-md-on-surface">{record.actorDisplayName ?? labelOf(text.actorKinds, record.actorKind)}</p>
-          {record.actorDisplayName === null && record.actorId ? (
-            <p className="break-all font-mono text-xs text-md-on-surface-variant">{record.actorId}</p>
+          <p className="text-xs text-md-on-surface-variant">{labelOf(text.actorKinds, record.actorKind)}</p>
+          {record.actorDisplayName ? <p className="break-all text-md-on-surface">{record.actorDisplayName}</p> : null}
+          {record.actorId ? (
+            <RowFilterId
+              id={record.actorId}
+              active={page.query.actorId === record.actorId}
+              label={text.filterByActor}
+              onFilter={() => page.filterByActor(record.actorId!)}
+            />
           ) : null}
         </div>
       )
@@ -247,8 +301,16 @@ function buildColumns(
       width: "minmax(0,1.5fr)",
       cell: (record) => (
         <div className="min-w-0">
-          <p className="text-md-on-surface">{labelOf(text.targetKinds, record.targetKind)}</p>
-          {record.targetId ? <p className="break-all font-mono text-xs text-md-on-surface-variant">{record.targetId}</p> : null}
+          <p className="text-xs text-md-on-surface-variant">{labelOf(text.targetKinds, record.targetKind)}</p>
+          {record.targetDisplayName ? <p className="break-all text-md-on-surface">{record.targetDisplayName}</p> : null}
+          {record.targetId ? (
+            <RowFilterId
+              id={record.targetId}
+              active={page.query.targetKind === record.targetKind && page.query.targetId === record.targetId}
+              label={text.filterByTarget}
+              onFilter={() => page.filterByTarget(record.targetKind, record.targetId!)}
+            />
+          ) : null}
         </div>
       )
     },
@@ -280,6 +342,7 @@ function buildColumns(
 function buildChips(text: AuditRecordText, page: AdminAuditRecordsPageModel): FilterChip[] {
   const { query } = page;
   const remove = (patch: Partial<AuditRecordsQuery>) => () => page.applyQuery({ ...query, ...patch, offset: 0 });
+  const actorName = page.actorOptions.find((option) => option.principalId === query.actorId)?.label ?? query.actorId;
   const projectName = page.projects.find((project) => project.projectId === query.projectId)?.displayName ?? query.projectId;
   const chips: (FilterChip | null)[] = [
     ...query.operations.map((operation) => ({
@@ -294,7 +357,7 @@ function buildChips(text: AuditRecordText, page: AdminAuditRecordsPageModel): Fi
     query.occurredTo
       ? { id: "to", label: `${text.occurredToLabel}: ${page.draft.occurredToDate || query.occurredTo}`, onRemove: remove({ occurredTo: "" }) }
       : null,
-    query.actorId ? { id: "actor", label: `${text.actorIdLabel}: ${query.actorId}`, onRemove: remove({ actorId: "" }) } : null,
+    query.actorId ? { id: "actor", label: `${text.actorLabel}: ${actorName}`, onRemove: remove({ actorId: "" }) } : null,
     query.targetKind
       ? { id: "targetKind", label: `${text.targetKindLabel}: ${labelOf(text.targetKinds, query.targetKind)}`, onRemove: remove({ targetKind: "" }) }
       : null,

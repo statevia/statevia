@@ -147,6 +147,57 @@ public sealed class TenantAuditRecordServiceTests
         Assert.Null(names["system"]);
     }
 
+    /// <summary>
+    /// 対象の名前は種類ごとの主キーで今の名前を引く（ユーザーはユーザー ID から Principal の表示名）。
+    /// 行が無い対象と、名前を持たない種類（notification_smtp）は null。
+    /// </summary>
+    [Fact]
+    public async Task ListAsync_ResolvesTargetDisplayNames()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        var adminId = await SecurityTestSeed.SeedUserAsync(database, "audit-read-targets@example.com", "password", isTenantAdmin: true);
+        var groupId = Guid.NewGuid();
+        var serviceAccountId = Guid.NewGuid();
+        var serviceAccountPrincipalId = await SeedServiceAccountPrincipalAsync(database, "sa-principal");
+        Guid userId;
+        await using (var db = await database.Factory.CreateDbContextAsync())
+        {
+            userId = await db.UserPrincipals.Where(link => link.PrincipalId == adminId).Select(link => link.UserId).SingleAsync();
+            var now = DateTime.UtcNow;
+            db.Groups.Add(new GroupRow { GroupId = groupId, TenantId = TestTenantIds.DefaultTenantId, Name = "operators", CreatedAt = now, UpdatedAt = now });
+            db.ServiceAccounts.Add(new ServiceAccountRow
+            {
+                ServiceAccountId = serviceAccountId,
+                TenantId = TestTenantIds.DefaultTenantId,
+                PrincipalId = serviceAccountPrincipalId,
+                Name = "nightly-sync",
+                CreatedAt = now,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await SeedAsync(
+            database,
+            Row(AuditOperations.UserUpdated, BaseTime) with { TargetKind = AuditTargetKinds.User, TargetId = userId.ToString("D") },
+            Row(AuditOperations.GroupCreated, BaseTime) with { TargetKind = AuditTargetKinds.Group, TargetId = groupId.ToString("D") },
+            Row(AuditOperations.ServiceAccountUpdated, BaseTime) with { TargetKind = AuditTargetKinds.ServiceAccount, TargetId = serviceAccountId.ToString("D") },
+            Row(AuditOperations.ActionBindingDeleted, BaseTime) with { TargetKind = AuditTargetKinds.ActionBinding, TargetId = Guid.NewGuid().ToString("D") },
+            Row(AuditOperations.NotificationSmtpReplaced, BaseTime) with { TargetKind = AuditTargetKinds.NotificationSmtp, TargetId = null });
+        var service = CreateService(database, adminId);
+
+        // Act
+        var page = await service.ListAsync(adminId, NoFilter, new PageQuery(0, 10), CancellationToken.None);
+
+        // Assert
+        var names = page.Items.ToDictionary(item => item.Operation, item => item.TargetDisplayName);
+        Assert.Equal("audit-read-targets@example.com", names[AuditOperations.UserUpdated]);
+        Assert.Equal("operators", names[AuditOperations.GroupCreated]);
+        Assert.Equal("nightly-sync", names[AuditOperations.ServiceAccountUpdated]);
+        Assert.Null(names[AuditOperations.ActionBindingDeleted]);
+        Assert.Null(names[AuditOperations.NotificationSmtpReplaced]);
+    }
+
     /// <summary>payload は保存した JSON をそのまま返し、無ければ null。</summary>
     [Fact]
     public async Task ListAsync_ReturnsPayloadAsStored()
