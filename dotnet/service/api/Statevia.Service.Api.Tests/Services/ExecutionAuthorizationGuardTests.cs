@@ -1,3 +1,4 @@
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Service.Api.Tests.Infrastructure;
 
@@ -499,6 +500,7 @@ public sealed class ExecutionAuthorizationGuardTests
             Guid principalId,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 

@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Persistence;
 using Statevia.Core.Application.Contracts.Security;
 using Statevia.Core.Application.Contracts.Services;
@@ -207,7 +208,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 await executions.CancelAsync(
                         item.ExecutionId.ToString("D"),
                         idempotencyKey: null,
-                        CreateWorkerCommandContext(),
+                        CreateWorkerCommandContext(ToAuditOrigin(item)),
                         stoppingToken)
                     .ConfigureAwait(false);
             }
@@ -386,10 +387,11 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         if (_ownedRegistry.TryConsumeLocalCancel(item.ExecutionId) && executions is not null)
         {
             logger.WorkerLocalCancelInterrupt(item.ExecutionId, tenantId);
+            // 割り込んだ Cancel の work item はここに無いので system にする。受け付けた Actor は先の Cancel が残す。
             await executions.CancelAsync(
                     item.ExecutionId.ToString("D"),
                     idempotencyKey: null,
-                    CreateWorkerCommandContext(),
+                    CreateWorkerCommandContext(AuditOrigin.System),
                     ct)
                 .ConfigureAwait(false);
             await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
@@ -525,8 +527,20 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     }
 
     /// <summary>Worker が Engine 操作に付ける CommandRequestContext。</summary>
-    private static CommandRequestContext CreateWorkerCommandContext() =>
-        new(WorkerCommandMethod, WorkerCommandPath);
+    /// <param name="auditOrigin">監査イベントに残す Actor と相関 ID。</param>
+    /// <param name="publishingExecutionId"><c>event.publish</c> で発行した実行。それ以外は null。</param>
+    private static CommandRequestContext CreateWorkerCommandContext(
+        AuditOrigin auditOrigin,
+        Guid? publishingExecutionId = null) =>
+        new(
+            WorkerCommandMethod,
+            WorkerCommandPath,
+            AuditOrigin: auditOrigin,
+            PublishingExecutionId: publishingExecutionId);
+
+    /// <summary>work item の列から、受け付けた操作の Actor と相関 ID を組み立てる。列が空なら system。</summary>
+    private static AuditOrigin ToAuditOrigin(ExecutionWorkItemRow item) =>
+        AuditOrigin.FromPersisted(item.ActorKind, item.ActorId, item.CorrelationId);
 
     private static Task ProcessItemAsync(IExecutionService executions, ExecutionWorkItemRow item, CancellationToken ct) =>
         item.Kind switch
@@ -537,7 +551,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 executions.CancelAsync(
                     item.ExecutionId.ToString("D"),
                     idempotencyKey: null,
-                    CreateWorkerCommandContext(),
+                    CreateWorkerCommandContext(ToAuditOrigin(item)),
                     ct),
             ExecutionWorkItemKinds.Start =>
                 StartAsync(executions, item, ct),
@@ -555,7 +569,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         {
             return executions.RecoverExecutionAsync(
                 item.ExecutionId,
-                CreateWorkerCommandContext(),
+                CreateWorkerCommandContext(AuditOrigin.System),
                 ct);
         }
 
@@ -570,7 +584,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             payload.NodeId,
             payload.EventName,
             payload.IdempotencyKey,
-            CreateWorkerCommandContext(),
+            CreateWorkerCommandContext(ToAuditOrigin(item), payload.PublishingExecutionId),
             ct);
     }
 

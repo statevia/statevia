@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Service.Api.Contracts.Admin;
 
@@ -18,11 +19,13 @@ namespace Statevia.Service.Api.Services;
 /// <param name="grants">許可の正本。</param>
 /// <param name="projects">project の存在と、対象 Principal の所属ロールの参照。</param>
 /// <param name="executor">認可読み取りのトランザクション。</param>
+/// <param name="auditContext">置き換えの監査記録の組み立て。</param>
 internal sealed class PrincipalResourceGrantAdminService(
     IDbContextFactory<CoreDbContext> dbFactory,
     IPrincipalResourceGrantStore grants,
     IProjectRepository projects,
-    ICoreTransactionExecutor executor)
+    ICoreTransactionExecutor executor,
+    IAuditContext auditContext)
 {
     /// <summary>当該 Principal の許可を種別ごとに返す。</summary>
     /// <param name="principalId">対象 Principal。</param>
@@ -40,17 +43,21 @@ internal sealed class PrincipalResourceGrantAdminService(
     /// <param name="tenantId">呼び出しテナント。</param>
     /// <param name="principalId">対象 Principal。</param>
     /// <param name="request">残す ID。空配列はその種別を消す。</param>
+    /// <param name="auditTarget">監査記録の対象（ユーザーか ServiceAccount と、その ID）。</param>
     /// <param name="cancellationToken">キャンセル。</param>
     /// <returns>置換後の許可。</returns>
+    /// <remarks>置き換えの前後の ID を監査記録に残し、置き換えと同じトランザクションで書く。</remarks>
     /// <exception cref="ApiValidationException">配列の省略、空 GUID、件数超過、対象 Principal が executor 未満。</exception>
     /// <exception cref="NotFoundException">project または定義が当該テナントに無いとき。</exception>
     public async Task<PrincipalResourceGrantsDto> ReplaceAsync(
         Guid tenantId,
         Guid principalId,
         ReplacePrincipalResourceGrantsRequest request,
+        ResourceGrantAuditTarget auditTarget,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(auditTarget);
         var projectIds = Normalize(request.ProjectIds, "projectIds", PrincipalResourceGrantLimits.MaxProjects);
         var definitionIds = Normalize(request.DefinitionIds, "definitionIds", PrincipalResourceGrantLimits.MaxDefinitions);
 
@@ -58,7 +65,22 @@ internal sealed class PrincipalResourceGrantAdminService(
             await EnsureProjectExecutableAsync(tenantId, principalId, projectId, cancellationToken).ConfigureAwait(false);
 
         await EnsureDefinitionsExecutableAsync(tenantId, principalId, definitionIds, cancellationToken).ConfigureAwait(false);
-        await grants.ReplaceAsync(principalId, projectIds, definitionIds, cancellationToken).ConfigureAwait(false);
+        var before = await GetAsync(principalId, cancellationToken).ConfigureAwait(false);
+        var auditRecord = await auditContext
+            .CreateRecordAsync(
+                new AuditEntry(
+                    AuditOperations.ResourceGrantsReplaced,
+                    auditTarget.TargetKind,
+                    auditTarget.SubjectId.ToString("D"),
+                    new
+                    {
+                        principalId,
+                        projectIds = new AuditValueChange(before.ProjectIds, projectIds),
+                        definitionIds = new AuditValueChange(before.DefinitionIds, definitionIds)
+                    }),
+                cancellationToken)
+            .ConfigureAwait(false);
+        await grants.ReplaceAsync(principalId, projectIds, definitionIds, auditRecord, cancellationToken).ConfigureAwait(false);
         return await GetAsync(principalId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -139,3 +161,8 @@ internal sealed class PrincipalResourceGrantAdminService(
                 .ToArray()
         };
 }
+
+/// <summary>実行リソース許可の置き換えを監査記録に残すときの対象。</summary>
+/// <param name="TargetKind"><see cref="AuditTargetKinds.User"/> か <see cref="AuditTargetKinds.ServiceAccount"/>。</param>
+/// <param name="SubjectId">ユーザー ID か ServiceAccount ID（Principal ID ではない）。</param>
+internal sealed record ResourceGrantAuditTarget(string TargetKind, Guid SubjectId);

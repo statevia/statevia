@@ -21,6 +21,7 @@ public interface IExecutionScheduleDispatchService
     /// </summary>
     /// <param name="scheduleId">対象スケジュール。</param>
     /// <param name="idempotencyKey">手動冪等キーの接尾辞。空なら新規 GUID。</param>
+    /// <param name="projectId">定義が属する Project ID。手動実行の監査記録の Project ID にする（呼び出し元が認可で解決済み）。</param>
     /// <param name="cancellationToken">キャンセル。</param>
     /// <returns>開始した実行。</returns>
     /// <exception cref="NotFoundException">未削除のスケジュールが無い。</exception>
@@ -28,5 +29,6 @@ public interface IExecutionScheduleDispatchService
     Task<ExecutionResponse> RunManuallyAsync(
         Guid scheduleId,
         string? idempotencyKey,
+        Guid projectId,
         CancellationToken cancellationToken);
 }

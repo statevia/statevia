@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Auditing;
+
 namespace Statevia.Service.Api.Tests.Infrastructure;
 
 /// <summary>ユニットテスト用。渡した許可行のうち、指定 Principal の行だけを返す。</summary>
@@ -22,6 +24,7 @@ internal sealed class FixedPrincipalResourceGrantStore(IReadOnlyList<PrincipalRe
         Guid principalId,
         IReadOnlyCollection<Guid> projectIds,
         IReadOnlyCollection<Guid> definitionIds,
+        AuditRecord auditRecord,
         CancellationToken cancellationToken) =>
         throw new NotSupportedException();
 }

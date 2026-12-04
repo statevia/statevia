@@ -504,7 +504,13 @@ public sealed class ForkChildExecutionCoordinator(
                             },
                             JsonSerializerProfiles.CamelCase);
                         await eventStore
-                            .AppendAsync(uow, childId, EventStoreEventType.WorkflowStarted, startedPayload, innerCt)
+                            .AppendAsync(
+                                uow,
+                                childId,
+                                EventStoreEventType.WorkflowStarted,
+                                startedPayload,
+                                AuditOrigin.System,
+                                innerCt)
                             .ConfigureAwait(false);
 
                         createdBranches.Add(new ExecutionBranchRow

@@ -11,6 +11,14 @@ namespace Statevia.Core.Application.Services;
 /// <para>欠発は Start せず <c>next_fire_at</c> だけ進める。overlap skip は非終端実行があるとき Start しない。</para>
 /// <para>システム行は Start しない。停滞は実効 Action タイムアウトと投影の <c>updated_at</c> で数える。</para>
 /// <para>枠の一意制約と Start 冪等キーで二重 Dispatcher を 1 実行に畳む。</para>
+/// <para>
+/// WorkflowStarted の Actor は、発火も手動実行も scheduler（スケジュール ID）にする。テナント文脈は run-as SA に
+/// 差し替えるので、要求の文脈に Actor を明示して渡す。
+/// </para>
+/// <para>
+/// 手動実行は、求めた人を残すため、枠結果と同じトランザクションで監査記録 <c>schedule.run_requested</c> を書く。
+/// Actor はテナント文脈を差し替える前の呼び出し元で、Start の成否は枠結果と実行の監査イベントに残る。
+/// </para>
 /// </remarks>
 /// <param name="schedules">claim / run / next 更新。</param>
 /// <param name="executions">既存 Start 受理。</param>
@@ -19,6 +27,12 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executor">claim と skip/fail/start 結果を同一トランザクションにする。</param>
 /// <param name="ids">schedule_runs ID。</param>
 /// <param name="fire">構造化ログと停滞判定の実効 Action タイムアウト。</param>
+/// <param name="auditContext">手動実行の相関 ID（HTTP の TraceId）と、手動実行の監査記録。</param>
+/// <param name="auditWriter">手動実行の監査記録を枠結果と同じトランザクションに載せる。</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Major Code Smell",
+    "S107:Methods should not have too many parameters",
+    Justification = "DI による明示的コンストラクタ注入。")]
 internal sealed class ExecutionScheduleDispatchService(
     IExecutionScheduleRepository schedules,
     IExecutionService executions,
@@ -26,7 +40,9 @@ internal sealed class ExecutionScheduleDispatchService(
     ITenantContextAccessor tenantContext,
     ICoreTransactionExecutor executor,
     IIdGenerator ids,
-    ExecutionScheduleFireSupport fire) : IExecutionScheduleDispatchService
+    ExecutionScheduleFireSupport fire,
+    IAuditContext auditContext,
+    IAuditRecordWriter auditWriter) : IExecutionScheduleDispatchService
 {
     private const string SchedulerMethod = "SCHEDULER";
     private const string StartFailedCode = "START_FAILED";
@@ -50,6 +66,7 @@ internal sealed class ExecutionScheduleDispatchService(
     public async Task<ExecutionResponse> RunManuallyAsync(
         Guid scheduleId,
         string? idempotencyKey,
+        Guid projectId,
         CancellationToken cancellationToken)
     {
         var row = await schedules.GetByIdAsync(scheduleId, cancellationToken).ConfigureAwait(false);
@@ -75,6 +92,18 @@ internal sealed class ExecutionScheduleDispatchService(
             {
                 var run = NewManualRun(row);
                 await schedules.AddRunAsync(uow, run, innerCt).ConfigureAwait(false);
+                // テナント文脈を run-as に差し替える前に組み立て、Actor を呼び出し元にする。
+                var auditRecord = await auditContext
+                    .CreateRecordAsync(
+                        new AuditEntry(
+                            AuditOperations.ScheduleRunRequested,
+                            AuditTargetKinds.Schedule,
+                            row.ScheduleId.ToString("D"),
+                            new { scheduleRunId = run.ScheduleRunId },
+                            projectId),
+                        innerCt)
+                    .ConfigureAwait(false);
+                auditWriter.Append(uow, auditRecord);
                 await uow.SaveChangesAsync(innerCt).ConfigureAwait(false);
                 var permissions = await principals
                     .ExpandPrincipalPermissionKeysAsync(row.RequireRunAsPrincipalId(), innerCt)
@@ -94,7 +123,10 @@ internal sealed class ExecutionScheduleDispatchService(
                                 new CommandRequestContext(
                                     SchedulerMethod,
                                     $"/v1/schedules/{row.ScheduleId:D}/run",
-                                    ScheduleId: row.ScheduleId),
+                                    ScheduleId: row.ScheduleId,
+                                    AuditOrigin: new AuditOrigin(
+                                        AuditActor.ForScheduler(row.ScheduleId),
+                                        auditContext.GetCorrelationId())),
                                 innerCt)
                             .ConfigureAwait(false);
                         run.ExecutionId = response.ResourceId;
@@ -235,7 +267,8 @@ internal sealed class ExecutionScheduleDispatchService(
                         new CommandRequestContext(
                             SchedulerMethod,
                             $"/v1/schedules/{row.ScheduleId:D}/fires",
-                            ScheduleId: row.ScheduleId),
+                            ScheduleId: row.ScheduleId,
+                            AuditOrigin: new AuditOrigin(AuditActor.ForScheduler(row.ScheduleId), null)),
                         cancellationToken)
                     .ConfigureAwait(false);
                 run.ExecutionId = started.ResourceId;

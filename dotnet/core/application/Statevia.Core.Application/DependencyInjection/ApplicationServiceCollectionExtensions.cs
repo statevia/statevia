@@ -17,6 +17,7 @@ public static class ApplicationServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        services.AddScoped<IAuditContext, AuditContext>();
         services.AddScoped<ICommandDedupService, CommandDedupService>();
         services.AddScoped<IProjectAuthorizationService, ProjectAuthorizationService>();
         services.AddScoped<IProjectService, ProjectService>();

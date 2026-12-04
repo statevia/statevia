@@ -40,6 +40,10 @@ public static class PersistenceServiceCollectionExtensions
         services.AddScoped<IEventStoreRepository, EventStoreRepository>();
         services.AddScoped<IExecutionScheduleRepository, ExecutionScheduleRepository>();
         services.AddScoped<IPrincipalResourceGrantStore, PrincipalResourceGrantStore>();
+        // DbContext に直接保存する管理系サービスは具象型の DbContext 版を使う。
+        services.AddScoped<AuditRecordWriter>();
+        services.AddScoped<Statevia.Core.Application.Contracts.Auditing.IAuditRecordWriter>(
+            sp => sp.GetRequiredService<AuditRecordWriter>());
 
         return services;
     }

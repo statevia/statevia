@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Auditing;
+
 namespace Statevia.Service.Api.Tests.Infrastructure;
 
 /// <summary>ユニットテスト用。許可行を持たず、既存 Start の追加制限を増やさない。</summary>
@@ -18,6 +20,7 @@ internal sealed class EmptyPrincipalResourceGrantStore : IPrincipalResourceGrant
         Guid principalId,
         IReadOnlyCollection<Guid> projectIds,
         IReadOnlyCollection<Guid> definitionIds,
+        AuditRecord auditRecord,
         CancellationToken cancellationToken)
     {
         _ = principalId;

@@ -26,6 +26,7 @@ internal sealed class SystemScheduleProvisioner(
             await schedules
                 .AddAsync(
                     SystemScheduleRows.Create(ids.NewSequentialGuid(), tenantId, DateTime.UtcNow),
+                    auditRecord: null,
                     cancellationToken)
                 .ConfigureAwait(false);
         }

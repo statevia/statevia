@@ -612,7 +612,7 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_schedules_job_key", "job_key IS NULL OR job_key = 'stuck-execution-report'");
 
-                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
+                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\r\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
                         });
                 });
 
@@ -763,6 +763,16 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("work_item_id");
 
+                    b.Property<string>("ActorId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("actor_id");
+
+                    b.Property<string>("ActorKind")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("actor_kind");
+
                     b.Property<int>("Attempts")
                         .HasColumnType("integer")
                         .HasColumnName("attempts");
@@ -770,6 +780,11 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("AvailableAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("available_at");
+
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("correlation_id");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1000,38 +1015,81 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                     b.ToTable("api_keys", (string)null);
                 });
 
-            modelBuilder.Entity("Statevia.Infrastructure.Persistence.ExecutionEventRow", b =>
+            modelBuilder.Entity("Statevia.Infrastructure.Persistence.AuditRecordRow", b =>
                 {
-                    b.Property<Guid>("ExecutionEventId")
+                    b.Property<Guid>("AuditRecordId")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
-                        .HasColumnName("execution_event_id");
+                        .HasColumnName("audit_record_id");
 
-                    b.Property<DateTime>("CreatedAt")
+                    b.Property<string>("ActorId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("actor_id");
+
+                    b.Property<string>("ActorKind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("actor_kind");
+
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTime>("OccurredAt")
                         .HasColumnType("timestamp with time zone")
-                        .HasColumnName("created_at");
+                        .HasColumnName("occurred_at");
 
-                    b.Property<Guid>("ExecutionId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("execution_id");
-
-                    b.Property<string>("PayloadJson")
-                        .HasColumnType("text")
-                        .HasColumnName("payload_json");
-
-                    b.Property<long>("Seq")
-                        .HasColumnType("bigint")
-                        .HasColumnName("seq");
-
-                    b.Property<string>("Type")
+                    b.Property<string>("Operation")
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
-                        .HasColumnName("type");
+                        .HasColumnName("operation");
 
-                    b.HasKey("ExecutionEventId");
+                    b.Property<string>("PayloadJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload_json");
 
-                    b.ToTable("execution_events", (string)null);
+                    b.Property<Guid?>("ProjectId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("project_id");
+
+                    b.Property<int>("SchemaVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("schema_version");
+
+                    b.Property<long>("Seq")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("seq");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Seq"));
+
+                    b.Property<string>("TargetId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("target_id");
+
+                    b.Property<string>("TargetKind")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("target_kind");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.HasKey("AuditRecordId");
+
+                    b.HasIndex("Seq")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "Seq");
+
+                    b.ToTable("audit_records", (string)null);
                 });
 
             modelBuilder.Entity("Statevia.Infrastructure.Persistence.GroupPermissionRow", b =>
@@ -1716,6 +1774,15 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Statevia.Core.Application.Contracts.Persistence.WorkflowDefinitionRow", b =>
+                {
+                    b.HasOne("Statevia.Infrastructure.Persistence.TenantRow", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Statevia.Infrastructure.Persistence.AuditRecordRow", b =>
                 {
                     b.HasOne("Statevia.Infrastructure.Persistence.TenantRow", null)
                         .WithMany()

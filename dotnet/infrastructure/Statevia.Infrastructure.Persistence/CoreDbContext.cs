@@ -45,7 +45,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string CausationId = "causation_id";
         public const string SchemaVersion = "schema_version";
         public const string PayloadJson = "payload_json";
-        public const string ExecutionEventId = "execution_event_id";
         public const string GraphJson = "graph_json";
         public const string DedupKey = "dedup_key";
         public const string Endpoint = "endpoint";
@@ -147,6 +146,10 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string SmtpUser = "smtp_user";
         public const string PasswordProtected = "password_protected";
         public const string DefaultFrom = "default_from";
+        public const string AuditRecordId = "audit_record_id";
+        public const string Operation = "operation";
+        public const string TargetKind = "target_kind";
+        public const string TargetId = "target_id";
     }
 
     private static class ColumnTypes
@@ -182,8 +185,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
     public DbSet<ExecutionRow> Executions => Set<ExecutionRow>();
     /// <summary><c>event_store</c>（監査イベントのイベントソース）テーブル。</summary>
     public DbSet<EventStoreRow> EventStore => Set<EventStoreRow>();
-    /// <summary><c>execution_events</c>（監査用）テーブル。</summary>
-    public DbSet<ExecutionEventRow> ExecutionEvents => Set<ExecutionEventRow>();
     /// <summary><c>execution_graph_snapshots</c>（実行グラフのスナップショット）テーブル。</summary>
     public DbSet<ExecutionGraphSnapshotRow> ExecutionGraphSnapshots => Set<ExecutionGraphSnapshotRow>();
     /// <summary><c>execution_cursors</c> テーブル。</summary>
@@ -248,6 +249,9 @@ internal class CoreDbContext : DbContext, ICoreDatabase
 
     /// <summary>テナントの Action 変数とシークレット。</summary>
     public DbSet<TenantActionBindingRow> TenantActionBindings => Set<TenantActionBindingRow>();
+
+    /// <summary>管理操作の監査記録（append-only）。</summary>
+    public DbSet<AuditRecordRow> AuditRecords => Set<AuditRecordRow>();
 
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -374,19 +378,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.CorrelationId).HasMaxLength(256).HasColumnName(Columns.CorrelationId);
             e.Property(x => x.CausationId).HasColumnName(Columns.CausationId);
             e.Property(x => x.SchemaVersion).HasColumnName(Columns.SchemaVersion);
-            e.Property(x => x.PayloadJson).HasColumnName(Columns.PayloadJson);
-            e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
-        });
-
-        // execution_events (監査)
-        modelBuilder.Entity<ExecutionEventRow>(e =>
-        {
-            e.ToTable("execution_events");
-            e.HasKey(x => x.ExecutionEventId);
-            e.Property(x => x.ExecutionEventId).HasColumnName(Columns.ExecutionEventId);
-            e.Property(x => x.ExecutionId).HasColumnName(Columns.ExecutionId);
-            e.Property(x => x.Seq).HasColumnName(Columns.Seq);
-            e.Property(x => x.Type).HasMaxLength(128).HasColumnName(Columns.Type);
             e.Property(x => x.PayloadJson).HasColumnName(Columns.PayloadJson);
             e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
         });
@@ -545,6 +536,9 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.LeaseUntil).HasColumnName(Columns.LeaseUntil);
             e.Property(x => x.Attempts).HasColumnName(Columns.Attempts);
             e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
+            e.Property(x => x.ActorKind).HasMaxLength(32).HasColumnName(Columns.ActorKind);
+            e.Property(x => x.ActorId).HasMaxLength(256).HasColumnName(Columns.ActorId);
+            e.Property(x => x.CorrelationId).HasMaxLength(256).HasColumnName(Columns.CorrelationId);
             e.HasIndex(x => new { x.AvailableAt, x.LeaseUntil });
             e.HasOne<ExecutionRow>()
                 .WithMany()
@@ -593,6 +587,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
 
         ConfigureScheduleEntities(modelBuilder);
         ConfigurePrincipalResourceGrants(modelBuilder);
+        ConfigureAuditRecords(modelBuilder);
 
         ConfigureTenantScopedFilters(modelBuilder);
         ConfigureSecurityEntities(modelBuilder);
@@ -709,6 +704,37 @@ internal class CoreDbContext : DbContext, ICoreDatabase
     }
 
     /// <summary>
+    /// 管理操作の監査記録。テナントと連番の索引で、テナント内を連番順に読めるようにする。
+    /// </summary>
+    private static void ConfigureAuditRecords(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AuditRecordRow>(e =>
+        {
+            e.ToTable("audit_records");
+            e.HasKey(x => x.AuditRecordId);
+            e.Property(x => x.AuditRecordId).HasColumnName(Columns.AuditRecordId);
+            e.Property(x => x.TenantId).HasColumnName(Columns.TenantId);
+            e.Property(x => x.Seq).HasColumnName(Columns.Seq).UseIdentityByDefaultColumn();
+            e.Property(x => x.OccurredAt).HasColumnName(Columns.OccurredAt);
+            e.Property(x => x.ActorKind).HasMaxLength(32).HasColumnName(Columns.ActorKind);
+            e.Property(x => x.ActorId).HasMaxLength(256).HasColumnName(Columns.ActorId);
+            e.Property(x => x.CorrelationId).HasMaxLength(256).HasColumnName(Columns.CorrelationId);
+            e.Property(x => x.Operation).HasMaxLength(128).HasColumnName(Columns.Operation);
+            e.Property(x => x.TargetKind).HasMaxLength(64).HasColumnName(Columns.TargetKind);
+            e.Property(x => x.TargetId).HasMaxLength(256).HasColumnName(Columns.TargetId);
+            e.Property(x => x.ProjectId).HasColumnName(Columns.ProjectId);
+            e.Property(x => x.PayloadJson).HasColumnType(ColumnTypes.Jsonb).HasColumnName(Columns.PayloadJson);
+            e.Property(x => x.SchemaVersion).HasColumnName(Columns.SchemaVersion);
+            e.HasIndex(x => x.Seq).IsUnique();
+            e.HasIndex(x => new { x.TenantId, x.Seq });
+            e.HasOne<TenantRow>()
+                .WithMany()
+                .HasForeignKey(x => x.TenantId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    /// <summary>
     /// テナントスコープ行は <see cref="ITenantContext.TenantId"/> のみで fail-closed フィルタする。
     /// </summary>
     private void ConfigureTenantScopedFilters(ModelBuilder modelBuilder) =>
@@ -721,7 +747,14 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         ConfigureSecurityTenantIdEntityFilters(modelBuilder);
         ConfigureNotificationSmtpTenantIdEntityFilter(modelBuilder);
         ConfigureActionBindingTenantIdEntityFilter(modelBuilder);
+        ConfigureAuditRecordTenantIdEntityFilter(modelBuilder);
     }
+
+    /// <summary>audit_records のテナント query filter。別テナントの監査記録を読ませない。</summary>
+    private void ConfigureAuditRecordTenantIdEntityFilter(ModelBuilder modelBuilder) =>
+        modelBuilder.Entity<AuditRecordRow>().HasQueryFilter(e =>
+            !_queryFilterOptions.IsEnabled ||
+            (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
 
     private void ConfigureCoreTenantIdEntityFilters(ModelBuilder modelBuilder)
     {

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Scheduling;
 using Statevia.Core.Application.Scheduling;
 using Statevia.Core.Application.Services;
@@ -9,7 +10,7 @@ using Statevia.Service.Api.Tests.Infrastructure;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary><see cref="ExecutionScheduleDispatchService"/> の欠発・overlap・SA キルスイッチ。</summary>
-public sealed class ExecutionScheduleDispatchServiceTests
+public sealed partial class ExecutionScheduleDispatchServiceTests
 {
     private static readonly DateTime SlotUtc = new(2026, 9, 19, 3, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime DueNowUtc = new(2026, 9, 19, 3, 0, 30, DateTimeKind.Utc);
@@ -36,6 +37,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
         Assert.Equal("SCHEDULER", executions.LastContext?.Method);
         Assert.Equal($"/v1/schedules/{scheduleId:D}/fires", executions.LastContext?.Path);
         Assert.Equal(scheduleId, executions.LastContext?.ScheduleId);
+        Assert.Equal(new AuditOrigin(AuditActor.ForScheduler(scheduleId), null), executions.LastContext?.AuditOrigin);
         Assert.Equal($"{scheduleId:N}:{SlotUtc:o}", executions.LastIdempotencyKey);
         await using var verify = db.Factory.CreateDbContext();
         var schedule = await verify.ExecutionSchedules.IgnoreQueryFilters().SingleAsync();
@@ -138,7 +140,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
         var sut = CreateSut(db, runAs, executions);
 
         // Act
-        var act = () => sut.RunManuallyAsync(scheduleId, "once", CancellationToken.None);
+        var act = () => sut.RunManuallyAsync(scheduleId, "once", Guid.NewGuid(), CancellationToken.None);
 
         // Assert
         var error = await Assert.ThrowsAsync<ForbiddenException>(act);
@@ -260,7 +262,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
         var sut = CreateSut(db, runAs, executions);
 
         // Act
-        var started = await sut.RunManuallyAsync(scheduleId, "once", CancellationToken.None);
+        var started = await sut.RunManuallyAsync(scheduleId, "once", Guid.NewGuid(), CancellationToken.None);
 
         // Assert
         Assert.Equal(executions.StartedExecutionId, started.ResourceId);
@@ -270,6 +272,9 @@ public sealed class ExecutionScheduleDispatchServiceTests
         Assert.Equal("SCHEDULER", executions.LastContext?.Method);
         Assert.Equal($"/v1/schedules/{scheduleId:D}/run", executions.LastContext?.Path);
         Assert.Equal(scheduleId, executions.LastContext?.ScheduleId);
+        Assert.Equal(
+            new AuditOrigin(AuditActor.ForScheduler(scheduleId), FixedAuditContext.DefaultOrigin.CorrelationId),
+            executions.LastContext?.AuditOrigin);
         await using var verify = db.Factory.CreateDbContext();
         var schedule = await verify.ExecutionSchedules.IgnoreQueryFilters().SingleAsync();
         Assert.Equal(SlotUtc, schedule.NextFireAt);
@@ -292,7 +297,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
         var sut = CreateSut(db, runAs, executions);
 
         // Act
-        var act = () => sut.RunManuallyAsync(scheduleId, "once", CancellationToken.None);
+        var act = () => sut.RunManuallyAsync(scheduleId, "once", Guid.NewGuid(), CancellationToken.None);
 
         // Assert
         await Assert.ThrowsAsync<ApiValidationException>(act);
@@ -314,7 +319,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
         var sut = CreateSut(db, runAs, executions);
 
         // Act
-        var act = () => sut.RunManuallyAsync(Guid.NewGuid(), "once", CancellationToken.None);
+        var act = () => sut.RunManuallyAsync(Guid.NewGuid(), "once", Guid.NewGuid(), CancellationToken.None);
 
         // Assert
         await Assert.ThrowsAsync<NotFoundException>(act);
@@ -382,7 +387,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
     {
         var scheduleId = Guid.NewGuid();
         var now = DateTime.UtcNow;
-        var repository = new ExecutionScheduleRepository(db.Factory);
+        var repository = new ExecutionScheduleRepository(db.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         await repository.AddAsync(
             new ExecutionScheduleRow
             {
@@ -400,6 +405,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
                 CreatedAt = now,
                 UpdatedAt = now
             },
+            auditRecord: null,
             CancellationToken.None);
         return scheduleId;
     }
@@ -558,14 +564,15 @@ public sealed class ExecutionScheduleDispatchServiceTests
         FakeExecutionService executions,
         bool principalActive = true,
         TenantLifecycle tenantLifecycle = TenantLifecycle.Active,
-        EffectiveActionTimeoutSettings? actionTimeout = null)
+        EffectiveActionTimeoutSettings? actionTimeout = null,
+        IAuditContext? auditContext = null)
     {
         var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
         var principals = new StubPrincipalDataAccess();
         principals.Add(runAs, TestTenantIds.DefaultTenantId, PrincipalType.ServiceAccount, principalActive);
         principals.TenantLifecycle = tenantLifecycle;
         return new ExecutionScheduleDispatchService(
-            new ExecutionScheduleRepository(db.Factory),
+            new ExecutionScheduleRepository(db.Factory, new AuditRecordWriter(new DefaultIdGenerator())),
             executions,
             principals,
             db.TenantAccessor,
@@ -573,7 +580,9 @@ public sealed class ExecutionScheduleDispatchServiceTests
             new DefaultIdGenerator(),
             new ExecutionScheduleFireSupport(
                 NullLogger<ExecutionScheduleFireSupport>.Instance,
-                actionTimeout ?? EffectiveActionTimeoutSettings.PlatformDefault));
+                actionTimeout ?? EffectiveActionTimeoutSettings.PlatformDefault),
+            auditContext ?? new FixedAuditContext(),
+            new AuditRecordWriter(new DefaultIdGenerator()));
     }
 
     private sealed class SingleDefinitionGrantStore(Guid principalId, Guid definitionId) : IPrincipalResourceGrantStore
@@ -604,6 +613,7 @@ public sealed class ExecutionScheduleDispatchServiceTests
             Guid id,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }

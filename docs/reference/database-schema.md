@@ -3,8 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.27 |
-| 更新日 | 2026-11-14 |
+| Version | 1.29 |
+| 更新日 | 2026-12-04 |
+
+**Version 1.29（2026-12-04）**: 管理操作の監査記録 `audit_records` を追加した（マイグレーション `AddAuditRecords`）。`execution_work_items` に受理したときの Actor と相関 ID の列を足した（`AddExecutionWorkItemAuditOrigin`）。`event_store` の Actor と相関 ID の説明を実装に合わせた。
+
+**Version 1.28（2026-12-04）**: 書き込みの無かった監査用テーブル `execution_events` を削除した（マイグレーション `DropExecutionEvents`）。実行の監査イベントの正本は `event_store`。
 
 **Version 1.27（2026-11-14）**: `executions` に `(tenant_id, started_at)` と `(definition_id, started_at)` の索引を足した（マイグレーション `AddExecutionStartedAtIndexes`）。FK 用の `IX_executions_tenant_id` は `(tenant_id, started_at)` に置き換わる。
 
@@ -86,7 +90,6 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | workflow_definitions | （レガシー） | 旧 mutable 定義（移行前データ。参照専用） |
 | executions | ExecutionSpace | 実行インスタンスの projection（状態・版固定・キャンセル要求） |
 | event_store | ExecutionSpace | イベントソース（append-only、execution 単位で seq 付与） |
-| execution_events | ExecutionSpace | 監査用イベント（event_store と同一トランザクションで記録） |
 | execution_graph_snapshots | ExecutionSpace | 実行グラフのスナップショット（projection） |
 | execution_cursors | ExecutionSpace | 現在位置の operational projection（read-model 正本外） |
 | execution_waits | ExecutionSpace | durable wait（EventWait / CallbackWait / DelayWait）の永続化 |
@@ -111,6 +114,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | api_keys | Platform | API キー（平文は保存せず prefix + hash） |
 | login_failure_locks | Platform | ログイン失敗ロック（テナントキー＋ユーザー名。`locked_until` が null なら未ロック） |
 | login_failure_attempts | Platform | 窓内のログイン失敗時刻（親行は `login_failure_locks`。CASCADE DELETE） |
+| audit_records | Platform | 管理操作の監査記録（append-only。業務の変更と同じトランザクションで書く） |
 
 ### 1.1 truth / projection（定義・実行）
 
@@ -135,6 +139,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | セキュリティ系 `tenant_id` uuid | **`tenants.tenant_id` 参照**（HasQueryFilter は内部 UUID で一致） |
 | `IgnoreQueryFilters()` | **`IPlatformDataAccess`（Platform 専用層）のみ**許容 |
 | `login_failure_locks` / `login_failure_attempts` | ログイン失敗ロック。JWT 前の `tenant_key` 点取得。**HasQueryFilter なし** |
+| `audit_records` | 管理操作の監査記録の **truth**。HasQueryFilter でテナントを絞る。UPDATE / DELETE / TRUNCATE はトリガーで拒否 |
 
 ---
 
@@ -266,22 +271,11 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | event_id | uuid | NOT NULL, UNIQUE | イベントの一意 ID |
 | type | varchar(128) | NOT NULL | イベント種別 |
 | occurred_at | timestamptz | NOT NULL | 発生日時 |
-| actor_kind | varchar(32) | NULL | system / user / scheduler / external |
-| actor_id | varchar(256) | NULL | アクター ID |
-| correlation_id | varchar(256) | NULL | 相関 ID |
-| causation_id | uuid | NULL | 原因イベント ID |
+| actor_kind | varchar(32) | NULL | Actor の種類（user / service_account / system / scheduler）。external は予約 |
+| actor_id | varchar(256) | NULL | Actor の ID（user / service_account は Principal ID、scheduler はスケジュール ID、system は空） |
+| correlation_id | varchar(256) | NULL | 相関 ID（HTTP の要求で起きたときはその TraceId。HTTP の外の経路は空） |
+| causation_id | uuid | NULL | 原因イベント ID（いまは書かない） |
 | schema_version | int | NOT NULL | ペイロードスキーマ版 |
-| payload_json | text | NULL | ペイロード（JSON） |
-| created_at | timestamptz | NOT NULL | 登録日時 |
-
-### 2.9 execution_events（監査用）
-
-| カラム | 型 | 制約 | 説明 |
-| --- | --- | --- | --- |
-| execution_event_id | uuid | PK, NOT NULL | 監査レコードの一意 ID |
-| execution_id | uuid | NOT NULL | 実行 ID |
-| seq | bigint | NOT NULL | event_store と同一 seq |
-| type | varchar(128) | NOT NULL | イベント種別 |
 | payload_json | text | NULL | ペイロード（JSON） |
 | created_at | timestamptz | NOT NULL | 登録日時 |
 
@@ -383,6 +377,9 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 | lease_until | timestamptz | NULL | lease 期限 |
 | attempts | integer | NOT NULL | claim 回数 |
 | created_at | timestamptz | NOT NULL | 作成日時 |
+| actor_kind | varchar(32) | NULL | 受理したときの Actor の種類。Worker が監査イベントに引き継ぐ。空なら system |
+| actor_id | varchar(256) | NULL | 受理したときの Actor の ID |
+| correlation_id | varchar(256) | NULL | 受理したときの相関 ID（TraceId） |
 
 **インデックス:** `(available_at, lease_until)`。claim は `FOR UPDATE SKIP LOCKED` で競合を避ける。
 
@@ -657,6 +654,28 @@ User と ServiceAccount の閲覧・開始・再開・取消を絞るオプト�
 
 **CHECK:** `resource_kind IN ('project', 'definition')`
 
+### 2.26 audit_records
+
+管理操作の監査記録。業務の変更と同じトランザクションで 1 操作 1 行を書く。append-only で、UPDATE / DELETE / TRUNCATE はトリガー（`trg_audit_records_append_only`、`trg_audit_records_no_truncate`）が拒否する。保持期間は決めておらず、消さない。操作名と payload の契約は [audit-trail.md](../specifications/platform/audit-trail.md) §4。
+
+| カラム | 型 | 制約 | 説明 |
+| --- | --- | --- | --- |
+| audit_record_id | uuid | PK, NOT NULL | 監査記録 ID |
+| tenant_id | uuid | FK → tenants, NOT NULL | 操作したテナント。RESTRICT。HasQueryFilter |
+| seq | bigint | NOT NULL, UNIQUE, IDENTITY | 全体で単調増加する連番。コミット順とは一致しない |
+| occurred_at | timestamptz | NOT NULL | 記録した日時 |
+| actor_kind | varchar(32) | NOT NULL | Actor の種類（user / service_account / system / scheduler） |
+| actor_id | varchar(256) | NULL | Actor の ID |
+| correlation_id | varchar(256) | NULL | 相関 ID（HTTP の TraceId） |
+| operation | varchar(128) | NOT NULL | 操作名（例: `api_key.issued`） |
+| target_kind | varchar(64) | NOT NULL | 対象の種類（例: `api_key`） |
+| target_id | varchar(256) | NULL | 対象の ID。テナントに 1 つの設定は空 |
+| project_id | uuid | NULL | Project・定義・定期実行の操作のときの Project ID。物理 FK は無い |
+| payload_json | jsonb | NULL | 変わった項目（秘密の項目は名前だけ） |
+| schema_version | int | NOT NULL | payload の版 |
+
+**インデックス:** `UNIQUE (seq)`、`INDEX (tenant_id, seq)`
+
 ---
 
 ## 3. ER 図
@@ -670,7 +689,6 @@ erDiagram
   definition_versions ||--o{ executions : "definition_version_id"
   definitions ||--o{ executions : "definition_id"
   executions ||--o{ event_store : "execution_id"
-  executions ||--o{ execution_events : "execution_id"
   executions ||--o| execution_graph_snapshots : "execution_id"
 
   projects {
@@ -733,15 +751,6 @@ erDiagram
     timestamptz created_at
   }
 
-  execution_events {
-    uuid execution_event_id PK
-    uuid execution_id
-    bigint seq
-    string type
-    text payload_json
-    timestamptz created_at
-  }
-
   execution_graph_snapshots {
     uuid execution_id PK
     text graph_json
@@ -754,7 +763,7 @@ erDiagram
 - **definitions.deleted_at**: catalog 論理削除（NULL = Active）。
 - **executions.definition_version_id** → **definition_versions.definition_version_id**（実行開始時の版固定）。
 - **executions.definition_id** → **definitions.definition_id**（論理参照。版の正は `definition_version_id`）。
-- **event_store** / **execution_events** / **execution_graph_snapshots** → **executions.execution_id**。
+- **event_store** / **execution_graph_snapshots** → **executions.execution_id**。
 - **operational / durable 実行系**（cursors / waits / checkpoints / work_items）は §3.3 を参照。
 - **workflow_definitions** は図から省略（レガシー。バックフィル後は `definitions` / `definition_versions` が正）。
 
@@ -883,6 +892,7 @@ erDiagram
 - **user_principals** は User 型 Principal との 1:1 対応。
 - **group_permissions.permission_key** → **permission_definitions.permission_key**（グローバル権限辞書）。
 - **api_keys** は平文を保存せず **key_prefix + key_hash** のみ保持する。
+- **audit_records.tenant_id** → **tenants.tenant_id**。図からは省略。`project_id` は物理 FK を持たない。
 
 ### 3.2 KnowledgeSpace（project・定義）
 
@@ -1092,6 +1102,8 @@ erDiagram
 | users | (tenant_id, email) WHERE email IS NOT NULL | UNIQUE |
 | groups | (tenant_id, name) | UNIQUE |
 | api_keys | (tenant_id, key_prefix) | INDEX |
+| audit_records | seq | UNIQUE |
+| audit_records | (tenant_id, seq) | INDEX |
 
 ---
 
@@ -1118,6 +1130,10 @@ erDiagram
 | `20260929071454_AddSystemScheduleJobKey` | `schedules.job_key`、定義と run-as の NULL 許可、点検用チェックと部分一意、`schedule_runs.summary_json` |
 | `20261020131054_ProjectPrincipalAccesses` | `projects.owner_tenant_id` を `tenant_id` に改名。`visibility` を削除。`project_accesses` の付与先を `principal_id` にし、PK を `(project_id, principal_id)` にする |
 | `20261022121947_BackfillDefaultProjectAdmins` | 既存 `slug=default` のユーザーと API キーを admin で一度だけ載せる。再実行では既存メンバーを上書きしない |
+| `20261113153830_AddExecutionStartedAtIndexes` | `executions` に `(tenant_id, started_at)` と `(definition_id, started_at)` の索引を追加 |
+| `20261130160006_AddAuditRecords` | `audit_records` を追加。append-only のトリガー |
+| `20261201155527_AddExecutionWorkItemAuditOrigin` | `execution_work_items` に `actor_kind` / `actor_id` / `correlation_id` を追加 |
+| `20261203153506_DropExecutionEvents` | 書き込みの無かった `execution_events` を削除。Down は空のテーブルを作り直すだけ |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

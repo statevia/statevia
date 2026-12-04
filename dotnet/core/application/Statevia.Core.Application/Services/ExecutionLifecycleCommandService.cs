@@ -42,6 +42,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="projection">投影オーケストレータ。</param>
 /// <param name="workQueue">work queue（任意）。</param>
 /// <param name="forkChildCoordinator">Fork 協調（任意）。</param>
+/// <param name="auditContext">監査イベントに残す Actor と相関 ID の決定。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -68,6 +69,7 @@ internal sealed class ExecutionLifecycleCommandService(
     ExecutionOwnershipTracker ownership,
     ExecutionIdempotencyService idempotency,
     ExecutionProjectionOrchestrator projection,
+    IAuditContext auditContext,
     IExecutionWorkQueue? workQueue = null,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
@@ -79,12 +81,6 @@ internal sealed class ExecutionLifecycleCommandService(
 
     /// <summary>HTTP Start 受理時および未 Start 終端で使う空グラフ（Engine 未投影）。</summary>
     private const string EmptyGraphJson = """{"nodes":[],"edges":[]}""";
-
-    /// <summary>スケジュール発火の <see cref="CommandRequestContext.Method"/>。</summary>
-    private const string SchedulerRequestMethod = "SCHEDULER";
-
-    /// <summary>スケジュール発火で <c>event_store.actor_kind</c> に残す値。</summary>
-    private const string SchedulerActorKind = "scheduler";
 
     /// <summary>
     /// 実行を開始する。HTTP 受理時は work queue へ enqueue、Worker / 同期経路は同一プロセスで Engine を起動する。
@@ -127,7 +123,7 @@ internal sealed class ExecutionLifecycleCommandService(
             : null;
         if (inherited is null)
             await authorization.EnsureResourceGrantAsync(tenantId, defUuid.Value, ct).ConfigureAwait(false);
-        var startActor = ResolveScheduleStartActor(requestContext);
+        var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
         var versionRow = await ResolveStartDefinitionVersionAsync(tenantId, defUuid.Value, request, ct).ConfigureAwait(false);
         if (versionRow is null)
@@ -148,7 +144,7 @@ internal sealed class ExecutionLifecycleCommandService(
                         versionRow,
                         inherited)
                     {
-                        StartActor = startActor
+                        AuditOrigin = auditOrigin
                     },
                     ct)
                 .ConfigureAwait(false);
@@ -165,8 +161,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     ExecutionId: null,
                     Inherited: inherited)
                 {
-                    ActorKind = startActor.Kind,
-                    ActorId = startActor.Id
+                    AuditOrigin = auditOrigin
                 },
                 ct)
             .ConfigureAwait(false);
@@ -175,7 +170,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <summary>
     /// 実行行を受理し <see cref="ExecutionWorkItemKinds.Start"/> を enqueue する（Engine は回さない）。
     /// </summary>
-    /// <param name="args">受理入力。WorkflowStarted の主体は <see cref="AcceptStartArgs.StartActor"/>。</param>
+    /// <param name="args">受理入力。WorkflowStarted の Actor と相関 ID は <see cref="AcceptStartArgs.AuditOrigin"/>。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>受理直後の実行応答（Running）。</returns>
     private async Task<ExecutionResponse> AcceptStartAndEnqueueAsync(
@@ -190,7 +185,7 @@ internal sealed class ExecutionLifecycleCommandService(
         var definitionId = args.DefinitionId;
         var versionRow = args.VersionRow;
         var inherited = args.Inherited;
-        var startActor = args.StartActor;
+        var auditOrigin = args.AuditOrigin;
         ArgumentNullException.ThrowIfNull(workQueue);
         try
         {
@@ -270,8 +265,7 @@ internal sealed class ExecutionLifecycleCommandService(
                         executionId,
                         EventStoreEventType.WorkflowStarted,
                         startedPayload,
-                        startActor.Kind,
-                        startActor.Id,
+                        auditOrigin,
                         innerCt)
                     .ConfigureAwait(false);
 
@@ -306,7 +300,10 @@ internal sealed class ExecutionLifecycleCommandService(
                             ExecutionWorkItemPayloadJson.Options),
                         AvailableAt = createdAt,
                         Attempts = 0,
-                        CreatedAt = createdAt
+                        CreatedAt = createdAt,
+                        ActorKind = auditOrigin.Actor.Kind,
+                        ActorId = auditOrigin.Actor.Id,
+                        CorrelationId = auditOrigin.CorrelationId
                     },
                     innerCt).ConfigureAwait(false);
 
@@ -430,8 +427,7 @@ internal sealed class ExecutionLifecycleCommandService(
                                 resolvedExecutionId,
                                 EventStoreEventType.WorkflowStarted,
                                 startedPayload,
-                                args.ActorKind,
-                                args.ActorId,
+                                args.AuditOrigin,
                                 innerCt)
                             .ConfigureAwait(false);
 
@@ -680,11 +676,14 @@ internal sealed class ExecutionLifecycleCommandService(
         await authorization.EnsureResourceGrantForExistingExecutionAsync(tenantId, execution.DefinitionId, ct)
             .ConfigureAwait(false);
 
+        var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
+
         // HTTP 受理経路: キューがある場合は Engine を回さず Cancel work item を投入する。
+        // WorkflowCancelled は Worker が書くので、受け付けた Actor と相関 ID を work item に写す。
         if (workQueue is not null
             && !string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
         {
-            await AcceptCancelAndEnqueueAsync(uuid.Value, dedupKey, ct).ConfigureAwait(false);
+            await AcceptCancelAndEnqueueAsync(uuid.Value, dedupKey, auditOrigin, ct).ConfigureAwait(false);
             return;
         }
 
@@ -703,7 +702,7 @@ internal sealed class ExecutionLifecycleCommandService(
         if (await idempotency.TryBeginEventDeliveryOrAbortIfAlreadyAppliedAsync(uuid.Value, clientEventId, ct).ConfigureAwait(false))
             return;
 
-        if (await TryTerminateUnstartedCancelAsync(uuid.Value, execution, clientEventId, dedupKey, ct)
+        if (await TryTerminateUnstartedCancelAsync(uuid.Value, execution, clientEventId, dedupKey, auditOrigin, ct)
             .ConfigureAwait(false))
             return;
 
@@ -738,7 +737,13 @@ internal sealed class ExecutionLifecycleCommandService(
                 if (!skipCancelEventAppend)
                 {
                     await eventStore
-                        .AppendAsync(uow, uuid.Value, EventStoreEventType.WorkflowCancelled, cancelPayload, ctInner)
+                        .AppendAsync(
+                            uow,
+                            uuid.Value,
+                            EventStoreEventType.WorkflowCancelled,
+                            cancelPayload,
+                            auditOrigin,
+                            ctInner)
                         .ConfigureAwait(false);
                 }
                 else
@@ -749,6 +754,7 @@ internal sealed class ExecutionLifecycleCommandService(
                         clientEventId,
                         EventStoreEventType.WorkflowCancelled,
                         cancelPayload,
+                        auditOrigin,
                         ctInner).ConfigureAwait(false);
                 }
 
@@ -792,10 +798,12 @@ internal sealed class ExecutionLifecycleCommandService(
     /// </summary>
     /// <param name="executionId">対象実行 ID。</param>
     /// <param name="dedupKey">command_dedup キー（任意）。</param>
+    /// <param name="auditOrigin">受け付けた Cancel の Actor と相関 ID。work item の列に写す。</param>
     /// <param name="ct">キャンセル。</param>
     private async Task AcceptCancelAndEnqueueAsync(
         Guid executionId,
         CommandDedupKey? dedupKey,
+        AuditOrigin auditOrigin,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(workQueue);
@@ -847,7 +855,10 @@ internal sealed class ExecutionLifecycleCommandService(
                         Payload = "{}",
                         AvailableAt = now,
                         Attempts = 0,
-                        CreatedAt = now
+                        CreatedAt = now,
+                        ActorKind = auditOrigin.Actor.Kind,
+                        ActorId = auditOrigin.Actor.Id,
+                        CorrelationId = auditOrigin.CorrelationId
                     },
                     innerCt).ConfigureAwait(false);
             },
@@ -1096,6 +1107,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="execution">終端前の実行行。</param>
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
+    /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>未 Start として終端したとき <see langword="true"/>。協調 Cancel へ進むときは <see langword="false"/>。</returns>
     private async Task<bool> TryTerminateUnstartedCancelAsync(
@@ -1103,6 +1115,7 @@ internal sealed class ExecutionLifecycleCommandService(
         ExecutionRow execution,
         Guid clientEventId,
         CommandDedupKey? dedupKey,
+        AuditOrigin auditOrigin,
         CancellationToken ct)
     {
         if (engine.GetSnapshot(executionId.ToString()) is not null)
@@ -1125,6 +1138,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 execution,
                 clientEventId,
                 dedupKey,
+                auditOrigin,
                 ct)
             .ConfigureAwait(false);
         return true;
@@ -1137,6 +1151,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="execution">終端前の実行行。</param>
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
+    /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <remarks>
     /// 残 Start work item を同一 UoW で Complete し、所有 seed の空 checkpoint を削除する。
@@ -1147,6 +1162,7 @@ internal sealed class ExecutionLifecycleCommandService(
         ExecutionRow execution,
         Guid clientEventId,
         CommandDedupKey? dedupKey,
+        AuditOrigin auditOrigin,
         CancellationToken ct)
     {
         var cancelPayload = JsonSerializer.Serialize(
@@ -1179,7 +1195,13 @@ internal sealed class ExecutionLifecycleCommandService(
                         innerCt)
                     .ConfigureAwait(false);
                 await eventStore
-                    .AppendAsync(uow, executionId, EventStoreEventType.WorkflowCancelled, cancelPayload, innerCt)
+                    .AppendAsync(
+                        uow,
+                        executionId,
+                        EventStoreEventType.WorkflowCancelled,
+                        cancelPayload,
+                        auditOrigin,
+                        innerCt)
                     .ConfigureAwait(false);
 
                 if (workQueue is not null)
@@ -1347,7 +1369,7 @@ internal sealed class ExecutionLifecycleCommandService(
         ExecutionProjectionStatuses.IsTerminal(status);
 
     /// <summary>同一プロセス Start の入力束。</summary>
-    /// <remarks><see cref="ActorKind"/> と <see cref="ActorId"/> はスケジュール発火の WorkflowStarted だけ設定する。</remarks>
+    /// <remarks><see cref="AuditOrigin"/> は新規 Start の WorkflowStarted だけに使う。</remarks>
     private sealed record ExecuteStartInProcessArgs(
         StartExecutionRequest Request,
         string RequestHash,
@@ -1358,11 +1380,11 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid? ExecutionId,
         InheritedChildStart? Inherited = null)
     {
-        /// <summary>WorkflowStarted の actor_kind。HTTP / Worker では null。</summary>
-        public string? ActorKind { get; init; }
-
-        /// <summary>WorkflowStarted の actor_id。スケジュール発火ではスケジュール ID。</summary>
-        public string? ActorId { get; init; }
+        /// <summary>
+        /// 新規 Start の WorkflowStarted に残す Actor と相関 ID。受理済みの Start（QueuedStart）は
+        /// WorkflowStarted を受理時に書き終えているので使わない。
+        /// </summary>
+        public AuditOrigin AuditOrigin { get; init; } = AuditOrigin.System;
 
         /// <summary>Hosted Fork の枝の開始のときの指定。Worker の子 Start だけ設定する。</summary>
         public ForkBranchStart? ForkBranch { get; init; }
@@ -1385,28 +1407,9 @@ internal sealed class ExecutionLifecycleCommandService(
         DefinitionVersionRow VersionRow,
         InheritedChildStart? Inherited)
     {
-        /// <summary>WorkflowStarted に残す主体。HTTP Start では空。</summary>
-        public ScheduleStartActor StartActor { get; init; }
+        /// <summary>WorkflowStarted に残す Actor と相関 ID。</summary>
+        public required AuditOrigin AuditOrigin { get; init; }
     }
-
-    /// <summary>スケジュール発火の WorkflowStarted だけ <c>scheduler</c> を残す。HTTP / Worker は空。</summary>
-    /// <param name="requestContext">Start の要求文脈。</param>
-    /// <returns>actor 列に書く種別と ID。対象外は両方 null。</returns>
-    private static ScheduleStartActor ResolveScheduleStartActor(CommandRequestContext requestContext)
-    {
-        if (!string.Equals(requestContext.Method, SchedulerRequestMethod, StringComparison.Ordinal)
-            || requestContext.ScheduleId is not { } scheduleId)
-        {
-            return default;
-        }
-
-        return new ScheduleStartActor(SchedulerActorKind, scheduleId.ToString("D"));
-    }
-
-    /// <summary>WorkflowStarted に残す主体。</summary>
-    /// <param name="Kind"><c>event_store.actor_kind</c>。未設定時は null。</param>
-    /// <param name="Id"><c>event_store.actor_id</c>。未設定時は null。</param>
-    private readonly record struct ScheduleStartActor(string? Kind, string? Id);
 
     /// <summary>workflow Action からの子開始で使う親 snapshot。</summary>
     /// <param name="ParentSnapshot">親実行のセキュリティスナップショット。</param>

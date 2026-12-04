@@ -49,7 +49,7 @@ public sealed class PrincipalResourceGrantStoreTests
             await db.SaveChangesAsync();
         }
 
-        var store = new PrincipalResourceGrantStore(database.Factory, database.TenantAccessor);
+        var store = new PrincipalResourceGrantStore(database.Factory, database.TenantAccessor, new AuditRecordWriter(new DefaultIdGenerator()));
 
         // Act
         var rows = await store.ListAsync(principalId, CancellationToken.None);
@@ -106,13 +106,14 @@ public sealed class PrincipalResourceGrantStoreTests
             await db.SaveChangesAsync();
         }
 
-        var store = new PrincipalResourceGrantStore(database.Factory, database.TenantAccessor);
+        var store = new PrincipalResourceGrantStore(database.Factory, database.TenantAccessor, new AuditRecordWriter(new DefaultIdGenerator()));
 
         // Act
         await store.ReplaceAsync(
             principalId,
             [projectId, projectId],
             [],
+            TestAuditRecords.Create(TestTenantIds.DefaultTenantId),
             CancellationToken.None);
         var rows = await store.ListAsync(principalId, CancellationToken.None);
 
@@ -129,10 +130,10 @@ public sealed class PrincipalResourceGrantStoreTests
         // Arrange
         using var database = new SqliteTestDatabase();
         database.TenantAccessor.Set(null);
-        var store = new PrincipalResourceGrantStore(database.Factory, database.TenantAccessor);
+        var store = new PrincipalResourceGrantStore(database.Factory, database.TenantAccessor, new AuditRecordWriter(new DefaultIdGenerator()));
 
         // Act
-        var act = () => store.ReplaceAsync(Guid.NewGuid(), [], [], CancellationToken.None);
+        var act = () => store.ReplaceAsync(Guid.NewGuid(), [], [], TestAuditRecords.Create(TestTenantIds.DefaultTenantId), CancellationToken.None);
 
         // Assert
         await Assert.ThrowsAsync<InvalidOperationException>(act);

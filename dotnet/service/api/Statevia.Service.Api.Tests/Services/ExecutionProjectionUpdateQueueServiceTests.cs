@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Service.Api.Configuration;
@@ -956,6 +957,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             Guid tenantId,
             Guid userId,
             string passwordHash,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 

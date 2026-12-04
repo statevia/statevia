@@ -8,6 +8,10 @@ namespace Statevia.Core.Application.Services;
 /// <para>一覧・取得は呼び出し元 Principal のメンバー行に限定する。未所属は 404。</para>
 /// <para>作成は <c>projects.create</c>。作成者を <c>admin</c> で同一トランザクションに挿入する。</para>
 /// <para>PATCH は <c>project.admin</c> のみ（tenant.admin は注入しない）。DELETE は提供しない。</para>
+/// <para>
+/// 作成・更新・所属の変更は、同じトランザクションで監査記録（<c>project.created</c> / <c>project.updated</c> /
+/// <c>project.member_set</c> / <c>project.member_removed</c>）を書く。対象と Project ID はどちらも Project。
+/// </para>
 /// </remarks>
 /// <param name="projects">projects / project_accesses 永続化。</param>
 /// <param name="projectAuth">Project ロール認可。</param>
@@ -16,7 +20,9 @@ namespace Statevia.Core.Application.Services;
 /// <param name="idGenerator">Project UUID 生成。</param>
 /// <param name="executor">コア DB トランザクション。</param>
 /// <param name="tenantAdmin">テナント管理者判定（メンバー break-glass と全件一覧）。</param>
-/// <param name="logger">メンバー変更の監査。</param>
+/// <param name="logger">メンバー変更のログ。</param>
+/// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
+/// <param name="auditWriter">監査記録を同じトランザクションに載せる。</param>
 [SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -29,7 +35,9 @@ internal sealed class ProjectService(
     IIdGenerator idGenerator,
     ICoreTransactionExecutor executor,
     ITenantAdminAuthorization tenantAdmin,
-    ILogger<ProjectService> logger) : IProjectService
+    ILogger<ProjectService> logger,
+    IAuditContext auditContext,
+    IAuditRecordWriter auditWriter) : IProjectService
 {
     /// <inheritdoc />
     public Task<IReadOnlyList<ProjectResponse>> ListAsync(CancellationToken ct)
@@ -117,6 +125,13 @@ internal sealed class ProjectService(
                 await projects
                     .GrantAccessAsync(uow, projectId, principalId, ProjectAccessRole.Admin, innerCt)
                     .ConfigureAwait(false);
+                await AppendAuditAsync(
+                        uow,
+                        AuditOperations.ProjectCreated,
+                        projectId,
+                        new { slug, displayName },
+                        innerCt)
+                    .ConfigureAwait(false);
 
                 return ToResponse(project, ProjectAccessRole.Admin);
             },
@@ -139,7 +154,15 @@ internal sealed class ProjectService(
 
                 var project = await RequireProjectForUpdateAsync(uow, tenantId, projectId, innerCt)
                     .ConfigureAwait(false);
+                var before = new ProjectAuditSnapshot(project.Slug, project.DisplayName, project.Description);
                 await ApplyPartialUpdateAsync(uow, tenantId, project, request, innerCt)
+                    .ConfigureAwait(false);
+                await AppendAuditAsync(
+                        uow,
+                        AuditOperations.ProjectUpdated,
+                        projectId,
+                        new { changes = BuildUpdateChanges(before, project) },
+                        innerCt)
                     .ConfigureAwait(false);
                 var role = await RequireEffectiveRoleAsync(uow, tenantId, principalId, projectId, innerCt)
                     .ConfigureAwait(false);
@@ -220,11 +243,27 @@ internal sealed class ProjectService(
                 await projectAuth
                     .EnsureCanManageMembersAsync(uow, tenantId, projectId, innerCt)
                     .ConfigureAwait(false);
-                await EnsureCanChangeLastAdminAsync(
-                        uow, actorPrincipalId, projectId, principalId, role, innerCt)
+                var current = await projects
+                    .GetAccessForUpdateAsync(uow, projectId, principalId, innerCt)
                     .ConfigureAwait(false);
+                await EnsureCanChangeLastAdminAsync(
+                        uow, actorPrincipalId, projectId, current, role, innerCt)
+                    .ConfigureAwait(false);
+                // 所属の行は追跡されていて、Upsert が同じインスタンスのロールを書き換えるので、先に読んでおく。
+                var roleBefore = ToStorageRoleOrNull(current);
                 await projects
                     .UpsertAccessAsync(uow, projectId, principalId, role, innerCt)
+                    .ConfigureAwait(false);
+                await AppendAuditAsync(
+                        uow,
+                        AuditOperations.ProjectMemberSet,
+                        projectId,
+                        new
+                        {
+                            principalId,
+                            role = new AuditValueChange(roleBefore, ProjectAccessRolePolicy.ToStorageValue(role))
+                        },
+                        innerCt)
                     .ConfigureAwait(false);
                 logger.ProjectMemberUpserted(
                     actorPrincipalId,
@@ -247,14 +286,25 @@ internal sealed class ProjectService(
                 await projectAuth
                     .EnsureCanManageMembersAsync(uow, tenantId, projectId, innerCt)
                     .ConfigureAwait(false);
+                var current = await projects
+                    .GetAccessForUpdateAsync(uow, projectId, principalId, innerCt)
+                    .ConfigureAwait(false);
                 await EnsureCanChangeLastAdminAsync(
-                        uow, actorPrincipalId, projectId, principalId, nextRole: null, innerCt)
+                        uow, actorPrincipalId, projectId, current, nextRole: null, innerCt)
                     .ConfigureAwait(false);
                 var removed = await projects
                     .RemoveAccessAsync(uow, projectId, principalId, innerCt)
                     .ConfigureAwait(false);
                 if (!removed)
                     throw new NotFoundException(ProjectAuthorizationMessages.ProjectNotFound);
+
+                await AppendAuditAsync(
+                        uow,
+                        AuditOperations.ProjectMemberRemoved,
+                        projectId,
+                        new { principalId, role = ToStorageRoleOrNull(current) },
+                        innerCt)
+                    .ConfigureAwait(false);
 
                 logger.ProjectMemberRemoved(actorPrincipalId, projectId, principalId);
             },
@@ -352,26 +402,65 @@ internal sealed class ProjectService(
         project.Slug = slug;
     }
 
+    /// <summary>PATCH で値が変わった項目だけ前後を入れる。</summary>
+    private static Dictionary<string, AuditValueChange> BuildUpdateChanges(ProjectAuditSnapshot before, ProjectRow after)
+    {
+        var changes = new Dictionary<string, AuditValueChange>(StringComparer.Ordinal);
+        if (!string.Equals(before.Slug, after.Slug, StringComparison.Ordinal))
+            changes["slug"] = new AuditValueChange(before.Slug, after.Slug);
+
+        if (!string.Equals(before.DisplayName, after.DisplayName, StringComparison.Ordinal))
+            changes["displayName"] = new AuditValueChange(before.DisplayName, after.DisplayName);
+
+        if (!string.Equals(before.Description, after.Description, StringComparison.Ordinal))
+            changes["description"] = new AuditValueChange(before.Description, after.Description);
+
+        return changes;
+    }
+
+    /// <summary>所属のロールを保存の値にする。所属が無ければ null。</summary>
+    private static string? ToStorageRoleOrNull(ProjectAccessRow? access) =>
+        access is null ? null : ProjectAccessRolePolicy.ToStorageValue(access.Role);
+
+    /// <summary>Project を対象にした監査記録を同じトランザクションに載せる。</summary>
+    private async Task AppendAuditAsync(
+        ICoreUnitOfWork uow,
+        string operation,
+        Guid projectId,
+        object payload,
+        CancellationToken ct)
+    {
+        var record = await auditContext
+            .CreateRecordAsync(
+                new AuditEntry(operation, AuditTargetKinds.Project, projectId.ToString("D"), payload, projectId),
+                ct)
+            .ConfigureAwait(false);
+        auditWriter.Append(uow, record);
+    }
+
     private static string? NormalizeOptionalText(string value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     /// <summary>
     /// 最後の admin を外す、または admin 以外へ下げる操作は tenant.admin だけが通す。
     /// </summary>
+    /// <param name="uow">トランザクション。</param>
+    /// <param name="actorPrincipalId">操作する Principal。</param>
+    /// <param name="projectId">Project。</param>
+    /// <param name="current">対象の今の所属（行ロック済み）。無ければ null。</param>
+    /// <param name="nextRole">変更後のロール。外すときは null。</param>
+    /// <param name="ct">キャンセル。</param>
     private async Task EnsureCanChangeLastAdminAsync(
         ICoreUnitOfWork uow,
         Guid actorPrincipalId,
         Guid projectId,
-        Guid targetPrincipalId,
+        ProjectAccessRow? current,
         ProjectAccessRole? nextRole,
         CancellationToken ct)
     {
         if (nextRole is ProjectAccessRole.Admin)
             return;
 
-        var current = await projects
-            .GetAccessForUpdateAsync(uow, projectId, targetPrincipalId, ct)
-            .ConfigureAwait(false);
         if (current is not { Role: ProjectAccessRole.Admin })
             return;
 
@@ -428,4 +517,10 @@ internal sealed class ProjectService(
             CreatedAt = project.CreatedAt,
             Role = role is { } value ? ProjectAccessRolePolicy.ToStorageValue(value) : null
         };
+
+    /// <summary>PATCH 前の Project の値（監査記録の変更前）。</summary>
+    /// <param name="Slug">slug。</param>
+    /// <param name="DisplayName">表示名。</param>
+    /// <param name="Description">説明。</param>
+    private readonly record struct ProjectAuditSnapshot(string Slug, string DisplayName, string? Description);
 }

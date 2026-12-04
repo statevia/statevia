@@ -41,7 +41,8 @@ public sealed class TenantAdminBootstrapTests
                 database.Factory,
                 TimeProvider.System,
                 new DefaultIdGenerator(),
-                NullLogger<LoginFailureLockStore>.Instance));
+                NullLogger<LoginFailureLockStore>.Instance),
+            new FixedAuditContext());
         var login = await auth.LoginAsync(
             new LoginRequest
             {

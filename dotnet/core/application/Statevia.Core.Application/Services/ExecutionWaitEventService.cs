@@ -32,6 +32,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="engineSession">Engine Load / hydrate。</param>
 /// <param name="checkpoints">checkpoint 寿命・破棄。</param>
 /// <param name="forkJoin">親 Physical Join 再評価。</param>
+/// <param name="auditContext">EventPublished に残す Actor と相関 ID の決定。</param>
 /// <param name="forkChildCoordinator">Fork 子 Wait 配送（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
@@ -57,6 +58,7 @@ internal sealed class ExecutionWaitEventService(
     ExecutionEngineSession engineSession,
     ExecutionCheckpointService checkpoints,
     ExecutionForkJoinCoordinator forkJoin,
+    IAuditContext auditContext,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
     /// <summary>HTTP 204 No Content。</summary>
@@ -113,6 +115,8 @@ internal sealed class ExecutionWaitEventService(
         // イベント送信は再開の互換シムなので、再開と同じく Live の実行リソース許可を見る。
         await authorization.EnsureResourceGrantForExistingExecutionAsync(tenantId, execution.DefinitionId, ct)
             .ConfigureAwait(false);
+
+        var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
         // 親 ID への PublishEvent も子 Wait へ振り替える（分岐 Wait の配送先は子 execution）。
         if (await TryRedirectPublishEventToChildWaitAsync(
@@ -190,6 +194,7 @@ internal sealed class ExecutionWaitEventService(
                         clientEventId,
                         publishedPayload,
                         skipEventAppend,
+                        auditOrigin,
                         ctInner)
                     .ConfigureAwait(false);
 
@@ -275,12 +280,13 @@ internal sealed class ExecutionWaitEventService(
         Guid clientEventId,
         string publishedPayload,
         bool skipEventAppend,
+        AuditOrigin auditOrigin,
         CancellationToken ct)
     {
         if (!skipEventAppend)
         {
             await eventStore
-                .AppendAsync(uow, executionId, EventStoreEventType.EventPublished, publishedPayload, ct)
+                .AppendAsync(uow, executionId, EventStoreEventType.EventPublished, publishedPayload, auditOrigin, ct)
                 .ConfigureAwait(false);
             return;
         }
@@ -291,6 +297,7 @@ internal sealed class ExecutionWaitEventService(
             clientEventId,
             EventStoreEventType.EventPublished,
             publishedPayload,
+            auditOrigin,
             ct).ConfigureAwait(false);
     }
 
@@ -340,6 +347,8 @@ internal sealed class ExecutionWaitEventService(
             .ConfigureAwait(false);
         await authorization.EnsureResourceGrantForExistingExecutionAsync(tenantId, execution.DefinitionId, ct)
             .ConfigureAwait(false);
+
+        var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
         // 親 ID へ届いた分岐 Wait は子 execution へ振り替える（分岐 Wait の配送先は子 execution）。
         if (await TryRedirectResumeToChildWaitAsync(
@@ -394,9 +403,14 @@ internal sealed class ExecutionWaitEventService(
         var (engineStillLoaded, pubStatus, pubCancel, pubGraphJson) =
             await ResolveProjectionAfterWaitResumeAsync(uuid.Value, ct).ConfigureAwait(false);
 
-        var publishedPayload = JsonSerializer.Serialize(
-            new { tenantId, name = eventName, nodeId },
-            JsonSerializerProfiles.CamelCase);
+        // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
+        var publishedPayload = requestContext.PublishingExecutionId is { } publishingExecutionId
+            ? JsonSerializer.Serialize(
+                new { tenantId, name = eventName, nodeId, publishingExecutionId },
+                JsonSerializerProfiles.CamelCase)
+            : JsonSerializer.Serialize(
+                new { tenantId, name = eventName, nodeId },
+                JsonSerializerProfiles.CamelCase);
 
         await PersistWaitResumeSideEffectsAsync(
                 new WaitResumePersistRequest(
@@ -410,7 +424,8 @@ internal sealed class ExecutionWaitEventService(
                     pubStatus,
                     pubCancel,
                     pubGraphJson,
-                    publishedPayload),
+                    publishedPayload,
+                    auditOrigin),
                 ct)
             .ConfigureAwait(false);
 
@@ -430,7 +445,8 @@ internal sealed class ExecutionWaitEventService(
         string PubStatus,
         bool? PubCancel,
         string PubGraphJson,
-        string PublishedPayload);
+        string PublishedPayload,
+        AuditOrigin AuditOrigin);
 
     /// <summary>
     /// persist 直前の live Engine / 既存 DB 終端を優先し、キャプチャ済み Running で上書きしない。
@@ -540,6 +556,7 @@ internal sealed class ExecutionWaitEventService(
                         persist.ExecutionId,
                         EventStoreEventType.EventPublished,
                         persist.PublishedPayload,
+                        persist.AuditOrigin,
                         ctInner)
                     .ConfigureAwait(false);
 

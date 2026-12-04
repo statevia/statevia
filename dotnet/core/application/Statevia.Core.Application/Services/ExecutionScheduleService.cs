@@ -12,6 +12,11 @@ namespace Statevia.Core.Application.Services;
 /// run-as の <c>executions.write</c>、run-as の所属、run-as の実行リソース許可）を行う。無効化と削除は run-as と定義の状態で止めない。
 /// </para>
 /// <para>他テナントの ID は 404。run-as は同一テナントの Active な ServiceAccount のみ。</para>
+/// <para>
+/// 作成・更新・削除は、同じ保存で監査記録（<c>schedule.created</c> / <c>schedule.updated</c> / <c>schedule.deleted</c>）を書く。
+/// 開始 input の本体は残さず、変えたときに名前だけを <c>changedFields</c> に残す。手動実行の記録は
+/// <see cref="IExecutionScheduleDispatchService"/> が枠結果と同じトランザクションで書く。
+/// </para>
 /// </remarks>
 /// <param name="schedules">スケジュールの永続化。</param>
 /// <param name="authorization">実行認可。</param>
@@ -20,6 +25,11 @@ namespace Statevia.Core.Application.Services;
 /// <param name="tenantContext">呼び出しテナント。</param>
 /// <param name="ids">スケジュール ID 生成。</param>
 /// <param name="dispatch">手動実行の Start。cron の next は更新しない。</param>
+/// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Major Code Smell",
+    "S107:Methods should not have too many parameters",
+    Justification = "DI による明示的コンストラクタ注入。")]
 internal sealed class ExecutionScheduleService(
     IExecutionScheduleRepository schedules,
     ExecutionAuthorizationGuard authorization,
@@ -27,7 +37,8 @@ internal sealed class ExecutionScheduleService(
     IPrincipalDataAccess principals,
     ITenantContextAccessor tenantContext,
     IIdGenerator ids,
-    IExecutionScheduleDispatchService dispatch) : IExecutionScheduleService
+    IExecutionScheduleDispatchService dispatch,
+    IAuditContext auditContext) : IExecutionScheduleService
 {
     private const string ScheduleNotFound = "Schedule not found";
     private const string RunAsInvalid = "runAsPrincipalId must be an active ServiceAccount in the tenant.";
@@ -83,7 +94,7 @@ internal sealed class ExecutionScheduleService(
         var timeZone = request.TimeZone.Trim();
         var overlap = NormalizeOverlapPolicy(request.OverlapPolicy);
         var definitionId = await definitions.ResolveDefinitionIdAsync(request.DefinitionId, cancellationToken).ConfigureAwait(false);
-        await authorization.EnsureCanExecuteOnDefinitionAsync(tenantId, definitionId, cancellationToken)
+        var projectId = await authorization.EnsureCanExecuteOnDefinitionAsync(tenantId, definitionId, cancellationToken)
             .ConfigureAwait(false);
         var versionId = await definitions.ResolvePinnedVersionIdAsync(
                 tenantId,
@@ -121,7 +132,24 @@ internal sealed class ExecutionScheduleService(
             CreatedAt = now,
             UpdatedAt = now
         };
-        await schedules.AddAsync(row, cancellationToken).ConfigureAwait(false);
+        var auditRecord = await CreateAuditRecordAsync(
+                AuditOperations.ScheduleCreated,
+                row.ScheduleId,
+                projectId,
+                new
+                {
+                    name,
+                    definitionId,
+                    definitionVersionId = versionId,
+                    runAsPrincipalId = row.RunAsPrincipalId,
+                    cronExpression = cron,
+                    timeZone,
+                    overlapPolicy = overlap,
+                    enabled = row.Enabled
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        await schedules.AddAsync(row, auditRecord, cancellationToken).ConfigureAwait(false);
         return ToDetail(row);
     }
 
@@ -135,11 +163,12 @@ internal sealed class ExecutionScheduleService(
         await authorization.EnsureExecutionsWriteAsync(cancellationToken).ConfigureAwait(false);
         var tenantId = tenantContext.GetRequiredTenantId();
         var row = await LoadOwnedOrNotFoundAsync(scheduleId, cancellationToken).ConfigureAwait(false);
-        await authorization.EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
+        var projectId = await authorization.EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
                 tenantId,
                 row.RequireDefinitionId(),
                 cancellationToken)
             .ConfigureAwait(false);
+        var before = ScheduleAuditSnapshot.From(row);
 
         if (request.Name is { } nameRaw)
         {
@@ -152,7 +181,8 @@ internal sealed class ExecutionScheduleService(
         {
             var definitionId = await definitions.ResolveDefinitionIdAsync(definitionRaw, cancellationToken).ConfigureAwait(false);
             // 移し先の定義は未削除でなければならない。呼び出し元はその Project でも executor 以上が要る。
-            await authorization.EnsureCanExecuteOnDefinitionAsync(tenantId, definitionId, cancellationToken)
+            // 監査記録の Project ID は移し先にする（更新後のスケジュールが属する Project）。
+            projectId = await authorization.EnsureCanExecuteOnDefinitionAsync(tenantId, definitionId, cancellationToken)
                 .ConfigureAwait(false);
             EnsurePinnedVersionFollowsDefinitionChange(row, definitionId, request);
             row.DefinitionId = definitionId;
@@ -205,7 +235,14 @@ internal sealed class ExecutionScheduleService(
             row.NextFireAt = ComputeNextFireAt(row.CronExpression, row.TimeZone);
 
         row.UpdatedAt = DateTime.UtcNow;
-        await schedules.UpdateAsync(row, cancellationToken).ConfigureAwait(false);
+        var auditRecord = await CreateAuditRecordAsync(
+                AuditOperations.ScheduleUpdated,
+                row.ScheduleId,
+                projectId,
+                before.ChangesTo(ScheduleAuditSnapshot.From(row)),
+                cancellationToken)
+            .ConfigureAwait(false);
+        await schedules.UpdateAsync(row, auditRecord, cancellationToken).ConfigureAwait(false);
         return ToDetail(row);
     }
 
@@ -215,7 +252,7 @@ internal sealed class ExecutionScheduleService(
         await authorization.EnsureExecutionsWriteAsync(cancellationToken).ConfigureAwait(false);
         var tenantId = tenantContext.GetRequiredTenantId();
         var row = await LoadOwnedOrNotFoundAsync(scheduleId, cancellationToken).ConfigureAwait(false);
-        await authorization.EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
+        var projectId = await authorization.EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
                 tenantId,
                 row.RequireDefinitionId(),
                 cancellationToken)
@@ -223,7 +260,14 @@ internal sealed class ExecutionScheduleService(
         var now = DateTime.UtcNow;
         row.DeletedAt = now;
         row.UpdatedAt = now;
-        await schedules.UpdateAsync(row, cancellationToken).ConfigureAwait(false);
+        var auditRecord = await CreateAuditRecordAsync(
+                AuditOperations.ScheduleDeleted,
+                row.ScheduleId,
+                projectId,
+                new { name = row.Name },
+                cancellationToken)
+            .ConfigureAwait(false);
+        await schedules.UpdateAsync(row, auditRecord, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -235,7 +279,7 @@ internal sealed class ExecutionScheduleService(
         await authorization.EnsureExecutionsWriteAsync(cancellationToken).ConfigureAwait(false);
         var tenantId = tenantContext.GetRequiredTenantId();
         var row = await LoadOwnedOrNotFoundAsync(scheduleId, cancellationToken).ConfigureAwait(false);
-        await authorization.EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
+        var projectId = await authorization.EnsureCanExecuteOnDefinitionIncludingDeletedAsync(
                 tenantId,
                 row.RequireDefinitionId(),
                 cancellationToken)
@@ -247,7 +291,7 @@ internal sealed class ExecutionScheduleService(
         await EnsureFireReadyAsync(tenantId, row.RequireDefinitionId(), row.RequireRunAsPrincipalId(), cancellationToken)
             .ConfigureAwait(false);
 
-        return await dispatch.RunManuallyAsync(scheduleId, idempotencyKey, cancellationToken)
+        return await dispatch.RunManuallyAsync(scheduleId, idempotencyKey, projectId, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -261,6 +305,17 @@ internal sealed class ExecutionScheduleService(
             throw new NotFoundException(ScheduleNotFound);
         return row;
     }
+
+    /// <summary>定期実行を対象にした監査記録を組み立てる。Project ID は定義が属する Project。</summary>
+    private Task<AuditRecord> CreateAuditRecordAsync(
+        string operation,
+        Guid scheduleId,
+        Guid projectId,
+        object payload,
+        CancellationToken cancellationToken) =>
+        auditContext.CreateRecordAsync(
+            new AuditEntry(operation, AuditTargetKinds.Schedule, scheduleId.ToString("D"), payload, projectId),
+            cancellationToken);
 
     private Guid RequireCallerPrincipalId() =>
         tenantContext.PrincipalId
@@ -472,4 +527,63 @@ internal sealed class ExecutionScheduleService(
             UpdatedAt = row.UpdatedAt,
             Input = DeserializeInput(row.InputJson)
         };
+
+    /// <summary>更新の監査記録で前後を比べる、スケジュールの項目。</summary>
+    /// <param name="Name">名前。</param>
+    /// <param name="DefinitionId">定義 ID。</param>
+    /// <param name="DefinitionVersionId">版ピン。</param>
+    /// <param name="RunAsPrincipalId">run-as。</param>
+    /// <param name="CronExpression">cron 式。</param>
+    /// <param name="TimeZone">タイムゾーン。</param>
+    /// <param name="OverlapPolicy">重なりの扱い。</param>
+    /// <param name="Enabled">有効か。</param>
+    /// <param name="InputJson">開始 input。値は監査記録に残さず、変わったかだけを見る。</param>
+    private sealed record ScheduleAuditSnapshot(
+        string Name,
+        Guid? DefinitionId,
+        Guid? DefinitionVersionId,
+        Guid? RunAsPrincipalId,
+        string CronExpression,
+        string TimeZone,
+        string OverlapPolicy,
+        bool Enabled,
+        string? InputJson)
+    {
+        /// <summary>スケジュールの今の値を写す。</summary>
+        public static ScheduleAuditSnapshot From(ExecutionScheduleRow row) =>
+            new(
+                row.Name,
+                row.DefinitionId,
+                row.DefinitionVersionId,
+                row.RunAsPrincipalId,
+                row.CronExpression,
+                row.TimeZone,
+                row.OverlapPolicy,
+                row.Enabled,
+                row.InputJson);
+
+        /// <summary>変わった項目だけを入れたペイロードを作る。開始 input は名前だけを残す。</summary>
+        public AuditChangeSet ChangesTo(ScheduleAuditSnapshot after)
+        {
+            var changes = new Dictionary<string, AuditValueChange>(StringComparer.Ordinal);
+            AddIfChanged(changes, "name", Name, after.Name);
+            AddIfChanged(changes, "definitionId", DefinitionId, after.DefinitionId);
+            AddIfChanged(changes, "definitionVersionId", DefinitionVersionId, after.DefinitionVersionId);
+            AddIfChanged(changes, "runAsPrincipalId", RunAsPrincipalId, after.RunAsPrincipalId);
+            AddIfChanged(changes, "cronExpression", CronExpression, after.CronExpression);
+            AddIfChanged(changes, "timeZone", TimeZone, after.TimeZone);
+            AddIfChanged(changes, "overlapPolicy", OverlapPolicy, after.OverlapPolicy);
+            AddIfChanged(changes, "enabled", Enabled, after.Enabled);
+            IReadOnlyList<string> changedFields = string.Equals(InputJson, after.InputJson, StringComparison.Ordinal)
+                ? []
+                : ["input"];
+            return new AuditChangeSet(changes, changedFields);
+        }
+
+        private static void AddIfChanged<T>(Dictionary<string, AuditValueChange> changes, string field, T before, T after)
+        {
+            if (!EqualityComparer<T>.Default.Equals(before, after))
+                changes[field] = new AuditValueChange(before, after);
+        }
+    }
 }

@@ -3,9 +3,9 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.1.0 |
-| 更新日 | 2026-09-21 |
-| 関連 | [io-log-masking.md](io-log-masking.md), [logging-property-keys.md](../../reference/logging-property-keys.md), [operations-logging.md](../../guides/operations-logging.md) |
+| Version | 1.1.1 |
+| 更新日 | 2026-12-04 |
+| 関連 | [audit-trail.md](audit-trail.md), [io-log-masking.md](io-log-masking.md), [logging-property-keys.md](../../reference/logging-property-keys.md), [operations-logging.md](../../guides/operations-logging.md) |
 
 ---
 
@@ -21,6 +21,8 @@
 - **推奨**: 保管キーへの写像（例: JSON の `TenantId` UUID → ingest 時のテナント識別子）は運用者が行う。
 - **任意**: 収集・保管・可視化の実装。リポジトリの compose overlay は一例である。
 - **任意**: 想定外例外のエラー監視 SDK。DSN 未設定なら初期化も送信もしない。製品必須にしない。stdout ログ契約の代替ではない。
+
+**Version 1.1.1（2026-12-04）**: 監査の正本を [audit-trail.md](audit-trail.md) の 2 つ（`event_store` と `audit_records`）に直した。
 
 **Version 1.1.0（2026-09-21）**: 任意のエラー監視 SDK（DSN オプトイン。製品非必須）。Studio クライアント送信は対象外。`Fact=Failed` は監視 SDK に送らない。
 
@@ -68,7 +70,7 @@ Microsoft JsonConsole ではプレースホルダが `State.tenantId`（API / Wo
 
 ingest 時に JSON の `TenantId` が UUID なら、その文字列を保管側のテナント識別子にしてよい。欠落・非 JSON はオペレータ用の単一キーへ送るか、パース失敗を捨てる（捨てる場合は運用手順に書く）。行をテナント保管へ誤って混ぜない。
 
-テナント保管を分けない運用（オペレータ専用の単一基盤）も許可する。製品は保管基盤上の ACL を強制しない。監査の正本は `event_store` のまま。保持日数は製品 SLA にしない。
+テナント保管を分けない運用（オペレータ専用の単一基盤）も許可する。製品は保管基盤上の ACL を強制しない。アプリログは監査の正本ではない。監査の正本は、実行が `event_store`、管理操作が `audit_records` である（[audit-trail.md](audit-trail.md)）。保持日数は製品 SLA にしない。
 
 OTLP・メトリクス・トレースは本仕様の対象外。
 

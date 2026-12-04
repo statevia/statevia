@@ -1,3 +1,4 @@
+using Statevia.Infrastructure.Persistence.Repositories;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -11,7 +12,7 @@ using Statevia.Service.Api.Tests.Infrastructure.Security;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary>テナント通知 SMTP の保存、非返却、削除。</summary>
-public sealed class TenantNotificationSmtpTests
+public sealed partial class TenantNotificationSmtpTests
 {
     private const string Password = "smtp-secret-value-9f3a";
 
@@ -253,7 +254,9 @@ public sealed class TenantNotificationSmtpTests
             tenantContext,
             new TenantAdminAuthorization(new PlatformDataAccess(database.Factory, new DefaultIdGenerator())),
             protector ?? CreateDevelopmentProtector(),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<TenantNotificationSmtpService>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TenantNotificationSmtpService>.Instance,
+            new FixedAuditContext(),
+            new AuditRecordWriter(new DefaultIdGenerator()));
     }
 
     private static TenantSecretProtector CreateDevelopmentProtector() =>

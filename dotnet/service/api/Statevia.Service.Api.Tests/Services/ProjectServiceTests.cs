@@ -9,7 +9,7 @@ using Statevia.Service.Api.Tests.Infrastructure;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary><see cref="ProjectService"/> の Project HTTP 契約（一覧・取得・作成・PATCH）。</summary>
-public sealed class ProjectServiceTests
+public sealed partial class ProjectServiceTests
 {
     private static readonly Guid CreatorPrincipalId = Guid.Parse("22222222-2222-4222-8222-222222222222");
     private static readonly Guid OtherPrincipalId = Guid.Parse("33333333-3333-4333-8333-333333333333");
@@ -21,7 +21,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, OtherPrincipalId);
+        var sut = CreateSut(db.Factory, OtherPrincipalId);
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() =>
@@ -35,7 +35,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act
         var response = await sut.GetAsync(projectId, CancellationToken.None);
@@ -66,7 +66,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act
         var list = await sut.ListAsync(CancellationToken.None);
@@ -83,7 +83,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         await SeedTenantWithProjectAsync(db, grantCreatorAdmin: false);
-        var sut = CreateSut(db, CreatorPrincipalId, denyProjectsCreate: true);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId, denyProjectsCreate: true);
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<ForbiddenException>(() =>
@@ -106,7 +106,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act
         var created = await sut.CreateAsync(
@@ -139,7 +139,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act
         var updated = await sut.UpdateAsync(
@@ -168,7 +168,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, OtherPrincipalId);
+        var sut = CreateSut(db.Factory, OtherPrincipalId);
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<ForbiddenException>(() =>
@@ -191,7 +191,7 @@ public sealed class ProjectServiceTests
             "other",
             CreatorPrincipalId,
             TenantLifecycle.Active));
-        var sut = CreateSut(db, CreatorPrincipalId, tenant: otherTenant);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId, tenant: otherTenant);
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() =>
@@ -205,7 +205,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         await SeedTenantWithProjectAsync(db, grantCreatorAdmin: false);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act & Assert
         await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -223,7 +223,7 @@ public sealed class ProjectServiceTests
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
         var logger = new CollectingLogger();
         var sut = CreateSut(
-            db,
+            db.Factory,
             OtherPrincipalId,
             tenantAdmin: new AllowTenantAdminAuthorization(),
             logger: logger);
@@ -274,7 +274,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act & Assert
         await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -292,7 +292,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act & Assert
         await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -316,7 +316,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, OtherPrincipalId, tenantAdmin: new AllowTenantAdminAuthorization());
+        var sut = CreateSut(db.Factory, OtherPrincipalId, tenantAdmin: new AllowTenantAdminAuthorization());
 
         // Act
         await sut.RemoveMemberAsync(projectId, CreatorPrincipalId, CancellationToken.None);
@@ -333,7 +333,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act & Assert
         await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -351,7 +351,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         var projectId = await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act
         var members = await sut.ListMembersAsync(projectId, CancellationToken.None);
@@ -403,7 +403,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act
         var candidates = await sut.ListGrantCandidatesAsync(projectId, CancellationToken.None);
@@ -438,7 +438,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, OtherPrincipalId);
+        var sut = CreateSut(db.Factory, OtherPrincipalId);
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<ForbiddenException>(() =>
@@ -459,7 +459,7 @@ public sealed class ProjectServiceTests
             await seed.SaveChangesAsync();
         }
 
-        var sut = CreateSut(db, OtherPrincipalId, tenantAdmin: new AllowTenantAdminAuthorization());
+        var sut = CreateSut(db.Factory, OtherPrincipalId, tenantAdmin: new AllowTenantAdminAuthorization());
 
         // Act
         var list = await sut.ListAllForTenantAdminAsync(CancellationToken.None);
@@ -477,7 +477,7 @@ public sealed class ProjectServiceTests
         // Arrange
         using var db = new InMemoryTestDatabase();
         await SeedTenantWithProjectAsync(db, grantCreatorAdmin: true);
-        var sut = CreateSut(db, CreatorPrincipalId);
+        var sut = CreateSut(db.Factory, CreatorPrincipalId);
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<ForbiddenException>(() =>
@@ -486,7 +486,7 @@ public sealed class ProjectServiceTests
     }
 
     private static ProjectService CreateSut(
-        InMemoryTestDatabase db,
+        IDbContextFactory<CoreDbContext> dbFactory,
         Guid principalId,
         bool denyProjectsCreate = false,
         ITenantContextAccessor? tenant = null,
@@ -496,7 +496,7 @@ public sealed class ProjectServiceTests
         var tenantAccessor = tenant ?? new FixedTenantContextAccessor(
             TestTenantIds.DefaultContext with { PrincipalId = principalId });
         var projectRepo = new ProjectRepository(new DefaultIdGenerator());
-        var executor = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory));
+        var executor = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(dbFactory));
         IRuntimePermissionAuthorization runtimeAuth = denyProjectsCreate
             ? new DenyingRuntimePermissionAuthorization()
             : new AllowAllRuntimePermissionAuthorization();
@@ -510,7 +510,9 @@ public sealed class ProjectServiceTests
             new DefaultIdGenerator(),
             executor,
             admin,
-            logger ?? NullLogger<ProjectService>.Instance);
+            logger ?? NullLogger<ProjectService>.Instance,
+            new FixedAuditContext(),
+            new AuditRecordWriter(new DefaultIdGenerator()));
     }
 
     private static void AddServicePrincipal(

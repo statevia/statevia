@@ -1,4 +1,5 @@
-﻿using Statevia.Core.Application.Contracts.Validation;
+﻿using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Validation;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -12,11 +13,20 @@ namespace Statevia.Core.Application.Contracts.Services;
 /// <param name="Path">リクエストパス（クエリなし）。</param>
 /// <param name="ParentExecutionId">組み込み workflow Action の親実行 ID。HTTP Start では省略する。</param>
 /// <param name="ScheduleId">スケジュール発火の対象 ID。HTTP / Worker の Start では null。</param>
+/// <param name="AuditOrigin">
+/// 監査イベントに残す Actor と相関 ID。テナント文脈の Principal と違う Actor を残す経路（定期実行の発火、
+/// HTTP で受け付けた work item を処理する Worker）だけ指定する。null なら今の要求から決める。
+/// </param>
+/// <param name="PublishingExecutionId">
+/// Builtin <c>event.publish</c> の Resume を処理するときの、発行した実行。EventPublished のペイロードに残す。それ以外は null。
+/// </param>
 public sealed record CommandRequestContext(
     string Method,
     string Path,
     Guid? ParentExecutionId = null,
-    Guid? ScheduleId = null);
+    Guid? ScheduleId = null,
+    AuditOrigin? AuditOrigin = null,
+    Guid? PublishingExecutionId = null);
 
 /// <summary>POST /v1/executions のリクエスト本文。</summary>
 public class StartExecutionRequest : IValidatableObject

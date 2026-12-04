@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Tests.Infrastructure;
@@ -24,8 +25,8 @@ public sealed class EventStoreRepositoryTests
         // Act
         await using (var uow = await uowFactory.CreateAsync())
         {
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, payloadJson: null, default);
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.EventPublished, payloadJson: "{}", default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, payloadJson: null, AuditOrigin.System, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.EventPublished, payloadJson: "{}", AuditOrigin.System, default);
             await uow.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -40,7 +41,7 @@ public sealed class EventStoreRepositoryTests
         Assert.Equal(new long[] { 1, 2 }, seqs);
     }
 
-    /// <summary>渡した actor を event_store に保存し、省略時は null のままにする。</summary>
+    /// <summary>渡した Actor と相関 ID を event_store に保存し、system は種類だけを残す。</summary>
     [Fact]
     public async Task AppendAsync_PersistsActor_WhenProvided()
     {
@@ -59,10 +60,9 @@ public sealed class EventStoreRepositoryTests
                 executionId,
                 EventStoreEventType.WorkflowStarted,
                 payloadJson: null,
-                actorKind: "scheduler",
-                actorId: scheduleId,
+                new AuditOrigin(new AuditActor(AuditActorKinds.Scheduler, scheduleId), "trace-1"),
                 ct: default);
-            await repo.AppendAsync(uow, executionId, EventStoreEventType.EventPublished, payloadJson: "{}", default);
+            await repo.AppendAsync(uow, executionId, EventStoreEventType.EventPublished, payloadJson: "{}", AuditOrigin.System, default);
             await uow.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -75,8 +75,10 @@ public sealed class EventStoreRepositoryTests
         // Assert
         Assert.Equal("scheduler", rows[0].ActorKind);
         Assert.Equal(scheduleId, rows[0].ActorId);
-        Assert.Null(rows[1].ActorKind);
+        Assert.Equal("trace-1", rows[0].CorrelationId);
+        Assert.Equal(AuditActorKinds.System, rows[1].ActorKind);
         Assert.Null(rows[1].ActorId);
+        Assert.Null(rows[1].CorrelationId);
     }
 
     /// <summary>
@@ -93,7 +95,7 @@ public sealed class EventStoreRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, payloadJson: null, default);
+        await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, payloadJson: null, AuditOrigin.System, default);
 
         // Assert
         Assert.Empty(await uow.GetDb().EventStore.AsNoTracking().Where(e => e.ExecutionId == wfId).ToListAsync());
@@ -116,9 +118,9 @@ public sealed class EventStoreRepositoryTests
 
         await using (var uow = await uowFactory.CreateAsync())
         {
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, null, default);
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowCancelled, null, default);
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.EventPublished, null, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, null, AuditOrigin.System, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowCancelled, null, AuditOrigin.System, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.EventPublished, null, AuditOrigin.System, default);
             await uow.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -147,8 +149,8 @@ public sealed class EventStoreRepositoryTests
 
         await using (var uow = await uowFactory.CreateAsync())
         {
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, null, default);
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowCancelled, null, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, null, AuditOrigin.System, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowCancelled, null, AuditOrigin.System, default);
             await uow.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -217,8 +219,8 @@ public sealed class EventStoreRepositoryTests
 
         await using (var uow = await uowFactory.CreateAsync())
         {
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, null, default);
-            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowCancelled, null, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowStarted, null, AuditOrigin.System, default);
+            await repo.AppendAsync(uow, wfId, EventStoreEventType.WorkflowCancelled, null, AuditOrigin.System, default);
             await uow.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -252,6 +254,7 @@ public sealed class EventStoreRepositoryTests
             clientEventId,
             EventStoreEventType.EventPublished,
             payloadJson: "{\"x\":1}",
+            AuditOrigin.System,
             default);
         var second = await repo.TryAppendIfAbsentByClientEventAsync(
             uow,
@@ -259,6 +262,7 @@ public sealed class EventStoreRepositoryTests
             clientEventId,
             EventStoreEventType.EventPublished,
             payloadJson: "{\"x\":1}",
+            AuditOrigin.System,
             default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
@@ -289,6 +293,7 @@ public sealed class EventStoreRepositoryTests
                 clientEventId,
                 EventStoreEventType.WorkflowCancelled,
                 "{}",
+                AuditOrigin.System,
                 default));
             await uow1.SaveChangesAsync(CancellationToken.None);
         }
@@ -301,6 +306,7 @@ public sealed class EventStoreRepositoryTests
             clientEventId,
             EventStoreEventType.WorkflowCancelled,
             "{}",
+            AuditOrigin.System,
             default);
 
         // Assert

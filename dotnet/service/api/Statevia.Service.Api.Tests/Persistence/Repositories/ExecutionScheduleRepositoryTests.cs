@@ -13,7 +13,7 @@ public sealed class ExecutionScheduleRepositoryTests
     {
         // Arrange
         using var database = new SqliteTestDatabase();
-        var repository = new ExecutionScheduleRepository(database.Factory);
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         var scheduleId = Guid.NewGuid();
         var tenantId = TestTenantIds.DefaultTenantId;
         var slot = DateTime.SpecifyKind(new DateTime(2026, 9, 19, 3, 0, 0), DateTimeKind.Utc);
@@ -35,6 +35,7 @@ public sealed class ExecutionScheduleRepositoryTests
                 CreatedAt = now,
                 UpdatedAt = now
             },
+            auditRecord: null,
             CancellationToken.None);
         await repository.AddRunAsync(
             new ExecutionScheduleRunRow
@@ -73,7 +74,7 @@ public sealed class ExecutionScheduleRepositoryTests
     {
         // Arrange
         using var database = new SqliteTestDatabase();
-        var repository = new ExecutionScheduleRepository(database.Factory);
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         var tenantId = TestTenantIds.DefaultTenantId;
         var seeded = await SeedVisibleDefinitionAsync(database, ProjectAccessRole.Reader);
         var now = DateTime.UtcNow;
@@ -93,8 +94,9 @@ public sealed class ExecutionScheduleRepositoryTests
                 CreatedAt = now,
                 UpdatedAt = now
             },
+            auditRecord: null,
             CancellationToken.None);
-        await repository.AddAsync(NewTenantSchedule("visible", seeded.DefinitionId), CancellationToken.None);
+        await repository.AddAsync(NewTenantSchedule("visible", seeded.DefinitionId), auditRecord: null, CancellationToken.None);
 
         // Act
         var listed = await repository.ListVisibleAsync(tenantId, seeded.PrincipalId, CancellationToken.None);
@@ -111,9 +113,9 @@ public sealed class ExecutionScheduleRepositoryTests
     {
         // Arrange
         using var database = new SqliteTestDatabase();
-        var repository = new ExecutionScheduleRepository(database.Factory);
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         var seeded = await SeedVisibleDefinitionAsync(database, ProjectAccessRole.Reader);
-        await repository.AddAsync(NewTenantSchedule("other-project", seeded.DefinitionId), CancellationToken.None);
+        await repository.AddAsync(NewTenantSchedule("other-project", seeded.DefinitionId), auditRecord: null, CancellationToken.None);
 
         // Act
         var listed = await repository.ListVisibleAsync(
@@ -131,7 +133,7 @@ public sealed class ExecutionScheduleRepositoryTests
     {
         // Arrange
         using var database = new SqliteTestDatabase();
-        var repository = new ExecutionScheduleRepository(database.Factory);
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         var seeded = await SeedVisibleDefinitionAsync(database, ProjectAccessRole.Reader);
         await using (var ctx = database.Factory.CreateDbContext())
         {
@@ -146,7 +148,7 @@ public sealed class ExecutionScheduleRepositoryTests
             await ctx.SaveChangesAsync();
         }
 
-        await repository.AddAsync(NewTenantSchedule("outside-grant", seeded.DefinitionId), CancellationToken.None);
+        await repository.AddAsync(NewTenantSchedule("outside-grant", seeded.DefinitionId), auditRecord: null, CancellationToken.None);
 
         // Act
         var listed = await repository.ListVisibleAsync(
@@ -164,9 +166,9 @@ public sealed class ExecutionScheduleRepositoryTests
     {
         // Arrange
         using var database = new SqliteTestDatabase();
-        var repository = new ExecutionScheduleRepository(database.Factory);
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
         var seeded = await SeedVisibleDefinitionAsync(database, ProjectAccessRole.Reader);
-        await repository.AddAsync(NewTenantSchedule("orphan", seeded.DefinitionId), CancellationToken.None);
+        await repository.AddAsync(NewTenantSchedule("orphan", seeded.DefinitionId), auditRecord: null, CancellationToken.None);
         await using (var ctx = database.Factory.CreateDbContext())
         {
             var definition = await ctx.Definitions.SingleAsync(row => row.DefinitionId == seeded.DefinitionId);

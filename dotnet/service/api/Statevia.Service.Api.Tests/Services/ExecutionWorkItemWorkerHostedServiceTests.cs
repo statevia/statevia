@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Configuration;
@@ -541,6 +542,43 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, executions.AwaitLocalLoadCalls);
     }
 
+    /// <summary>Cancel work item の列の Actor と相関 ID を、CancelAsync の要求の文脈に渡す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenCancelWorkItemHasAuditOrigin_PassesItToCancel()
+    {
+        // Arrange
+        var executionId = Guid.Parse("91919191-9191-9191-9191-919191919191");
+        var workItemId = Guid.Parse("92929292-9292-9292-9292-929292929292");
+        var item = new ExecutionWorkItemRow
+        {
+            WorkItemId = workItemId,
+            ExecutionId = executionId,
+            Kind = ExecutionWorkItemKinds.Cancel,
+            Payload = "{}",
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 0,
+            CreatedAt = DateTime.UtcNow,
+            ActorKind = AuditActorKinds.User,
+            ActorId = "11111111-1111-4111-8111-111111111111",
+            CorrelationId = "trace-http-cancel"
+        };
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var executions = new RecordingExecutionService { BeginGenerationToReturn = 1 };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var sut = CreateSut(provider);
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(() => queue.CompleteCallCount > 0, TimeSpan.FromSeconds(1.5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            new AuditOrigin(new AuditActor(AuditActorKinds.User, "11111111-1111-4111-8111-111111111111"), "trace-http-cancel"),
+            executions.LastCancelContext?.AuditOrigin);
+    }
+
     /// <summary>Event Resume work item は ResumeNodeAsync を呼ぶ。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenEventResumeClaimed_CallsResumeNode()
@@ -580,6 +618,48 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(1, executions.ResumeCalls);
         Assert.Equal(1, executions.AwaitLocalLoadCalls);
         Assert.Equal(1, queue.CompleteCallCount);
+    }
+
+    /// <summary>列が空の Resume work item は system を渡し、ペイロードの発行した実行も要求の文脈に渡す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenEventResumeFromPublish_PassesSystemAndPublishingExecution()
+    {
+        // Arrange
+        var executionId = Guid.Parse("93939393-9393-9393-9393-939393939393");
+        var workItemId = Guid.Parse("94949494-9494-9494-9494-949494949494");
+        var publishingExecutionId = Guid.Parse("95959595-9595-4595-8595-959595959595");
+        var payload = JsonSerializer.Serialize(
+            new ExecutionResumeWorkItemPayload(
+                ExecutionResumeWorkItemModes.Event,
+                NodeId: "wait-1",
+                EventName: "Go",
+                IdempotencyKey: "idem-1",
+                PublishingExecutionId: publishingExecutionId),
+            ExecutionWorkItemPayloadJson.Options);
+        var item = new ExecutionWorkItemRow
+        {
+            WorkItemId = workItemId,
+            ExecutionId = executionId,
+            Kind = ExecutionWorkItemKinds.Resume,
+            Payload = payload,
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var executions = new RecordingExecutionService { BeginGenerationToReturn = 1 };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var sut = CreateSut(provider);
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(() => queue.CompleteCallCount > 0, TimeSpan.FromSeconds(1.5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(AuditOrigin.System, executions.LastResumeContext?.AuditOrigin);
+        Assert.Equal(publishingExecutionId, executions.LastResumeContext?.PublishingExecutionId);
     }
 
     /// <summary>処理中例外は Release する。</summary>
@@ -1294,6 +1374,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             Guid tenantId,
             Guid userId,
             string passwordHash,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
@@ -1613,6 +1694,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct)
         {
             Interlocked.Increment(ref _cancelCalls);
+            LastCancelContext = requestContext;
             OperationLog?.Add("cancel");
             if (CancelException is { } cancelEx)
                 throw cancelEx;
@@ -1640,8 +1722,15 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct)
         {
             Interlocked.Increment(ref _resumeCalls);
+            LastResumeContext = requestContext;
             return Task.CompletedTask;
         }
+
+        /// <summary>最後の CancelAsync に渡った要求の文脈。</summary>
+        public CommandRequestContext? LastCancelContext { get; private set; }
+
+        /// <summary>最後の ResumeNodeAsync に渡った要求の文脈。</summary>
+        public CommandRequestContext? LastResumeContext { get; private set; }
 
         public Task<ExecutionResponse> StartAsync(
             StartExecutionRequest request,

@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Auditing;
+
 namespace Statevia.Core.Application.Contracts.Persistence;
 
 /// <summary><c>schedules</c> / <c>schedule_runs</c> の永続化。</summary>
@@ -41,17 +43,22 @@ public interface IExecutionScheduleRepository
     /// <returns>スケジュール。無ければ <see langword="null"/>。</returns>
     Task<ExecutionScheduleRow?> GetByNameAsync(Guid tenantId, string name, CancellationToken cancellationToken);
 
-    /// <summary>スケジュールを追加する。</summary>
+    /// <summary>スケジュールを追加し、同じ保存で管理操作の監査記録を書く。</summary>
     /// <param name="row">追加するスケジュール。</param>
+    /// <param name="auditRecord">
+    /// 作成の監査記録。書き込みに失敗するとスケジュールも残らない。起動時のシステムスケジュールの補完は
+    /// 管理操作ではないので <see langword="null"/> を渡す。
+    /// </param>
     /// <param name="cancellationToken">キャンセル トークン。</param>
     /// <returns>追加が終わると完了するタスク。</returns>
-    Task AddAsync(ExecutionScheduleRow row, CancellationToken cancellationToken);
+    Task AddAsync(ExecutionScheduleRow row, AuditRecord? auditRecord, CancellationToken cancellationToken);
 
-    /// <summary>既存のスケジュールを保存する。</summary>
+    /// <summary>既存のスケジュールを保存し、同じ保存で管理操作の監査記録を書く。</summary>
     /// <param name="row">保存するスケジュール。</param>
+    /// <param name="auditRecord">更新か削除の監査記録。書き込みに失敗するとスケジュールの変更も残らない。</param>
     /// <param name="cancellationToken">キャンセル トークン。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
-    Task UpdateAsync(ExecutionScheduleRow row, CancellationToken cancellationToken);
+    Task UpdateAsync(ExecutionScheduleRow row, AuditRecord auditRecord, CancellationToken cancellationToken);
 
     /// <summary>枠結果を追加する。同一枠の二重 INSERT は一意制約で失敗する。</summary>
     /// <param name="row">追加する枠結果。</param>

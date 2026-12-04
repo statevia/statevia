@@ -351,6 +351,7 @@ public sealed class PlatformDataAccessTests
             TestTenantIds.DefaultTenantId,
             userId,
             "replacement-hash",
+            TestAuditRecords.Create(TestTenantIds.DefaultTenantId),
             CancellationToken.None);
 
         // Assert
@@ -389,6 +390,7 @@ public sealed class PlatformDataAccessTests
             TestTenantIds.T1TenantId,
             userId,
             "replacement-hash",
+            TestAuditRecords.Create(TestTenantIds.DefaultTenantId),
             CancellationToken.None);
 
         // Assert

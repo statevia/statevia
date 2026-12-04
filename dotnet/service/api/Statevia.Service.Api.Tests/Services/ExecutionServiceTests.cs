@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Statevia.Core.Application.Configuration;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Engine;
@@ -770,7 +771,7 @@ public sealed class ExecutionServiceTests
 
     private sealed class FakeEventStoreRepository : IEventStoreRepository
     {
-        public List<(EventStoreEventType Type, Guid ExecutionId, string? Payload, string? ActorKind, string? ActorId)> Appended { get; } = [];
+        public List<(EventStoreEventType Type, Guid ExecutionId, string? Payload, AuditOrigin Origin)> Appended { get; } = [];
         public List<EventStoreRow> AfterSeqItems { get; set; } = [];
         public bool AfterSeqHasMore { get; set; }
         public long MaxSeq { get; set; }
@@ -780,21 +781,12 @@ public sealed class ExecutionServiceTests
         /// <summary>設定時に追記処理で例外を投げて巻き戻し分岐を通す。</summary>
         public Exception? ThrowFromAppendWithDb { get; set; }
 
-        public Task AppendAsync(
-            ICoreUnitOfWork uow,
-            Guid executionId,
-            EventStoreEventType eventType,
-            string? payloadJson,
-            CancellationToken ct = default) =>
-            AppendAsync(uow, executionId, eventType, payloadJson, actorKind: null, actorId: null, ct);
-
         public async Task AppendAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             EventStoreEventType eventType,
             string? payloadJson,
-            string? actorKind,
-            string? actorId,
+            AuditOrigin origin,
             CancellationToken ct = default)
         {
             _ = uow;
@@ -802,7 +794,7 @@ public sealed class ExecutionServiceTests
             if (ThrowFromAppendWithDb is { } ex)
                 throw ex;
 
-            Appended.Add((eventType, executionId, payloadJson, actorKind, actorId));
+            Appended.Add((eventType, executionId, payloadJson, origin));
             await Task.Yield(); // async boundary for coverage
         }
 
@@ -812,6 +804,7 @@ public sealed class ExecutionServiceTests
             Guid clientEventId,
             EventStoreEventType eventType,
             string? payloadJson,
+            AuditOrigin origin,
             CancellationToken cancellationToken)
         {
             _ = uow;
@@ -822,7 +815,7 @@ public sealed class ExecutionServiceTests
             if (!_clientEventDedupKeys.Add(key))
                 return Task.FromResult(false);
 
-            Appended.Add((eventType, executionId, payloadJson, null, null));
+            Appended.Add((eventType, executionId, payloadJson, origin));
             return Task.FromResult(true);
         }
 
@@ -2169,6 +2162,83 @@ public sealed class ExecutionServiceTests
         Assert.Equal(dedupKey.IdempotencyKey, dedupRepo.SavedRows[0].IdempotencyKey);
     }
 
+    /// <summary>Worker が work item の Actor と相関 ID を渡して Cancel すると、WorkflowCancelled にそれを残す。</summary>
+    [Fact]
+    public async Task CancelAsync_WhenWorkerContextCarriesAuditOrigin_RecordsItOnWorkflowCancelled()
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var defId = Guid.NewGuid();
+
+        var dedupKey = new CommandDedupKey
+        {
+            DedupKey = "k1",
+            Endpoint = "POST /v1/executions/cancel",
+            IdempotencyKey = "idem"
+        };
+
+        var dedupRepo = new FakeCommandDedupRepository { NextFindValid = null };
+
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "wf",
+                ActiveStates = Array.Empty<string>(),
+                IsCompleted = false,
+                IsCancelled = true,
+                IsFailed = false
+            },
+            GraphJsonToReturn = "{\"nodes\":[{\"nodeId\":\"n1\",\"nodeName\":null,\"startedAt\":\"2020-01-01T00:00:00Z\",\"completedAt\":null,\"fact\":null}]}"
+        };
+
+        var display = new FakeDisplayIdService
+        {
+            ResolveResultExecution = executionId
+        };
+
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = defId,
+                Status = "Running",
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+                CancelRequested = false,
+                RestartLost = false
+            }
+        };
+
+        var eventStore = new FakeEventStoreRepository();
+        var acceptedOrigin = new AuditOrigin(
+            AuditActor.ForServiceAccount(Guid.Parse("55555555-5555-4555-8555-555555555555")),
+            "trace-http-cancel");
+
+        var sut = MakeSut(
+            dedupService: new FakeCommandDedupService(dedupKey),
+            dedupRepo: dedupRepo,
+            engine: engine,
+            display: display,
+            executionRepo: executionRepo,
+            eventStore: eventStore);
+
+        // Act
+        await sut.CancelAsync(idOrUuid: "X", idempotencyKey: "idem", new CommandRequestContext(
+                "WORKER",
+                "/internal/execution-work-items",
+                AuditOrigin: acceptedOrigin),
+            CancellationToken.None);
+
+        // Assert
+        var appended = Assert.Single(eventStore.Appended);
+        Assert.Equal(EventStoreEventType.WorkflowCancelled, appended.Type);
+        Assert.Equal(acceptedOrigin, appended.Origin);
+    }
+
     /// <summary>イベント追記に失敗したとき巻き戻して例外を再送出する。</summary>
     [Fact]
     public async Task CancelAsync_WhenEventStoreAppendThrows_RollsBackAndRethrows()
@@ -3383,6 +3453,7 @@ public sealed class ExecutionServiceTests
         Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.EventPublished, eventStore.Appended[0].Type);
         Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
+        Assert.Equal(FixedAuditContext.DefaultOrigin, eventStore.Appended[0].Origin);
 
         var payload = eventStore.Appended[0].Payload;
         Assert.NotNull(payload);
@@ -4064,6 +4135,7 @@ public sealed class ExecutionServiceTests
         Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.EventPublished, eventStore.Appended[0].Type);
         Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
+        Assert.Equal(FixedAuditContext.DefaultOrigin, eventStore.Appended[0].Origin);
 
         var payload = eventStore.Appended[0].Payload;
         Assert.NotNull(payload);
@@ -4071,11 +4143,93 @@ public sealed class ExecutionServiceTests
         Assert.Equal(TestTenantIds.T1TenantId.ToString("D"), payloadDoc.RootElement.GetProperty("tenantId").GetString());
         Assert.Equal(resumeKey, payloadDoc.RootElement.GetProperty("name").GetString());
         Assert.Equal(nodeId, payloadDoc.RootElement.GetProperty("nodeId").GetString());
+        Assert.False(payloadDoc.RootElement.TryGetProperty("publishingExecutionId", out _));
 
         Assert.Single(executionRepo.Updates);
         Assert.Equal("Cancelled", executionRepo.Updates[0].Status);
         Assert.True(executionRepo.Updates[0].CancelRequested);
         Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
+    }
+
+    /// <summary>event.publish の Resume を Worker が処理すると、EventPublished に system と発行した実行を残す。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenPublishedByExecution_RecordsSystemAndPublishingExecutionId()
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var defId = Guid.NewGuid();
+        var nodeId = "node-1";
+        var resumeKey = "Approve";
+        var publishingExecutionId = Guid.Parse("44444444-4444-4444-8444-444444444444");
+
+        using var sqlite = new SqliteTestDatabase();
+
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "wf",
+                ActiveStates = Array.Empty<string>(),
+                IsCompleted = false,
+                IsCancelled = true,
+                IsFailed = false
+            },
+            GraphJsonToReturn = "{\"nodes\":[]}"
+        };
+
+        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
+
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = defId,
+                Status = "Running",
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+                CancelRequested = false,
+                RestartLost = false
+            }
+        };
+
+        var eventStore = new FakeEventStoreRepository();
+
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = display,
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = new StubDefinitionRepository(),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = eventStore,
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+            });
+
+        // Act
+        await sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext(
+                "WORKER",
+                "/internal/execution-work-items",
+                AuditOrigin: AuditOrigin.System,
+                PublishingExecutionId: publishingExecutionId),
+            CancellationToken.None);
+
+        // Assert
+        var appended = Assert.Single(eventStore.Appended);
+        Assert.Equal(EventStoreEventType.EventPublished, appended.Type);
+        Assert.Equal(AuditOrigin.System, appended.Origin);
+        Assert.NotNull(appended.Payload);
+        using var payloadDoc = JsonDocument.Parse(appended.Payload);
+        Assert.Equal(
+            publishingExecutionId.ToString("D"),
+            payloadDoc.RootElement.GetProperty("publishingExecutionId").GetString());
     }
 
     /// <summary>投影がすでに Completed の遅い Resume は 204 相当で終わり、Engine を呼ばない。</summary>
@@ -5490,6 +5644,7 @@ public sealed class ExecutionServiceTests
         public ExecutionOwnershipTracker? OwnershipTracker { get; init; }
         public IPrincipalResourceGrantStore? ResourceGrants { get; init; }
         public IPrincipalDataAccess? Principals { get; init; }
+        public IAuditContext? AuditContext { get; init; }
     }
 
     /// <summary>テスト用の <see cref="ExecutionService"/> を組み立てる。</summary>
@@ -5591,6 +5746,7 @@ public sealed class ExecutionServiceTests
             projectionUpdateQueue,
             forkChildCoordinator);
         var snapshotFactory = new FakeExecutionSecuritySnapshotFactory(sqlite.TenantAccessor);
+        var auditContext = deps.AuditContext ?? new FixedAuditContext();
         var lifecycle = new ExecutionLifecycleCommandService(
             engine,
             displayIds,
@@ -5613,6 +5769,7 @@ public sealed class ExecutionServiceTests
             ownership,
             idempotency,
             projection,
+            auditContext,
             workQueue,
             forkChildCoordinator);
         var checkpointService = new ExecutionCheckpointService(
@@ -5655,6 +5812,7 @@ public sealed class ExecutionServiceTests
             engineSession,
             checkpointService,
             forkJoin,
+            auditContext,
             forkChildCoordinator);
         var ownershipSessions = new ExecutionOwnershipService(
             engine,
@@ -6413,7 +6571,7 @@ public sealed class ExecutionServiceTests
         Assert.Single(dedupRepo.SavedRows);
     }
 
-    /// <summary>スケジュール発火のキュー受理は WorkflowStarted に scheduler を残し、Owner は文脈の Principal にする。</summary>
+    /// <summary>スケジュール発火のキュー受理は、要求の文脈が渡す scheduler を WorkflowStarted に残し、Owner は文脈の Principal にする。</summary>
     [Fact]
     public async Task StartAsync_WhenSchedulerContextWithWorkQueue_RecordsSchedulerActorAndOwner()
     {
@@ -6456,23 +6614,23 @@ public sealed class ExecutionServiceTests
             new CommandRequestContext(
                 "SCHEDULER",
                 $"/v1/schedules/{scheduleId:D}/fires",
-                ScheduleId: scheduleId),
+                ScheduleId: scheduleId,
+                AuditOrigin: new AuditOrigin(AuditActor.ForScheduler(scheduleId), null)),
             CancellationToken.None);
 
         // Assert
         var started = Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.WorkflowStarted, started.Type);
-        Assert.Equal("scheduler", started.ActorKind);
-        Assert.Equal(scheduleId.ToString("D"), started.ActorId);
+        Assert.Equal(new AuditOrigin(AuditActor.ForScheduler(scheduleId), null), started.Origin);
         var snapshot = ExecutionSecuritySnapshotJson.TryDeserialize(
             Assert.Single(executionRepo.Added).Execution.SecuritySnapshotJson);
         Assert.NotNull(snapshot);
         Assert.Equal(ownerPrincipalId, snapshot.StartedByPrincipalId);
     }
 
-    /// <summary>HTTP Start の WorkflowStarted は actor を空のままにする。</summary>
+    /// <summary>HTTP Start の WorkflowStarted には、今の要求の Actor と相関 ID を残す。</summary>
     [Fact]
-    public async Task StartAsync_WhenHttpContext_LeavesWorkflowStartedActorUnset()
+    public async Task StartAsync_WhenHttpContext_RecordsRequestActorAndCorrelationId()
     {
         // Arrange
         var defUuid = Guid.Parse("0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b");
@@ -6524,11 +6682,10 @@ public sealed class ExecutionServiceTests
         // Assert
         var started = Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.WorkflowStarted, started.Type);
-        Assert.Null(started.ActorKind);
-        Assert.Null(started.ActorId);
+        Assert.Equal(FixedAuditContext.DefaultOrigin, started.Origin);
     }
 
-    /// <summary>キュー無しのスケジュール発火も WorkflowStarted に scheduler を残す。</summary>
+    /// <summary>キュー無しのスケジュール発火も、要求の文脈が渡す scheduler を WorkflowStarted に残す。</summary>
     [Fact]
     public async Task StartAsync_WhenSchedulerContextInProcess_RecordsSchedulerActor()
     {
@@ -6580,14 +6737,14 @@ public sealed class ExecutionServiceTests
             new CommandRequestContext(
                 "SCHEDULER",
                 $"/v1/schedules/{scheduleId:D}/fires",
-                ScheduleId: scheduleId),
+                ScheduleId: scheduleId,
+                AuditOrigin: new AuditOrigin(AuditActor.ForScheduler(scheduleId), null)),
             CancellationToken.None);
 
         // Assert
         var started = Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.WorkflowStarted, started.Type);
-        Assert.Equal("scheduler", started.ActorKind);
-        Assert.Equal(scheduleId.ToString("D"), started.ActorId);
+        Assert.Equal(new AuditOrigin(AuditActor.ForScheduler(scheduleId), null), started.Origin);
     }
 
     /// <summary>Owned session 獲得失敗時は null を返す。</summary>
@@ -7060,6 +7217,59 @@ public sealed class ExecutionServiceTests
         Assert.Single(workQueue.Items);
         Assert.Equal(ExecutionWorkItemKinds.Cancel, workQueue.Items[0].Kind);
         Assert.Equal(executionId, workQueue.Items[0].ExecutionId);
+    }
+
+    /// <summary>HTTP Cancel を work item に積むとき、受け付けた Actor と相関 ID を work item の列に写す。</summary>
+    [Fact]
+    public async Task CancelAsync_WithWorkQueue_CopiesAuditOriginToWorkItem()
+    {
+        // Arrange
+        var executionId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        var workQueue = new CapturingWorkQueue();
+        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = Guid.NewGuid(),
+                DefinitionVersionId = Guid.NewGuid(),
+                Status = ExecutionProjectionStatuses.Running,
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            }
+        };
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = new FakeExecutionEngine(),
+                DisplayIds = display,
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                WorkQueue = workQueue,
+            });
+
+        // Act
+        await sut.CancelAsync(
+            executionId.ToString("D"),
+            idempotencyKey: null,
+            new CommandRequestContext("POST", "/v1/executions/x/cancel"),
+            CancellationToken.None);
+
+        // Assert
+        var item = Assert.Single(workQueue.Items);
+        Assert.Equal(
+            FixedAuditContext.DefaultOrigin,
+            AuditOrigin.FromPersisted(item.ActorKind, item.ActorId, item.CorrelationId));
     }
 
     /// <summary>Owned session の獲得・延長・解放が checkpoint store を通る。</summary>

@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Scheduling;
 using Statevia.Core.Application.Contracts.Services;
+using Statevia.Infrastructure.Persistence.Repositories;
 
 namespace Statevia.Infrastructure.Security;
 
@@ -62,16 +64,18 @@ internal interface IPlatformDataAccess
         Guid principalId,
         CancellationToken cancellationToken);
 
-    /// <summary>テナント内ユーザーの <c>password_hash</c> を上書きする。該当なしは false。</summary>
+    /// <summary>テナント内ユーザーの <c>password_hash</c> を上書きし、同じ保存で監査記録を書く。該当なしは false。</summary>
     /// <param name="tenantId">対象テナント。</param>
     /// <param name="userId">対象ユーザー。</param>
     /// <param name="passwordHash">新しいハッシュ（平文ではない）。</param>
+    /// <param name="auditRecord">パスワード変更の監査記録。平文もハッシュも含めない。書き込みに失敗すると更新も残らない。</param>
     /// <param name="cancellationToken">キャンセル トークン。</param>
-    /// <returns>更新できたとき true。</returns>
+    /// <returns>更新できたとき true。該当なしのときは監査記録も書かない。</returns>
     Task<bool> TryUpdateUserPasswordHashAsync(
         Guid tenantId,
         Guid userId,
         string passwordHash,
+        AuditRecord auditRecord,
         CancellationToken cancellationToken);
 
     /// <summary>API キー（prefix + hash）から資格情報を検索する。</summary>
@@ -283,9 +287,11 @@ internal sealed class PlatformDataAccess : IPlatformDataAccess
         Guid tenantId,
         Guid userId,
         string passwordHash,
+        AuditRecord auditRecord,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(passwordHash);
+        ArgumentNullException.ThrowIfNull(auditRecord);
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var user = await db.Users
@@ -297,6 +303,8 @@ internal sealed class PlatformDataAccess : IPlatformDataAccess
 
         user.PasswordHash = passwordHash;
         user.UpdatedAt = DateTime.UtcNow;
+        // 本クラスは DI で多数の場所から作られるため、書き手は同じ採番器から作る（状態を持たない）。
+        new AuditRecordWriter(_idGenerator).Append(db, auditRecord);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return true;
     }

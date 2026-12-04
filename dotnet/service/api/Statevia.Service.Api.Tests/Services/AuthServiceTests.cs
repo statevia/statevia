@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Observability;
 using Statevia.Service.Api.Contracts;
@@ -27,7 +28,8 @@ public sealed class AuthServiceTests
             platform,
             jwt,
             new PasswordCredentialService(),
-            lockStore ?? CreateLockStore(database));
+            lockStore ?? CreateLockStore(database),
+            new FixedAuditContext());
     }
 
     /// <summary>正しい資格情報で JWT が発行される。</summary>
@@ -277,6 +279,65 @@ public sealed class AuthServiceTests
         var user = await db.Users.SingleAsync(row => row.Username == "me");
         Assert.True(hasher.VerifyPassword("nextpass01", user.PasswordHash));
         Assert.False(hasher.VerifyPassword("password123", user.PasswordHash));
+    }
+
+    /// <summary>本人のパスワード変更は user.password_changed を 1 件残し、平文もハッシュも残さない。</summary>
+    [Fact]
+    public async Task ChangeOwnPasswordAsync_WritesAuditRecordWithoutSecrets()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        var principalId = await SecurityTestSeed.SeedUserAsync(database, "me@example.com", "password123");
+        var auth = CreateAuthService(database);
+
+        // Act
+        await auth.ChangeOwnPasswordAsync(
+            TestTenantIds.DefaultTenantId,
+            principalId,
+            new ChangeOwnPasswordRequest { CurrentPassword = "password123", NewPassword = "nextpass01" },
+            CancellationToken.None);
+
+        // Assert
+        await using var db = database.Factory.CreateDbContext();
+        var user = await db.Users.SingleAsync(row => row.Username == "me");
+        var record = Assert.Single(await db.AuditRecords.AsNoTracking().ToListAsync());
+        Assert.Equal(AuditOperations.UserPasswordChanged, record.Operation);
+        Assert.Equal(user.UserId.ToString("D"), record.TargetId);
+        Assert.Equal("""{"changedFields":["password"]}""", record.PayloadJson);
+        Assert.DoesNotContain(user.PasswordHash, record.PayloadJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>監査記録の INSERT が失敗すると、本人のパスワードも変わらない。</summary>
+    [Fact]
+    public async Task ChangeOwnPasswordAsync_RollsBack_WhenAuditInsertFails()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        var principalId = await SecurityTestSeed.SeedUserAsync(database, "me@example.com", "password123");
+        var auth = CreateAuthService(database);
+        await using (var command = database.Connection.CreateCommand())
+        {
+            command.CommandText = """
+                CREATE TRIGGER audit_records_reject_insert BEFORE INSERT ON audit_records
+                BEGIN
+                    SELECT RAISE(ABORT, 'audit insert rejected');
+                END;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        // Act
+        var act = () => auth.ChangeOwnPasswordAsync(
+            TestTenantIds.DefaultTenantId,
+            principalId,
+            new ChangeOwnPasswordRequest { CurrentPassword = "password123", NewPassword = "nextpass01" },
+            CancellationToken.None);
+
+        // Assert
+        await Assert.ThrowsAsync<DbUpdateException>(act);
+        await using var db = database.Factory.CreateDbContext();
+        var user = await db.Users.SingleAsync(row => row.Username == "me");
+        Assert.True(new PasswordCredentialService().VerifyPassword("password123", user.PasswordHash));
     }
 
     /// <summary>現行パスワード不一致は 401 でハッシュは変わらない。</summary>

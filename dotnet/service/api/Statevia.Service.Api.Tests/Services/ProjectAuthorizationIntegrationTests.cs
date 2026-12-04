@@ -56,7 +56,9 @@ public sealed class ProjectAuthorizationIntegrationTests
                 new EmptyPrincipalResourceGrantStore(),
                 tenant,
                 new MissingPrincipalDataAccess()),
-            new ExecutionSummaryRepository());
+            new ExecutionSummaryRepository(),
+            new FixedAuditContext(),
+            new AuditRecordWriter(new DefaultIdGenerator()));
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() => sut.GetAsync(defId.ToString(), CancellationToken.None));

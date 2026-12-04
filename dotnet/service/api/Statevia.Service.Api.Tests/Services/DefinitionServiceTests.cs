@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition.Validation;
@@ -9,19 +10,19 @@ using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Services;
 
-public sealed class DefinitionServiceTests
+public sealed partial class DefinitionServiceTests
 {
     private static readonly Guid TestPrincipalId = Guid.Parse("11111111-1111-4111-8111-111111111111");
 
     private static DefinitionService CreateDefinitionService(
-        InMemoryTestDatabase inDb,
+        IDbContextFactory<CoreDbContext> dbFactory,
         StubDisplayIdService display,
         IDefinitionCompilerService compiler,
         IDefinitionRepository definitionsRepo,
         IIdGenerator idGen,
         DefinitionServiceTestOverrides? overrides = null)
     {
-        var executor = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(inDb.Factory));
+        var executor = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(dbFactory));
         var projectRepo = new ProjectRepository(new DefaultIdGenerator());
         return new DefinitionService(
             display,
@@ -39,7 +40,9 @@ public sealed class DefinitionServiceTests
                 overrides?.TenantAccessor ?? new FixedTenantContextAccessor(
                     TestTenantIds.DefaultContext with { PrincipalId = TestPrincipalId }),
                 new MissingPrincipalDataAccess()),
-            new ExecutionSummaryRepository());
+            new ExecutionSummaryRepository(),
+            new FixedAuditContext(),
+            new AuditRecordWriter(new DefaultIdGenerator()));
     }
 
     /// <summary>定義サービスのテストで差し替える認可。</summary>
@@ -217,7 +220,7 @@ public sealed class DefinitionServiceTests
         var compiler = new StubCompiler(compiledJson: "{\"nodes\":[]}");
         var idGen = new FixedIdGenerator(defGuid);
 
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         var request = new CreateDefinitionRequest
         {
@@ -265,7 +268,7 @@ public sealed class DefinitionServiceTests
         }
 
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             new StubCompiler(compiledJson: "{}"),
             TestRepositoryFactory.CreateDefinitionRepository(),
@@ -298,7 +301,7 @@ public sealed class DefinitionServiceTests
         using var inDb = new InMemoryTestDatabase();
         var projectId = await SeedDefaultTenantAndProjectAsync(inDb.Options);
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             new StubCompiler(compiledJson: "{}"),
             TestRepositoryFactory.CreateDefinitionRepository(),
@@ -338,7 +341,7 @@ public sealed class DefinitionServiceTests
         var compiler = new StubCompiler(compiledJson: "{}");
         var idGen = new FixedIdGenerator(defGuid);
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             display,
             compiler,
             new StubDefinitionRepository
@@ -392,7 +395,7 @@ public sealed class DefinitionServiceTests
         var display = new StubDisplayIdService();
         var compiler = new StubCompiler(compiledJson: "{}");
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         // Assert
         var page = await sut.ListPagedAsync(
@@ -443,7 +446,7 @@ public sealed class DefinitionServiceTests
             await ctx.SaveChangesAsync();
         }
 
-        var sut = CreateDefinitionService(inDb, new StubDisplayIdService(), new StubCompiler(compiledJson: "{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
+        var sut = CreateDefinitionService(inDb.Factory, new StubDisplayIdService(), new StubCompiler(compiledJson: "{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
 
         // Act
         var page = await sut.ListPagedAsync(
@@ -487,7 +490,7 @@ public sealed class DefinitionServiceTests
         var display = new StubDisplayIdService();
         var compiler = new StubCompiler(compiledJson: "{}");
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         // Assert
         var page = await sut.ListPagedAsync(
@@ -514,7 +517,7 @@ public sealed class DefinitionServiceTests
         var display = new StubDisplayIdService();
         var compiler = new StubCompiler("{}");
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() => sut.GetAsync(Guid.NewGuid().ToString(), CancellationToken.None));
@@ -536,7 +539,7 @@ public sealed class DefinitionServiceTests
 
         var compiler = new StubCompiler("{}");
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() => sut.GetAsync(guid.ToString(), CancellationToken.None));
@@ -566,7 +569,7 @@ public sealed class DefinitionServiceTests
             Guid.NewGuid(),
             TenantLifecycle.Active));
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             display,
             new StubCompiler("{}"),
             TestRepositoryFactory.CreateDefinitionRepository(),
@@ -603,7 +606,7 @@ public sealed class DefinitionServiceTests
         var tenant = new FixedTenantContextAccessor(
             TestTenantIds.DefaultContext with { PrincipalId = TestPrincipalId });
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             display,
             new StubCompiler("{}"),
             TestRepositoryFactory.CreateDefinitionRepository(),
@@ -657,7 +660,7 @@ public sealed class DefinitionServiceTests
 
         var compiler = new StubCompiler("{}");
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         // Assert
         var res = await sut.GetAsync(guid.ToString(), CancellationToken.None);
@@ -677,7 +680,7 @@ public sealed class DefinitionServiceTests
         var display = new StubDisplayIdService();
         var compiler = new ThrowingCompiler(new ArgumentException("yaml parse failed"));
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
         var request = new CreateDefinitionRequest { Name = "def", Yaml = "invalid: [", ProjectId = Guid.NewGuid() };
 
         // Act
@@ -703,7 +706,7 @@ public sealed class DefinitionServiceTests
                 new ValidationIssue("ForkRegion.EgressWithoutJoin", "egress", "Left")
             ])));
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
         var request = new CreateDefinitionRequest { Name = "def", Yaml = "workflow:\n  name: A2", ProjectId = Guid.NewGuid() };
 
         // Act
@@ -744,7 +747,7 @@ public sealed class DefinitionServiceTests
         display.DisplayMap[("definition", "DEF-1")] = "DEF-1";
         var compiler = new StubCompiler(compiledJson: "{\"new\":true}");
         var idGen = new FixedIdGenerator(Guid.NewGuid());
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, idGen);
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, idGen);
 
         var res = await sut.UpdateAsync("DEF-1", new UpdateDefinitionRequest
         {
@@ -798,7 +801,7 @@ public sealed class DefinitionServiceTests
         var display = new StubDisplayIdService();
         display.ResolveMap["definition|DEF-1"] = guid;
         var compiler = new ThrowingCompiler(new ArgumentException("yaml invalid"));
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
 
         // Act
         var ex = await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -836,7 +839,7 @@ public sealed class DefinitionServiceTests
             [
                 new ValidationIssue("ForkRegion.JoinNotFed", "not fed", "Join")
             ])));
-        var sut = CreateDefinitionService(inDb, display, compiler, definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
+        var sut = CreateDefinitionService(inDb.Factory, display, compiler, definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
 
         // Act
         var ex = await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -868,7 +871,7 @@ public sealed class DefinitionServiceTests
         };
         var compiler = new ThrowingCompiler(new ActionInputSchemaValidationException(errors));
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             display,
             compiler,
             definitionsRepo,
@@ -919,7 +922,7 @@ public sealed class DefinitionServiceTests
             SoftDeleteOutcome = DefinitionSoftDeleteOutcome.Deleted
         };
         using var inDb = new InMemoryTestDatabase();
-        var sut = CreateDefinitionService(inDb, display, new StubCompiler("{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
+        var sut = CreateDefinitionService(inDb.Factory, display, new StubCompiler("{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
 
         // Act
         var exception = await Record.ExceptionAsync(() => sut.DeleteAsync("DISP-1", CancellationToken.None));
@@ -939,7 +942,7 @@ public sealed class DefinitionServiceTests
         display.ResolveMap["definition|DISP-1"] = defId;
         var definitionsRepo = StubDefinitionRepositoryFactory.ForDefinition(defId, TestTenantIds.DefaultTenantId, "def");
         using var inDb = new InMemoryTestDatabase();
-        var sut = CreateDefinitionService(inDb, display, new StubCompiler("{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
+        var sut = CreateDefinitionService(inDb.Factory, display, new StubCompiler("{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
 
         // Act & Assert
         await Assert.ThrowsAsync<StateConflictException>(() => sut.RestoreAsync("DISP-1", CancellationToken.None));
@@ -983,7 +986,7 @@ public sealed class DefinitionServiceTests
             }
         };
         using var inDb = new InMemoryTestDatabase();
-        var sut = CreateDefinitionService(inDb, display, new StubCompiler("{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
+        var sut = CreateDefinitionService(inDb.Factory, display, new StubCompiler("{}"), definitionsRepo, new FixedIdGenerator(Guid.NewGuid()));
 
         // Act
         var response = await sut.RestoreAsync("DISP-1", CancellationToken.None);
@@ -1003,7 +1006,7 @@ public sealed class DefinitionServiceTests
         var definitionsRepo = new StubDefinitionRepository();
         var compiler = new StubCompiler("{}");
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             compiler,
             definitionsRepo,
@@ -1028,7 +1031,7 @@ public sealed class DefinitionServiceTests
         using var inDb = new InMemoryTestDatabase();
         var compiler = new StubCompiler("{}", compiledNameOverride: "from-yaml");
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             compiler,
             new StubDefinitionRepository(),
@@ -1052,7 +1055,7 @@ public sealed class DefinitionServiceTests
         using var inDb = new InMemoryTestDatabase();
         var compiler = new StubCompiler("{}", compiledNameOverride: "  ");
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             compiler,
             new StubDefinitionRepository(),
@@ -1080,7 +1083,7 @@ public sealed class DefinitionServiceTests
                 new ValidationIssue("ForkRegion.EgressWithoutJoin", "egress", "Left")
             ])));
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             compiler,
             new StubDefinitionRepository(),
@@ -1106,7 +1109,7 @@ public sealed class DefinitionServiceTests
         using var inDb = new InMemoryTestDatabase();
         var compiler = new StubCompiler("{}");
         var sut = CreateDefinitionService(
-            inDb,
+            inDb.Factory,
             new StubDisplayIdService(),
             compiler,
             new StubDefinitionRepository(),
@@ -1145,6 +1148,7 @@ public sealed class DefinitionServiceTests
             Guid principalId,
             IReadOnlyCollection<Guid> projectIds,
             IReadOnlyCollection<Guid> definitionIds,
+            AuditRecord auditRecord,
             CancellationToken cancellationToken)
         {
             _ = principalId;
