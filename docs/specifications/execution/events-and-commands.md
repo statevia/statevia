@@ -3,9 +3,9 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 2.0.1 |
-| 更新日 | 2026-11-18 |
-| 関連 | [fsm.md](fsm.md), [wait-cancel.md](wait-cancel.md), [../api-http.md](../api-http.md), [../../reference/glossary.md](../../reference/glossary.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
+| Version | 2.0.2 |
+| 更新日 | 2026-12-04 |
+| 関連 | [fsm.md](fsm.md), [../platform/audit-trail.md](../platform/audit-trail.md), [wait-cancel.md](wait-cancel.md), [../api-http.md](../api-http.md), [../../reference/glossary.md](../../reference/glossary.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
 
 ---
 
@@ -74,8 +74,9 @@ Fact は実行グラフのノードの `fact` に記録される（[execution-gr
 | `execution_id` / `seq` | どの Execution の何番目か |
 | `type` | `EventStoreEventType` の値（enum 名をそのまま保存する） |
 | `occurred_at` | 発生日時 |
-| `actor_kind` / `actor_id` | 起こした者。いまは定期実行の発火による `WorkflowStarted` だけが `scheduler` とスケジュールの ID を書く。ほかの経路は空 |
-| `correlation_id` / `causation_id` | 列はあるが、いまは書かない |
+| `actor_kind` / `actor_id` | 起こした者（Actor）。経路ごとの値は [audit-trail.md](../platform/audit-trail.md) §3 |
+| `correlation_id` | HTTP の要求で起きたときはその TraceId。HTTP の外の経路は空 |
+| `causation_id` | 列はあるが、いまは書かない |
 | `schema_version` | payload の版 |
 | `payload_json` | 種別ごとの payload（下記） |
 
@@ -105,4 +106,4 @@ Fact は実行グラフのノードの `fact` に記録される（[execution-gr
 
 ## 6. 本書の範囲外
 
-以前の版にあった 24 種のイベント一覧、12 種のコマンド一覧、それらを適用する reducer の規則は実装されておらず、Version 2.0 で外した。監査の改ざん検知と Actor の拡充は未実装で、構想は [audit-hash-chain.md](../../future/audit-hash-chain.md) にある。
+以前の版にあった 24 種のイベント一覧、12 種のコマンド一覧、それらを適用する reducer の規則は実装されておらず、Version 2.0 で外した。監査の正本（監査イベントと、管理操作の監査記録）は [audit-trail.md](../platform/audit-trail.md) を正とする。監査の改ざん検知は未実装で、構想は [audit-hash-chain.md](../../future/audit-hash-chain.md) にある。

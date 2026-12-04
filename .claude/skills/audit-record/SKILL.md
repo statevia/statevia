@@ -13,7 +13,7 @@ description: 管理操作（テナント管理・Project・定期実行・定義
 - テナント・Actor・相関 ID は `IAuditContext` が今の要求から足す。呼び出し側で組み立てない。
 - 実行の Command（Start / Cancel / Resume / 待機イベントの送信）は `event_store` 側の経路で、この手順の対象外。
 
-設計の経緯と対象の一覧は `.spec/specs/audit-trail-foundation/design.md`（「監査する管理操作」「エラーハンドリング」）。
+契約の正本は `docs/specifications/platform/audit-trail.md`（§2 共通の決まり、§4.2 payload と値を残さない項目、§4.3 監査する操作の一覧）。設計の経緯は Spec `audit-trail-foundation` の `design.md`（アーカイブ後は `.spec/archive/specs/` の下）。
 
 ## 型（`Statevia.Core.Application.Contracts.Auditing`）
 
@@ -44,7 +44,10 @@ description: 管理操作（テナント管理・Project・定期実行・定義
    - リポジトリやストアが自分でトランザクションを持つ経路では、`AuditRecord` を引数で受け取り、その中で `Append` する（例: `IExecutionScheduleRepository.UpdateAsync`、`IPrincipalResourceGrantStore`）。
    - 検証で弾く操作は、検証の後で記録を作る。弾いたときに記録を残さない。
 4. **Project に属する操作**は `AuditEntry.ProjectId` を埋める。
-5. **設計の一覧を合わせる。** 監査する操作を足したら `.spec/specs/audit-trail-foundation/design.md` の「監査する管理操作」の表を更新する。
+5. **仕様書を合わせる。** 同じ PR で `docs/specifications/platform/audit-trail.md` を直し、Version と更新日を上げる。
+   - 操作を足したとき: §4.3 の表に、エンドポイントと操作名を足す。エンドポイントは Controller のルートと照合する。監査しない操作の一覧（§4.3 の末尾）に載っていたら外す。
+   - 値を残さない項目を足したとき: §4.2 の一覧に足す。
+   - 直した後に `npx markdownlint-cli2 "docs/specifications/platform/audit-trail.md"` と `node scripts/docs/check-doc-meta.mjs` を通す。
 
 ## テスト（`Statevia.Service.Api.Tests`）
 
@@ -62,3 +65,4 @@ description: 管理操作（テナント管理・Project・定期実行・定義
 
 - `cd dotnet/service/api && dotnet test statevia-api.sln` を通す。
 - 差分の payload を組み立てる箇所を読み直し、秘密の項目が値のまま入る経路が無いことを確かめる。
+- `audit-trail.md` §4.3 の表と `AuditOperations` の定数が一致していることを確かめる（足した定数が表に無い、表の操作名と定数の値が違う、をなくす）。

@@ -3,14 +3,16 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Future |
-| Version | 1.1 |
-| 更新日 | 2026-11-18 |
+| Version | 1.2 |
+| 更新日 | 2026-12-04 |
 | Focus | 完全監査可能 / 再現性 / BI |
-| 関連 | [product-roadmap.md](product-roadmap.md), [../specifications/platform/execution-security-snapshot.md](../specifications/platform/execution-security-snapshot.md), [../reference/glossary.md](../reference/glossary.md) |
+| 関連 | [../specifications/platform/audit-trail.md](../specifications/platform/audit-trail.md), [product-roadmap.md](product-roadmap.md), [../specifications/platform/execution-security-snapshot.md](../specifications/platform/execution-security-snapshot.md), [../reference/glossary.md](../reference/glossary.md) |
 
 ---
 
-**本書は未実装の設計で、現行の契約ではない。** 2026-11-18 の時点で、hash chain（`prev_hash` / `event_hash`）、reducer による再現、本書に出てくる監査イベントの一覧（`COMMAND_ACCEPTED` / `COMMAND_REJECTED`、`ACTION_DISPATCHED`、`NODE_WAITING` など）はどれも実装に無い。実装にあるのは append-only の `event_store` と、actor・相関 ID の列までである。実装にある監査イベントは `WorkflowStarted` / `WorkflowCancelled` / `EventPublished` の 3 種だけで、語は [用語集](../reference/glossary.md) を正とする。監査の正本の設計は別途検討中で、決まった内容は `specifications/` に書く。
+**本書は未実装の設計で、現行の契約ではない。** 2026-11-18 の時点で、hash chain（`prev_hash` / `event_hash`）、reducer による再現、本書に出てくる監査イベントの一覧（`COMMAND_ACCEPTED` / `COMMAND_REJECTED`、`ACTION_DISPATCHED`、`NODE_WAITING` など）はどれも実装に無い。実装にある監査の正本は、実行の監査イベント（append-only の `event_store`。Actor と相関 ID を書く）と、管理操作の監査記録（`audit_records`）の 2 つで、契約は [audit-trail.md](../specifications/platform/audit-trail.md) にある。実装にある監査イベントは `WorkflowStarted` / `WorkflowCancelled` / `EventPublished` の 3 種だけで、語は [用語集](../reference/glossary.md) を正とする。
+
+**Version 1.2（2026-12-04）**: 監査の正本を [audit-trail.md](../specifications/platform/audit-trail.md) に書いたので、冒頭の現状を合わせた。「Write は Event のみ」は実行に限ると添えた。EventEnvelope の参照先を `event_store` の列に直した。
 
 **Version 1.1（2026-11-18）**: `specifications/platform/audit-and-repro.md` から移した。現行の契約と誤解されないよう、種別を Future にし、規範表現（MUST / SHOULD）を外した。本文の設計は変えていない。
 
@@ -18,7 +20,7 @@
 
 - 監査イベントを改ざん検知できる hash chain で連結する（Level 2 設計）。
 - 同じイベント列から同じ状態を再現できるようにする（reducer の純粋性）。
-- EventEnvelope は [events-and-commands.md](../specifications/execution/events-and-commands.md) に合わせ、監査に使う項目を足して固定する。
+- 監査イベントの形は `event_store` の列（[events-and-commands.md](../specifications/execution/events-and-commands.md) §4.1）を出発点にし、監査に使う項目を足して固定する。
 
 ---
 
@@ -38,6 +40,7 @@
 1. **WriteはEventのみ**
 
 - 状態（executions/node_states）は Event からの投影（派生）
+- この考え方は実行に限る。管理操作は状態のテーブルを直接更新し、監査記録（`audit_records`）で残す（[audit-trail.md](../specifications/platform/audit-trail.md) §2.1）
 
 2. **Eventは不変（append-only）**
 
@@ -46,7 +49,7 @@
 
 3. **決定性（Determinism）**
 
-- Reducerは純粋関数
+- Reducerは純粋関数（reducer は実装に無い。再現を作るときの前提）
 - 同一 executionId についてイベント順序は一意に決まる
 
 4. **因果関係の保存**
@@ -58,7 +61,7 @@
 
 ## 2. EventEnvelope（監査強化版）
 
-EventEnvelope は [events-and-commands.md](../specifications/execution/events-and-commands.md) に合わせ、監査に使う項目を足して固定する。
+`event_store` の列（[events-and-commands.md](../specifications/execution/events-and-commands.md) §4.1）を出発点にし、監査に使う項目を足して固定する。EventEnvelope という型は実装に無い。
 
 ### 2.1 常に持たせる項目
 

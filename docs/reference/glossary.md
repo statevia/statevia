@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.9 |
+| Version | 1.10 |
 | 更新日 | 2026-12-04 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
@@ -92,13 +92,15 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 用語 | UI | 意味 | 書き方 | 使わない語・区別 |
 | --- | --- | --- | --- | --- |
 | Command | — | 外部からの操作要求（実行の Start / Cancel / 待機イベントの配送、定義の publish など）。監査イベントを残すのは実行への Start / Cancel / 待機イベントの配送だけ | `command_dedup` | Fact とは別（要求であって結果ではない） |
-| 監査イベント（Event） | イベント | Execution に起きたことを `event_store` に残した記録。種別は 3 つだけ | `event_store.type` の値 `WorkflowStarted` / `WorkflowCancelled` / `EventPublished`（`EventStoreEventType`） | Fact ではない。`WorkflowCancelled` はキャンセルの処理が終わった後に残る。種別名の `Workflow` は旧語（[旧語として残る Workflow](#旧語として残る-workflow)） |
+| 監査イベント（Event） | イベント | Execution に起きたことを `event_store` に残した記録。種別は 3 つだけ | `event_store.type` の値 `WorkflowStarted` / `WorkflowCancelled` / `EventPublished`（`EventStoreEventType`） | Fact ではない。`WorkflowCancelled` はキャンセルの処理が終わった後に残る。種別名の `Workflow` は旧語（[旧語として残る Workflow](#旧語として残る-workflow)）。管理操作の監査記録とは別 |
+| 監査記録 | — | 管理操作を 1 件ずつ残したテナント単位の記録。業務の変更と同じトランザクションで書き、変更も削除もしない | `audit_records`、`AuditRecord`、操作名は `AuditOperations`（`api_key.issued` など） | 監査イベント（実行の記録）とは別。構造化ログ（アプリログ）とも別 |
+| 相関 ID | — | 1 つの外部要求から起きた監査イベントと監査記録をまとめる ID。HTTP の TraceId を使う | `correlation_id`、`CorrelationId` | 冪等キー（`X-Idempotency-Key`）とは別。本人の確認には使わない |
 | Read Model | — | UI と `GET /v1/executions*` が返す、表示用の正本 | `executions`、`execution_graph_snapshots` | Operational Projection とは別 |
 | Operational Projection | — | Worker の運用のための投影。Read API の正本ではない | `execution_cursors`、`execution_waits` | Read Model とは別 |
 | 冪等キー | — | 同じ Command やイベント配送を二重に適用しないための記録 | `command_dedup`、`event_delivery_dedup` | — |
 | スキーマグループ | — | DB スキーマの文書で、テーブルをまとめて呼ぶ名前 | `KnowledgeSpace`（定義・Project など）/ `ExecutionSpace`（実行の記録など）。[database-schema.md](database-schema.md) の表の列 | コードの型・名前空間・DB スキーマではない |
 
-詳細は [durability.md](../concepts/durability.md) と [specifications/data-integration.md](../specifications/data-integration.md)。
+詳細は [durability.md](../concepts/durability.md) と [specifications/data-integration.md](../specifications/data-integration.md)。監査の正本は [specifications/platform/audit-trail.md](../specifications/platform/audit-trail.md)。
 
 ## テナントと認証
 
@@ -110,7 +112,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | Principal | ユーザーまたはサービスアカウント | 認証された呼び出し主体。User と ServiceAccount がある | `principal_id`、`PrincipalId` | 画面では Principal・プリンシパルを使わず、文脈で一方に絞れるならその語を書く。「主体」と訳さない。Identity / Subject は使わない（JWT の `sub` は互換のための別名） |
 | ServiceAccount | サービスアカウント | 人ではない Principal。API キーと定期実行の run-as に使う | `ServiceAccount`、`runAsPrincipalId` | — |
 | Resource Grant | 操作できる定義 | Principal が閲覧・開始などをできる定義と Project の絞り込み | `/v1/admin/users/{userId}/resource-grants`、`RESOURCE_GRANT_DENIED` | 画面で「実行リソース許可」は使わない |
-| Actor | — | イベントを起こした者の記録。Principal のほか、system / scheduler / external がある | `actor_kind`、`actor_id` | Principal と同じではない（scheduler などを含む） |
+| Actor | — | 監査イベントと監査記録を起こした者。Principal（user / service_account）のほか、system / scheduler がある（external は予約） | `actor_kind`、`actor_id` | Principal と同じではない（scheduler などを含む） |
 | Permission Key | 権限 | 操作ごとの権限の名前 | [permission-keys.md](permission-keys.md) | — |
 
 詳細は [platform.md](../concepts/platform.md) と [specifications/platform/security-runtime.md](../specifications/platform/security-runtime.md)。
@@ -140,7 +142,7 @@ Command は外部からの**要求**、Fact は状態で実際に起きた**結�
 | 値 | Start / Cancel / 待機イベントの配送 / 定義の publish など | `Completed` / `Failed` / `Cancelled` / `Joined` | `WorkflowStarted` / `WorkflowCancelled` / `EventPublished` | 定義の Wait が受け付けるイベント名 |
 | 残る場所 | `command_dedup`（冪等キー） | 実行グラフの `fact`、遷移の評価 | `event_store` | 配送すると `EventPublished` が残る |
 
-定義の publish や定期実行の保存など、Execution を動かさない Command は監査イベントを残さない。
+定義の publish や定期実行の保存など、Execution を動かさない Command は監査イベントを残さない。管理操作としての監査は、監査記録（`audit_records`）に残る。
 
 ## 旧語として残る Workflow
 

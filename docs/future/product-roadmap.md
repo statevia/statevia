@@ -3,9 +3,9 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Future |
-| Version | 1.0.3 |
-| 更新日 | 2026-11-18 |
-| 関連 | [platform-architecture.md](platform-architecture.md), [../architecture/overview.md](../architecture/overview.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [audit-hash-chain.md](audit-hash-chain.md) |
+| Version | 1.0.4 |
+| 更新日 | 2026-12-04 |
+| 関連 | [platform-architecture.md](platform-architecture.md), [../architecture/overview.md](../architecture/overview.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [audit-hash-chain.md](audit-hash-chain.md), [../specifications/platform/audit-trail.md](../specifications/platform/audit-trail.md) |
 
 ---
 
@@ -52,7 +52,7 @@ flowchart LR
   subgraph mid [Mid_OpsProduct]
     Materialize[合成ReadModel固定]
     Observ[Metrics_Tracing_Health]
-    AuditFill[Audit_actor_hash]
+    AuditFill[Audit_read_hash]
     Analytics[実行分析_Phase1]
   end
   subgraph long [Long_SaaSPlatform]
@@ -88,9 +88,9 @@ flowchart LR
 
 | 状態 | 内容 | ギャップ / 備考 |
 | --- | --- | --- |
-| **ある** | append-only `event_store`、実行 events API、actor / correlation 列のスキーマ、Execution Security Snapshot | [execution-security-snapshot.md](../specifications/platform/execution-security-snapshot.md) |
-| **部分** | イベント履歴による「何が起きたか」 | 定期実行の `WorkflowStarted` は `actor_kind=scheduler` とスケジュール ID を書く。それ以外の actor / correlation / causation は未配線。監査専用テーブルの活用が未整備 |
-| **ない** | hash chain 実装、管理操作（設定・Module 配置等）の監査、夜間 hash 検証ジョブ | Level 2 の設計は構想のみ（[audit-hash-chain.md](audit-hash-chain.md)） |
+| **ある** | append-only `event_store`（全経路で Actor と相関 ID を書く）、管理操作の監査記録 `audit_records`（業務と同じトランザクション）、実行 events API、Execution Security Snapshot | [audit-trail.md](../specifications/platform/audit-trail.md)、[execution-security-snapshot.md](../specifications/platform/execution-security-snapshot.md) |
+| **部分** | 管理操作の監査の範囲 | Module の再ロード、ログインの成功・失敗、bootstrap CLI の操作は監査しない。`causation_id` は書かない |
+| **ない** | 監査記録を読む API と画面、監査投影（検索・外部転送）、hash chain 実装、夜間 hash 検証ジョブ、監査記録の保持期間 | Level 2 の設計は構想のみ（[audit-hash-chain.md](audit-hash-chain.md)） |
 
 ### 4.4 分析
 
@@ -131,7 +131,7 @@ flowchart LR
 
 1. 合成 read model の終端固定（終端後の都度合成コスト削減。Running 中は GET 時合成のまま）
 2. 可観測性: readiness / 依存ヘルス、メトリクス、分散トレース（OpenTelemetry 方向）
-3. 監査: actor 埋込 → hash chain の段階適用（構想は [audit-hash-chain.md](audit-hash-chain.md)）
+3. 監査: 監査記録の読み取り API と画面 → 監査投影 → hash chain の段階適用（構想は [audit-hash-chain.md](audit-hash-chain.md)）
 4. 実行分析 Phase 1（ノードイベント投影＋読取 API）
 5. Action: Container 運用成熟、Org / Project Policy 階層、Module version 共存
 
@@ -159,7 +159,7 @@ flowchart LR
 | Persistence（Definition / Event / Snapshot / Artifact / Read） | **ある**（中核） | Artifact / Snapshot の製品境界は運用依存 |
 | Infrastructure Transport（Kafka 等） | **ない** | 現状はプロセス内 Hosted ＋ PG |
 | Secrets / KMS | **ない** | 設定は env / appsettings 前提 |
-| Observability（Logs / Metrics / Tracing / Audit） | **部分** | Logs はある。Metrics / Tracing / Audit チェーンは薄い |
+| Observability（Logs / Metrics / Tracing / Audit） | **部分** | Logs と監査の正本（`event_store`・`audit_records`）はある。Metrics / Tracing / 監査の読み取りと hash chain はない |
 
 ---
 
