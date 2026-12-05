@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.50 |
-| 更新日 | 2026-11-30 |
+| Version | 1.51 |
+| 更新日 | 2026-12-04 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.51（2026-12-04）**: 追加。`GET /v1/admin/audit-records` で、テナント管理者が自テナントの監査記録を `seq` の降順にページング一覧する。Studio の `/admin/audit-records`（画面名は「監査記録」）で読む。読み取りは監査しない。
 
 **Version 1.50（2026-11-30）**: 追加。`GET …/graph` と `GET …/state` の `Failed` のノードに、失敗理由 `failure`（公開コードと許可引数）を返す。例外本文は含めない。値が無いノードではキーを出さない。HTTP の `error.code` の一覧は変えない。契約は [execution/execution-graph.md](execution/execution-graph.md) §4.1。
 
@@ -780,6 +782,7 @@ Request:
 | POST | `/action-bindings` | 作成（`name`、`kind`、`value`、`allowedActionIds`）。名前はテナント内で一意。許可 actionId は canonical 形式で 1〜8 個。値は空白のみ不可、UTF-8 で 1〜4096 バイト。合計 64 件まで。成功は GET の 1 要素。契約外と名前の重複は **422**（`VALIDATION_ERROR`）。値はエラーに出さない |
 | PUT | `/action-bindings/{name}` | 許可一覧を全体置換。変数は `value` 必須。シークレットは `value` を省略すると暗号文を維持し、送ると置換する。名前と種別の変更は **422**。行が無いときも **422** |
 | DELETE | `/action-bindings/{name}` | 行を削除。行が無くても **204** |
+| GET | `/audit-records` | 自テナントの監査記録を `seq` の降順にページング一覧（`PagedResult`）。`limit` 必須（1〜500）、`offset`。絞り込みは `operation`（繰り返しで複数、どれかに一致）、`actorId`、`targetKind`、`targetId`、`projectId`、`correlationId`、`occurredFrom`（含む）/ `occurredTo`（含まない）。条件は AND。下の「監査記録の一覧」 |
 
 Studio の `/admin/notification-smtp`（画面名は「通知メールの設定」）は、通知 SMTP の GET / PUT / DELETE で全体置換と削除を行う。パスワードは画面の初期値にも保存後の再表示にも出さない。未入力のパスワードで前回値は残さない。疎通確認の操作は無い。
 
@@ -791,6 +794,19 @@ Studio の `/admin/users/{userId}/resource-grants` と `/admin/service-accounts/
 - **定義**: 候補は `GET /v1/definitions` の 1 ページ（最大 500 件、名前順）で、Project ごとにまとめて選ぶ。一覧は操作する管理者自身の所属と許可で絞られるため、管理者が所属していない Project の定義は候補に出ない。500 件を超えるときは候補が欠けていることを画面に出す。
 - **候補に無い付与済み ID**: GUID のまま表示し、保存の本文から落とさない。候補を読めないときは保存させない。
 - project と定義の両方を付けると、両方を満たす定義だけが許可される。選んだ project の外にある定義には画面で注意を出すが、送信は止めない。
+
+**監査記録の一覧（`GET /v1/admin/audit-records`）:**
+
+- 各要素は `auditRecordId`、`seq`、`occurredAt`（UTC）、`actorKind`、`actorId`、`actorDisplayName`、`correlationId`、`operation`、`targetKind`、`targetId`、`targetDisplayName`、`projectId`、`payload`、`schemaVersion`。項目の意味は [platform/audit-trail.md](platform/audit-trail.md) §4。
+- `actorDisplayName` は**読んだ時点**の操作者の名前。`user` と `service_account` は Principal の表示名（削除・無効でも返す）、`scheduler` は定期実行の名前。見つからないときと、それ以外の種類では null。
+- `targetDisplayName` は**読んだ時点**の対象の名前。対象の種類ごとの ID（`user` はユーザー ID、`service_account` は ServiceAccount ID で、Principal ID ではない）から、ユーザー・グループ・API キー・サービスアカウント・アクションバインディング・Project・定期実行・定義の名前を引く。対象が消えたとき、`notification_smtp`、`targetId` が無いときは null。
+- `payload` は保存した JSON をそのまま返す（文字列に包まない）。秘密は書くときに除いている。
+- `operation` は閉じた一覧（audit-trail.md §4.3）の値だけを受ける。一覧に無い値、`limit` の欠落・範囲外、負の `offset`、列の最大長（`actorId` / `targetId` / `correlationId` 256、`targetKind` 64）を超える値、`Z` かオフセットの無い日時、`occurredFrom` が `occurredTo` 以上のときは **422**（`VALIDATION_ERROR`）。
+- 他テナントの ID で絞っても他テナントの記録は返らない（0 件）。テナントはクエリで受けない。
+- 並びは `seq` の降順だけ。`seq` はコミット順と一致しないため、同時に書かれた記録がページの境目で一瞬欠けることがある。
+- 読み取りは監査しない（一覧を読んでも監査記録は増えない）。
+
+Studio の `/admin/audit-records`（画面名は「監査記録」）は、この一覧を読む。条件とページは URL のクエリに写す。操作は画面では 1 つを選ぶ。操作者はユーザーとサービスアカウントの名前から選ぶ（`GET /v1/admin/users` と `/service-accounts` の Principal ID）。一覧は操作者の種類・名前・ID と、対象の種類・名前・ID を出し、各 ID の横のボタンでその操作者・対象に絞る。1 件の詳細は行の下に開き、`payload` の `changes` を項目ごとの前後、`changedFields` を値を残さない項目の名前、それ以外を JSON で出す。
 
 管理者パスワード更新の成功も **204**（応答ボディなし）。平文・ハッシュはログに出さない。更新後も **既存 JWT は期限まで有効**。
 

@@ -4,10 +4,10 @@ using System.Text.RegularExpressions;
 
 namespace Statevia.Service.Api.Contracts;
 
-/// <summary>一覧のクエリで共通の検証（並び順と開始日時の期間）。</summary>
+/// <summary>一覧のクエリで共通の検証（並び順と日時の期間）。</summary>
 /// <remarks>
 /// <para>空と空白だけの値は省略と同じに扱う。それ以外で許可する値の外は 422（<c>field</c> は項目名）にする。黙って既定に戻さない。</para>
-/// <para>開始日時は ISO 8601 で、<c>Z</c> かオフセット（<c>+09:00</c> など）を必須とする。タイムゾーンの無い値は解釈が分かれるため受けない。</para>
+/// <para>日時は ISO 8601 で、<c>Z</c> かオフセット（<c>+09:00</c> など）を必須とする。タイムゾーンの無い値は解釈が分かれるため受けない。</para>
 /// </remarks>
 internal static partial class ListQueryValidation
 {
@@ -57,26 +57,35 @@ internal static partial class ListQueryValidation
         string? startedFrom,
         string? startedTo,
         string startedFromMemberName,
-        string startedToMemberName)
+        string startedToMemberName) =>
+        ValidateDateTimeRange(
+            new DateTimeRangeField("startedFrom", startedFrom, startedFromMemberName),
+            new DateTimeRangeField("startedTo", startedTo, startedToMemberName));
+
+    /// <summary>日時の期間（下限を含み、上限を含まない）を検証する。形の誤りと前後の逆転を返す。</summary>
+    /// <param name="from">下限のクエリ項目。</param>
+    /// <param name="to">上限のクエリ項目。</param>
+    /// <returns>検証エラー。無ければ空。</returns>
+    public static IEnumerable<ValidationResult> ValidateDateTimeRange(DateTimeRangeField from, DateTimeRangeField to)
     {
-        var fromValid = TryParseUtc(startedFrom, out var fromUtc);
-        var toValid = TryParseUtc(startedTo, out var toUtc);
+        var fromValid = TryParseUtc(from.Value, out var fromUtc);
+        var toValid = TryParseUtc(to.Value, out var toUtc);
         if (!fromValid)
-            yield return new ValidationResult(DateTimeFormatMessage("startedFrom"), [startedFromMemberName]);
+            yield return new ValidationResult(DateTimeFormatMessage(from.FieldName), [from.MemberName]);
         if (!toValid)
-            yield return new ValidationResult(DateTimeFormatMessage("startedTo"), [startedToMemberName]);
-        if (fromUtc is { } from && toUtc is { } to && from >= to)
-            yield return new ValidationResult("startedFrom must be earlier than startedTo", [startedFromMemberName]);
+            yield return new ValidationResult(DateTimeFormatMessage(to.FieldName), [to.MemberName]);
+        if (fromUtc is { } fromValue && toUtc is { } toValue && fromValue >= toValue)
+            yield return new ValidationResult($"{from.FieldName} must be earlier than {to.FieldName}", [from.MemberName]);
     }
 
-    /// <summary>開始日時のクエリを UTC に直す。検証を通った後に呼ぶ。</summary>
+    /// <summary>日時のクエリを UTC に直す。検証を通った後に呼ぶ。</summary>
     /// <param name="value">クエリの値。</param>
     /// <returns>UTC の日時。省略時は <see langword="null"/>。</returns>
     /// <exception cref="InvalidOperationException">検証を通っていない値のとき。</exception>
     public static DateTime? ResolveUtc(string? value) =>
         TryParseUtc(value, out var utc)
             ? utc
-            : throw new InvalidOperationException("Started range must be validated before resolving.");
+            : throw new InvalidOperationException("Date-time range must be validated before resolving.");
 
     private static bool TryParseUtc(string? value, out DateTime? utc)
     {
@@ -101,3 +110,9 @@ internal static partial class ListQueryValidation
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex IsoDateTimeWithZone();
 }
+
+/// <summary>日時の期間を検証するときのクエリ項目 1 つ。</summary>
+/// <param name="FieldName">エラーの文に載せるクエリの名前（例: <c>occurredFrom</c>）。</param>
+/// <param name="Value">クエリの値。</param>
+/// <param name="MemberName">エラーに載せるメンバー名。</param>
+internal readonly record struct DateTimeRangeField(string FieldName, string? Value, string MemberName);

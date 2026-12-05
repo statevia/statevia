@@ -283,6 +283,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ITenantAdministrationService, TenantAdministrationService>();
         services.AddScoped<ITenantNotificationSmtpService, TenantNotificationSmtpService>();
         services.AddScoped<ITenantActionBindingService, TenantActionBindingService>();
+        services.AddScoped<ITenantAuditRecordService, TenantAuditRecordService>();
         services.AddOptions<DevAdminBootstrapOptions>()
             .Bind(configuration.GetSection(DevAdminBootstrapOptions.SectionName));
         services.AddHostedService<TenantBootstrapHostedService>();

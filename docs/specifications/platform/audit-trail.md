@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.0 |
+| Version | 1.1 |
 | 更新日 | 2026-12-04 |
 | 関連 | [events-and-commands.md](../execution/events-and-commands.md), [logging-operations.md](logging-operations.md), [io-log-masking.md](io-log-masking.md), [database-schema.md](../../reference/database-schema.md), [glossary.md](../../reference/glossary.md), [audit-hash-chain.md](../../future/audit-hash-chain.md) |
 
@@ -20,6 +20,8 @@
 
 ---
 
+**Version 1.1（2026-12-04）**: 監査記録を読む API と画面を足した（§4.4）。
+
 **Version 1.0（2026-12-04）**: 初版。監査の正本を実行と管理操作の 2 つに分け、管理操作の監査記録を足した。
 
 ## 1. 範囲
@@ -33,7 +35,7 @@
 
 次は本書の範囲外で、実装に無い。
 
-- 監査記録を読む API と画面
+- 監査イベントを監査記録と同じ一覧で読むこと（監査イベントは実行の詳細で見る）
 - 監査イベントと監査記録から非同期に作る検索用のデータ・hash chain・外部への転送（構想は [audit-hash-chain.md](../../future/audit-hash-chain.md)）
 - 監査記録の保持期間と削除の手順。決まるまで監査記録は消さない
 
@@ -147,6 +149,15 @@ payload は camelCase の JSON で、次の形を使う。
 
 - `schedule.run_requested` の Actor は手動実行を求めた人で、payload に枠結果の ID（`scheduleRunId`）を残す。開始した Execution の監査イベントの Actor は `scheduler` になる（§3）。
 - 次の操作はいま監査しない: Module の再ロード（`POST /internal/modules/reload`）、ログインの成功と失敗、bootstrap CLI の操作、起動時のシステムスケジュールの補完。
+
+### 4.4 監査記録の読み取り
+
+- テナント管理者だけが、自テナントの監査記録を `GET /v1/admin/audit-records` と Studio の「監査記録」の画面で読める。契約は [api-http.md](../api-http.md) §4.1.3。
+- 並びは `seq` の降順。操作名・Actor の ID・対象・Project・発生日時の期間・相関 ID で絞り込める。
+- Actor と対象の名前は、記録の時点ではなく読んだ時点の名前を返す。名前の変更そのものは `user.updated` などの監査記録に残る。対象が消えたときは名前を返せないので、確実に追うときは ID で絞る。
+- 同じ人でも、Actor の ID（Principal ID）と、対象が `user` のときの対象の ID（ユーザー ID）は別の値である。
+- payload は保存した形のまま返す。読むときに値を足したり削ったりしない。
+- 読み取りは監査しない（Normative 要約）。
 
 ## 5. エラー
 

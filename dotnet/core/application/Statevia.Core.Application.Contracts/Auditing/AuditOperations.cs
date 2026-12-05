@@ -90,4 +90,39 @@ public static class AuditOperations
 
     /// <summary>論理削除した定義を戻した。</summary>
     public const string DefinitionRestored = "definition.restored";
+
+    /// <summary>操作名の閉じた一覧の全体。監査記録を読むときの絞り込みの検証に使う。</summary>
+    /// <remarks>定数を足したときはここにも足す。定数と一致することを単体テストで確かめている。</remarks>
+    public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        UserCreated,
+        UserUpdated,
+        UserPasswordReset,
+        UserPasswordChanged,
+        GroupCreated,
+        GroupMembersReplaced,
+        GroupPermissionsReplaced,
+        ApiKeyIssued,
+        ApiKeyRevoked,
+        ServiceAccountCreated,
+        ServiceAccountUpdated,
+        ResourceGrantsReplaced,
+        NotificationSmtpReplaced,
+        NotificationSmtpDeleted,
+        ActionBindingCreated,
+        ActionBindingUpdated,
+        ActionBindingDeleted,
+        ProjectCreated,
+        ProjectUpdated,
+        ProjectMemberSet,
+        ProjectMemberRemoved,
+        ScheduleCreated,
+        ScheduleUpdated,
+        ScheduleDeleted,
+        ScheduleRunRequested,
+        DefinitionCreated,
+        DefinitionVersionPublished,
+        DefinitionDeleted,
+        DefinitionRestored,
+    };
 }
