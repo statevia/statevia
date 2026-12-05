@@ -1,12 +1,27 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { APIRequestContext, BrowserContext, Page } from "@playwright/test";
 import { AUTH_COOKIE_ACCESS, AUTH_COOKIE_TENANT_KEY } from "@/shared/auth/authSession";
 import { commonResponses, screenshotUser, type ScreenshotEntry, type ScreenshotLocale } from "../manifest";
 import { SCREENSHOT_STUB_BASE, SCREENSHOT_STUDIO_BASE } from "./servers";
 
-/** 画像の置き場所（`docs/images/screenshots/`）。 */
-export const SCREENSHOT_OUTPUT_DIRECTORY = fileURLToPath(new URL("../../../../../docs/images/screenshots/", import.meta.url));
+/**
+ * 画像の置き場所。既定は `docs/images/screenshots/`。
+ * @remarks 環境変数 `STATEVIA_SCREENSHOT_OUTPUT_DIR` があればそこへ書く。`/review-changes` が文書の画像を書き換えずに、
+ * レビュー用の画像だけを撮るため。末尾の区切りは無くてもよい。
+ */
+export const SCREENSHOT_OUTPUT_DIRECTORY = resolveOutputDirectory(process.env.STATEVIA_SCREENSHOT_OUTPUT_DIR);
+
+/**
+ * 画像の置き場所を決める。
+ * @param override 環境変数で渡された置き場所。空なら既定の `docs/images/screenshots/`。
+ * @returns 末尾に区切りの付いた絶対パス。
+ */
+function resolveOutputDirectory(override: string | undefined): string {
+  if (!override) return fileURLToPath(new URL("../../../../../docs/images/screenshots/", import.meta.url));
+  return `${path.resolve(override)}${path.sep}`;
+}
 
 /**
  * 1 枚の上限（200KB）。
@@ -62,7 +77,7 @@ export async function prepareScreenshot(
 }
 
 /**
- * 画面を撮り、WebP にして `docs/images/screenshots/<fileName>.webp` に書く。
+ * 画面を撮り、WebP にして `SCREENSHOT_OUTPUT_DIRECTORY` の `<fileName>.webp` に書く。
  * @remarks
  * - 撮る前に next dev の開発表示（`nextjs-portal`）を隠し、Web フォントの読み込みを待つ。アニメーションとカーソルは止める。
  * - WebP への変換はページの canvas（Chromium の符号化）で行い、画像処理の依存を足さない。

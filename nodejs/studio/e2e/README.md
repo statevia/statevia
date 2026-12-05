@@ -148,6 +148,7 @@ npm run docs:screenshots
 - 時計は `data/common.ts` の `SCREENSHOT_NOW` に止めます。ライト表示・`Asia/Tokyo` で撮ります。言語は manifest の `locales` で決め、既定は日本語です。架空データ（Project 名や人名）は日本語のままなので、英語でも撮るのは架空データが写らない画面だけにします。
 - next dev の開発表示は隠して撮ります。WebP への変換はブラウザの canvas で行い、画像処理の依存は足していません。
 - 画面を足すときは、manifest・`data/`・`scenes.ts` の 3 つに足します。`scenes.ts` に足し忘れると spec が失敗します。
+- 環境変数 `STATEVIA_SCREENSHOT_OUTPUT_DIR` を渡すと、`docs/images/screenshots/` ではなくそのディレクトリへ書き出します。エージェントの UI レビュー（`/review-changes`）が、文書の画像を書き換えずに画面を撮るために使います。
 - ポートは Studio が 3210、スタブが 3299 です（`SCREENSHOT_PORT` / `SCREENSHOT_STUB_PORT` で変えられる）。
 
 CI の `Docs screenshots check` ジョブが、Studio に変更のある PR で撮影が通ることを確かめます。画像はコミットせず、成果物 `docs-screenshots` に 7 日残します。

@@ -242,6 +242,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 - SonarQube MCP 作業: `.claude/skills/sonarqube-mcp-ops/SKILL.md`
 - Serena MCP（調査・設計前調査・実装でのシンボル活用）: `.claude/skills/serena-workflow-research-impl/SKILL.md`
 - Serena MCP 旧仕様（参照のみ。現行は `serena-csharp` と `serena-ui`）: `.spec/archive/specs/serena-mcp-project-toggle/`
+- 観点別レビュー（UI 4 役・C# 4 役のサブエージェント）: `.claude/skills/review-changes/SKILL.md`
 - API / CLI / UI 改修後の実機確認: `.claude/rules/api-runtime-verification.md`、`.claude/rules/cli-runtime-verification.md`、`.claude/rules/ui-runtime-verification.md`
 
 `.claude/rules/` の規約は、frontmatter の `paths` に合うファイルを扱うときに読み込まれる。
@@ -257,4 +258,5 @@ Plan の設計を `.spec/specs/` に書き起こすチャットコマンド: `/s
 - 旧 `.workspace-docs` は `.spec/archive/workspace-docs/` にアーカイブ済み。新規編集禁止。
 - SonarQube のプロジェクトキーは推測しない。修正直後の即時反映を前提にしない。
 - Serena（`serena-csharp` / `serena-ui`）は両方が同時に有効。主戦場に応じて呼び先を選び、`activate_project` は使わない。
+- Studio の画面（`nodejs/studio` の `.tsx`・i18n 辞書）か `dotnet/` の C# を変えたら、lint とビルドを通したあと、PR を作る前に `/review-changes` を 1 回通す。blocker と major は直すか、直さない理由を PR の説明に書く。
 - **Claude Code の worktree では Serena で編集しない。** 常駐サーバーは本体のチェックアウトに固定されているので、編集が worktree ではなく本体に入る。読み取りの結果も本体の内容で、worktree の変更は含まない。worktree の編集は Edit、確認は Read / Grep を使う。
