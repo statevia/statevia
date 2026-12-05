@@ -242,7 +242,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 - SonarQube MCP 作業: `.claude/skills/sonarqube-mcp-ops/SKILL.md`
 - Serena MCP（調査・設計前調査・実装でのシンボル活用）: `.claude/skills/serena-workflow-research-impl/SKILL.md`
 - Serena MCP 旧仕様（参照のみ。現行は `serena-csharp` と `serena-ui`）: `.spec/archive/specs/serena-mcp-project-toggle/`
-- 観点別レビュー（UI 4 役・C# 4 役のサブエージェント）: `.claude/skills/review-changes/SKILL.md`
+- 観点別レビュー（UI 4 役・C# 4 役のサブエージェントと、Gemini による別の意見）: `.claude/skills/review-changes/SKILL.md`
 - API / CLI / UI 改修後の実機確認: `.claude/rules/api-runtime-verification.md`、`.claude/rules/cli-runtime-verification.md`、`.claude/rules/ui-runtime-verification.md`
 
 `.claude/rules/` の規約は、frontmatter の `paths` に合うファイルを扱うときに読み込まれる。
