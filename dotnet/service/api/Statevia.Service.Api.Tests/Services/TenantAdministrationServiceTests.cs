@@ -37,7 +37,8 @@ public sealed partial class TenantAdministrationServiceTests
                 new PrincipalResourceGrantStore(database.Factory, tenantContext, auditWriter),
                 new ProjectRepository(new DefaultIdGenerator()),
                 new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(database.Factory)),
-                auditContext),
+                auditContext,
+                new FixedTenantLimitResolver()),
             auditContext,
             auditWriter);
     }
