@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Scheduling;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.DependencyInjection;
@@ -126,5 +128,71 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         Assert.Throws<ArgumentNullException>(
             () => RuntimeServiceCollectionExtensions.AddStateviaRuntimeOptions(null!, configuration));
         Assert.Throws<ArgumentNullException>(() => services.AddStateviaRuntimeOptions(null!));
+    }
+
+    /// <summary>設定済みの既定がデプロイ天井を超える構成は、テナント上限の Options の検証で失敗する（起動失敗）。</summary>
+    [Fact]
+    public void AddStateviaTenantLimits_WhenDefaultExceedsCeiling_FailsValidation()
+    {
+        // Arrange
+        using var provider = BuildTenantLimitProvider(new Dictionary<string, string?>
+        {
+            ["Statevia:ExecutionPolicy:Sandbox:MemoryLimitMiB"] = "2048",
+            ["Statevia:ExecutionPolicy:LimitCeiling:MemoryLimitMiB"] = "1024"
+        });
+
+        // Act
+        var exception = Record.Exception(() => provider.GetRequiredService<IOptions<TenantLimitCeilingOptions>>().Value);
+
+        // Assert
+        var validation = Assert.IsType<OptionsValidationException>(exception);
+        Assert.Contains(
+            "Statevia:ExecutionPolicy:Sandbox:MemoryLimitMiB must not exceed Statevia:ExecutionPolicy:LimitCeiling:MemoryLimitMiB.",
+            validation.Failures);
+    }
+
+    /// <summary>天井と既定の矛盾が無ければ、設定の値からデプロイ既定と天井を組む。</summary>
+    [Fact]
+    public void AddStateviaTenantLimits_WhenConsistent_BuildsDeploymentFromConfiguration()
+    {
+        // Arrange
+        using var provider = BuildTenantLimitProvider(new Dictionary<string, string?>
+        {
+            ["Statevia:ExecutionPolicy:Sandbox:CpuLimit"] = "0.5",
+            ["Statevia:ExecutionPolicy:Sandbox:Docker:DefaultTimeoutSeconds"] = "90",
+            ["Statevia:ExecutionPolicy:LimitCeiling:CpuLimit"] = "2"
+        });
+
+        // Act
+        var deployment = provider.GetRequiredService<TenantLimitDeployment>();
+
+        // Assert
+        Assert.Equal(new TenantLimitDeploymentValue(0.5m, 0.5m, 2m), deployment.For(TenantLimitCatalog.SandboxCpu));
+        Assert.Equal(90m, deployment.For(TenantLimitCatalog.SandboxTimeoutSeconds).Default);
+    }
+
+    /// <summary>スナップショットは 1 つのインスタンスを、実効値の解決と hosted service の両方に登録する。</summary>
+    [Fact]
+    public void AddStateviaTenantLimits_RegistersSnapshotAsResolverAndHostedService()
+    {
+        // Arrange
+        using var provider = BuildTenantLimitProvider([]);
+
+        // Act
+        var resolver = provider.GetRequiredService<ITenantLimitResolver>();
+        var hostedServices = provider.GetServices<IHostedService>();
+
+        // Assert
+        var snapshot = Assert.IsType<TenantLimitSnapshot>(resolver);
+        Assert.Contains(snapshot, hostedServices);
+    }
+
+    private static ServiceProvider BuildTenantLimitProvider(Dictionary<string, string?> settings)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddStateviaTenantLimits(configuration);
+        return services.BuildServiceProvider();
     }
 }

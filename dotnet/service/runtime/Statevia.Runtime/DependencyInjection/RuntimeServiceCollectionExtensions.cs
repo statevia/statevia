@@ -1,5 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Contracts.Security;
 using Statevia.Core.Application.Scheduling;
 using Statevia.Infrastructure.Common;
@@ -38,7 +41,39 @@ public static class RuntimeServiceCollectionExtensions
         services.AddStateviaInfrastructureCommon();
         services.AddStateviaInfrastructurePersistence(connectionString);
         services.AddStateviaRuntimeOptions(configuration);
+        services.AddStateviaTenantLimits(configuration);
         services.AddStateviaRuntimeSchedulers();
+        return services;
+    }
+
+    /// <summary>
+    /// テナント上限のデプロイ天井の起動時検証と、上書きのスナップショット（<see cref="ITenantLimitResolver"/>）を登録する。
+    /// </summary>
+    /// <remarks>
+    /// <para>API・Worker・Scheduler が同じものを登録する。天井キーや設定済みの既定がコード窓の外、または設定済みの既定が天井を超えるときは起動を失敗させる。</para>
+    /// <para>スナップショットは hosted service として起動時に裏で初回の読込を始める。全テナントの上書きは <c>IPlatformDataAccess</c> で読む。</para>
+    /// </remarks>
+    /// <param name="services">サービスコレクション。</param>
+    /// <param name="configuration">アプリケーション設定。<c>Statevia:ExecutionPolicy:Sandbox</c> と <c>Statevia:ExecutionPolicy:LimitCeiling</c> を読む。</param>
+    /// <returns>呼び出しをつなげるための <paramref name="services"/>。</returns>
+    public static IServiceCollection AddStateviaTenantLimits(
+        this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+        services.AddOptions<TenantLimitSandboxSettings>()
+            .Bind(configuration.GetSection(TenantLimitSandboxSettings.SectionPath));
+        services.AddOptions<TenantLimitCeilingOptions>()
+            .Bind(configuration.GetSection(TenantLimitCeilingOptions.SectionPath))
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<TenantLimitCeilingOptions>, TenantLimitCeilingOptionsValidator>();
+        services.AddSingleton(static sp => sp.GetRequiredService<IOptions<TenantLimitSandboxSettings>>().Value
+            .ToDeployment(sp.GetRequiredService<IOptions<TenantLimitCeilingOptions>>().Value));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<ITenantLimitOverrideReader, PlatformTenantLimitOverrideReader>();
+        services.AddSingleton<TenantLimitSnapshot>();
+        services.AddSingleton<ITenantLimitResolver>(static sp => sp.GetRequiredService<TenantLimitSnapshot>());
+        services.AddHostedService(static sp => sp.GetRequiredService<TenantLimitSnapshot>());
         return services;
     }
 
@@ -106,7 +141,7 @@ public static class RuntimeServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>Container 実行と同じ実効 Action タイムアウトを読む。起動では落とさない。</summary>
+    /// <summary>Container 実行と同じ実効 Action タイムアウトを読む。ここでは検証しない。読めない値や窓の外の値で起動を止めるのは、同じキーを読む <see cref="AddStateviaTenantLimits"/> の起動時検証。</summary>
     private static EffectiveActionTimeoutSettings ReadActionTimeout(IConfiguration configuration)
     {
         var sandbox = configuration.GetSection("Statevia:ExecutionPolicy:Sandbox:TimeoutSeconds");
