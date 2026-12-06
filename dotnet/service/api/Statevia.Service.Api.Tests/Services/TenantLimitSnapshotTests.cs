@@ -1,7 +1,10 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Services;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Services;
 
@@ -190,6 +193,36 @@ public sealed class TenantLimitSnapshotTests
         // Assert
         Assert.Null(exception);
         Assert.True(snapshot.RefreshTask.IsCompletedSuccessfully);
+    }
+
+    /// <summary>本番の読み取りは、スコープごとの <c>IPlatformDataAccess</c> を通して全テナントの上書きを読む。</summary>
+    [Fact]
+    public async Task PlatformReader_ListAsync_ReadsAllTenantsThroughScopedPlatformDataAccess()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        await using (var write = database.Factory.CreateDbContext())
+        {
+            write.TenantLimitOverrides.Add(new TenantLimitOverrideRow
+            {
+                TenantId = TestTenantIds.DefaultTenantId,
+                LimitKey = "sandbox.cpu",
+                ValueNumeric = 1.5m,
+                UpdatedAt = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc),
+            });
+            await write.SaveChangesAsync();
+        }
+
+        var services = new ServiceCollection();
+        services.AddScoped<IPlatformDataAccess>(_ => new PlatformDataAccess(database.Factory, new DefaultIdGenerator()));
+        await using var provider = services.BuildServiceProvider();
+        var reader = new PlatformTenantLimitOverrideReader(provider.GetRequiredService<IServiceScopeFactory>());
+
+        // Act
+        var overrides = await reader.ListAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal([new TenantLimitOverride(TestTenantIds.DefaultTenantId, "sandbox.cpu", 1.5m)], overrides);
     }
 
     private static TenantLimitSnapshot CreateSnapshot(StubReader reader, ManualClock clock) =>
