@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Statevia.Core.Application.Contracts.Limits;
 
 /// <summary>テナント上限の実効値の出どころ。</summary>
@@ -111,6 +113,41 @@ public sealed class TenantLimitDeployment
         return new TenantLimitDeployment(values);
     }
 
+    /// <summary>
+    /// デプロイ天井と設定済みの既定の矛盾を探す。API・Worker・Scheduler が起動時に呼び、1 件でもあれば起動を失敗させる。
+    /// </summary>
+    /// <remarks>
+    /// <para>拒否する構成: 天井キーがコード窓の外（CPU は小数第 3 位以下も）、設定済みの既定がコード窓の外、設定済みの既定が天井キーを超える。</para>
+    /// <para>タイムアウトは <c>Sandbox:TimeoutSeconds</c> が無いと Docker 既定秒が既定になるので、そのときは Docker 既定秒を天井キーと比べる。天井だけを低くした構成で、Container の打ち切りと実効値がずれないようにするため（2026-12-06 決定）。</para>
+    /// <para>天井キーだけで既定を代わりに決めたメモリと CPU は、設定済みの既定に数えない。</para>
+    /// </remarks>
+    /// <param name="sandboxMemoryLimitMiB"><c>Statevia:ExecutionPolicy:Sandbox:MemoryLimitMiB</c>。未設定は null。</param>
+    /// <param name="sandboxCpuLimit"><c>Statevia:ExecutionPolicy:Sandbox:CpuLimit</c>。未設定は null。</param>
+    /// <param name="sandboxTimeoutSeconds"><c>Statevia:ExecutionPolicy:Sandbox:TimeoutSeconds</c>。未設定は null。</param>
+    /// <param name="dockerDefaultTimeoutSeconds"><c>Statevia:ExecutionPolicy:Sandbox:Docker:DefaultTimeoutSeconds</c>。</param>
+    /// <param name="ceiling">デプロイ天井。</param>
+    /// <returns>矛盾ごとの英語の 1 文。設定の値の名前だけを含み、秘密は含まない。矛盾が無ければ空。</returns>
+    public static IReadOnlyList<string> FindConfigurationErrors(
+        int? sandboxMemoryLimitMiB,
+        decimal? sandboxCpuLimit,
+        int? sandboxTimeoutSeconds,
+        int dockerDefaultTimeoutSeconds,
+        TenantLimitCeilingOptions ceiling)
+    {
+        ArgumentNullException.ThrowIfNull(ceiling);
+        ConfigurationPair[] pairs =
+        [
+            new(TenantLimitCatalog.PrincipalGrantProjects, nameof(ceiling.PrincipalGrantProjects), ceiling.PrincipalGrantProjects, null, null),
+            new(TenantLimitCatalog.PrincipalGrantDefinitions, nameof(ceiling.PrincipalGrantDefinitions), ceiling.PrincipalGrantDefinitions, null, null),
+            new(TenantLimitCatalog.SandboxMemoryMiB, nameof(ceiling.MemoryLimitMiB), ceiling.MemoryLimitMiB, "Sandbox:MemoryLimitMiB", sandboxMemoryLimitMiB),
+            new(TenantLimitCatalog.SandboxCpu, nameof(ceiling.CpuLimit), ceiling.CpuLimit, "Sandbox:CpuLimit", sandboxCpuLimit),
+            sandboxTimeoutSeconds is { } timeoutSeconds
+                ? new(TenantLimitCatalog.SandboxTimeoutSeconds, nameof(ceiling.TimeoutSeconds), ceiling.TimeoutSeconds, "Sandbox:TimeoutSeconds", timeoutSeconds)
+                : new(TenantLimitCatalog.SandboxTimeoutSeconds, nameof(ceiling.TimeoutSeconds), ceiling.TimeoutSeconds, "Sandbox:Docker:DefaultTimeoutSeconds", dockerDefaultTimeoutSeconds),
+        ];
+        return [.. pairs.SelectMany(FindPairErrors)];
+    }
+
     /// <summary>キーのデプロイ側の値を返す。</summary>
     /// <param name="key">カタログのキー。</param>
     /// <returns>デプロイ既定と天井。</returns>
@@ -148,6 +185,29 @@ public sealed class TenantLimitDeployment
     /// <summary>値をコード下限と実際の天井のあいだに収める。天井が下限より小さい不正な構成では下限を返す（起動時の検証で防ぐ）。</summary>
     private static decimal Clamp(TenantLimitKey key, decimal value, decimal upper) =>
         Math.Max(key.Minimum, Math.Min(value, upper));
+
+    /// <summary>1 キーの天井キーと既定の組の矛盾を返す。窓の外の値どうしは大小を比べない（窓の外の指摘だけを出す）。</summary>
+    private static IEnumerable<string> FindPairErrors(ConfigurationPair pair)
+    {
+        var ceilingPath = $"{TenantLimitCeilingOptions.SectionPath}:{pair.CeilingName}";
+        var defaultPath = $"{ExecutionPolicySectionPath}:{pair.DefaultName}";
+        var ceilingInWindow = pair.Ceiling is not { } ceilingValue || pair.Key.IsWithinCodeWindow(ceilingValue);
+        var defaultInWindow = pair.Default is not { } defaultValue || pair.Key.IsWithinCodeWindow(defaultValue);
+        if (!ceilingInWindow)
+            yield return string.Create(CultureInfo.InvariantCulture, $"{ceilingPath} must be between {pair.Key.Minimum} and {pair.Key.Maximum} when set.");
+        else if (pair.Ceiling is { } ceiling && !pair.Key.IsValidKind(ceiling))
+            yield return $"{ceilingPath} must have at most 2 decimal places.";
+        if (!defaultInWindow)
+            yield return string.Create(CultureInfo.InvariantCulture, $"{defaultPath} must be between {pair.Key.Minimum} and {pair.Key.Maximum} when set.");
+        if (ceilingInWindow && defaultInWindow && pair is { Ceiling: { } upper, Default: { } value } && value > upper)
+            yield return $"{defaultPath} must not exceed {ceilingPath}.";
+    }
+
+    /// <summary>既定のキー（<c>Sandbox:*</c>）を置く設定セクション。</summary>
+    private const string ExecutionPolicySectionPath = "Statevia:ExecutionPolicy";
+
+    /// <summary>起動時の検証で比べる 1 キーの天井キーと既定。既定キーの無い許可件数は既定を null にする。</summary>
+    private sealed record ConfigurationPair(TenantLimitKey Key, string CeilingName, decimal? Ceiling, string? DefaultName, decimal? Default);
 
     /// <summary>1 キーのデプロイ既定と天井を組む。許可件数は設定キーが無いので、既定はコード絶対天井（現行の定数）を渡す。天井は「天井キー → 設定済みの既定 → コード絶対天井」の順に決める。</summary>
     private static TenantLimitDeploymentValue Build(

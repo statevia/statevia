@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 
 using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Contracts.Scheduling;
 using Statevia.Core.Application.Contracts.Services;
 using Statevia.Infrastructure.Persistence.Repositories;
@@ -43,6 +44,12 @@ internal interface IPlatformDataAccess
     /// <param name="cancellationToken">キャンセル トークン。</param>
     /// <returns>Active のテナント行の一覧。無ければ空。</returns>
     Task<IReadOnlyList<TenantRow>> ListActiveTenantsAsync(CancellationToken cancellationToken);
+
+    /// <summary>全テナントのテナント上限の上書きを返す（フィルタ無視）。テナント上限のスナップショットの再読込が使う。</summary>
+    /// <remarks>上書き行だけの 1 クエリで、テナントのライフサイクルでは絞らない。カタログに無いキーの行もそのまま返す。</remarks>
+    /// <param name="cancellationToken">キャンセル トークン。</param>
+    /// <returns>全テナントの上書き。無ければ空。</returns>
+    Task<IReadOnlyList<TenantLimitOverride>> ListTenantLimitOverridesAsync(CancellationToken cancellationToken);
 
     /// <summary>ログイン用の tenant / user / principal を検索する。</summary>
     /// <param name="tenantKey">テナントキー。</param>
@@ -190,6 +197,18 @@ internal sealed class PlatformDataAccess : IPlatformDataAccess
             .AsNoTracking()
             .Where(t => t.Lifecycle == TenantLifecycle.Active)
             .OrderBy(t => t.TenantKey)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<TenantLimitOverride>> ListTenantLimitOverridesAsync(CancellationToken cancellationToken)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.TenantLimitOverrides
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Select(row => new TenantLimitOverride(row.TenantId, row.LimitKey, row.ValueNumeric))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }

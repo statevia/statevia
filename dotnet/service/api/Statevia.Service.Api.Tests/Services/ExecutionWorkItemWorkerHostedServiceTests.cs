@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Configuration;
@@ -1356,6 +1357,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             throw new NotSupportedException();
 
         public Task<IReadOnlyList<TenantRow>> ListActiveTenantsAsync(CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<TenantLimitOverride>> ListTenantLimitOverridesAsync(CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         public Task<LoginCredentialLookup?> FindLoginCredentialAsync(

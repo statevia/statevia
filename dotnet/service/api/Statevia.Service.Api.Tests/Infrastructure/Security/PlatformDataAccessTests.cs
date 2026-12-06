@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Statevia.Core.Application.Contracts.Scheduling;
+using Statevia.Infrastructure.Persistence;
 
 namespace Statevia.Service.Api.Tests.Infrastructure.Security;
 
@@ -52,6 +53,47 @@ public sealed class PlatformDataAccessTests
         Assert.Contains(tenants, t => t.TenantKey == "default");
         Assert.Equal(tenants.OrderBy(t => t.TenantKey).Select(t => t.TenantKey), tenants.Select(t => t.TenantKey));
         Assert.All(tenants, t => Assert.Equal(TenantLifecycle.Active, t.Lifecycle));
+    }
+
+    /// <summary>テナントのクエリフィルタが有効でテナント文脈が無くても、全テナントのテナント上限の上書きを返す。</summary>
+    [Fact]
+    public async Task ListTenantLimitOverridesAsync_WithFilterEnabledAndNoTenantContext_ReturnsAllTenants()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        await using (var write = database.Factory.CreateDbContext())
+        {
+            write.TenantLimitOverrides.Add(CreateOverride(TestTenantIds.DefaultTenantId, 120m));
+            write.TenantLimitOverrides.Add(CreateOverride(TestTenantIds.T1TenantId, 300m));
+            await write.SaveChangesAsync();
+        }
+
+        database.TenantAccessor.Set(null);
+        var platform = new PlatformDataAccess(new FilterEnabledFactory(database), new DefaultIdGenerator());
+
+        // Act
+        var overrides = await platform.ListTenantLimitOverridesAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            [(TestTenantIds.DefaultTenantId, 120m), (TestTenantIds.T1TenantId, 300m)],
+            overrides.Select(row => (row.TenantId, row.Value)).OrderBy(row => row.Value));
+        Assert.All(overrides, row => Assert.Equal("sandbox.timeoutSeconds", row.LimitKey));
+    }
+
+    private static TenantLimitOverrideRow CreateOverride(Guid tenantId, decimal value) => new()
+    {
+        TenantId = tenantId,
+        LimitKey = "sandbox.timeoutSeconds",
+        ValueNumeric = value,
+        UpdatedAt = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc),
+    };
+
+    /// <summary>API・Worker と同じく、テナントのクエリフィルタを有効にした DbContext を作る。</summary>
+    private sealed class FilterEnabledFactory(SqliteTestDatabase database) : IDbContextFactory<CoreDbContext>
+    {
+        public CoreDbContext CreateDbContext() =>
+            new(database.Options, database.TenantAccessor, EnabledTenantQueryFilterOptions.Instance);
     }
 
     /// <summary>ログイン資格情報を tenant / user / principal で解決できる。</summary>

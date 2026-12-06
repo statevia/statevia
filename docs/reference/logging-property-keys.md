@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.3 |
-| 更新日 | 2026-11-29 |
+| Version | 1.4 |
+| 更新日 | 2026-12-06 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.4（2026-12-06）**: 領域「テナント上限のスナップショット」（`70501`–`70599`、`TenantLimitSnapshotLogMessages`）を足す。上書きの再読込の失敗だけを記録し、成功と上書きの値は記録しない。
 
 **Version 1.3（2026-11-29）**: Engine の状態失敗ログ（`50008`）のキー `FailureCode` / `InnerErrorTypes` / `StackTrace` を足す。このログは例外の本文を書かず、例外インスタンスもロガーへ渡さない。
 
@@ -94,6 +96,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ownership recovery | `70201`–`70299` | `ExecutionOwnershipRecoveryLogMessages` |
 | スケジュールループ | `70301`–`70399` | `ExecutionScheduleDispatcherLogMessages` |
 | 実行投影キュー | `70401`–`70499` | `ExecutionProjectionUpdateQueueLogMessages` |
+| テナント上限のスナップショット | `70501`–`70599` | `TenantLimitSnapshotLogMessages` |
 
 ## 新規ログの重大度
 

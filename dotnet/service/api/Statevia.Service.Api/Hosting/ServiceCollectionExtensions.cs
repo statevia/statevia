@@ -190,6 +190,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<INotificationSmtpConnectionLoader, NotificationSmtpConnectionLoader>();
         services.AddSingleton<IActionBindingResolver, ActionBindingResolver>();
         services.AddStateviaRuntimeOptions(configuration);
+        services.AddStateviaTenantLimits(configuration);
         services.AddSingleton<INodesSchemaProvider, NodesSchemaProvider>();
         services.AddStateviaCoreApplication();
         services.AddScoped<IExecutionMutationPersistence, ExecutionMutationPersistence>();
