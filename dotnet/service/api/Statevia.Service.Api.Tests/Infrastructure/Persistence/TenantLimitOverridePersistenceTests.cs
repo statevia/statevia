@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 
-using Statevia.Core.Application.Contracts.Security;
 using Statevia.Infrastructure.Persistence;
 
 namespace Statevia.Service.Api.Tests.Infrastructure.Persistence;
