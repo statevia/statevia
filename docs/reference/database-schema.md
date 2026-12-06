@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.29 |
-| 更新日 | 2026-12-04 |
+| Version | 1.30 |
+| 更新日 | 2026-12-06 |
+
+**Version 1.30（2026-12-06）**: テナント上限（ソフトリミット）のテナント上書き `tenant_limit_overrides` を追加した（マイグレーション `AddTenantLimitOverrides`）。読み書きする処理はまだ無い。
 
 **Version 1.29（2026-12-04）**: 管理操作の監査記録 `audit_records` を追加した（マイグレーション `AddAuditRecords`）。`execution_work_items` に受理したときの Actor と相関 ID の列を足した（`AddExecutionWorkItemAuditOrigin`）。`event_store` の Actor と相関 ID の説明を実装に合わせた。
 
@@ -115,6 +117,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | login_failure_locks | Platform | ログイン失敗ロック（テナントキー＋ユーザー名。`locked_until` が null なら未ロック） |
 | login_failure_attempts | Platform | 窓内のログイン失敗時刻（親行は `login_failure_locks`。CASCADE DELETE） |
 | audit_records | Platform | 管理操作の監査記録（append-only。業務の変更と同じトランザクションで書く） |
+| tenant_limit_overrides | Platform | テナント上限（ソフトリミット）のテナント上書き。上書きのあるキーだけを持つ |
 
 ### 1.1 truth / projection（定義・実行）
 
@@ -140,6 +143,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | `IgnoreQueryFilters()` | **`IPlatformDataAccess`（Platform 専用層）のみ**許容 |
 | `login_failure_locks` / `login_failure_attempts` | ログイン失敗ロック。JWT 前の `tenant_key` 点取得。**HasQueryFilter なし** |
 | `audit_records` | 管理操作の監査記録の **truth**。HasQueryFilter でテナントを絞る。UPDATE / DELETE / TRUNCATE はトリガーで拒否 |
+| `tenant_limit_overrides` | テナント上限のテナント上書きの **truth**。HasQueryFilter でテナントを絞る |
 
 ---
 
@@ -676,6 +680,19 @@ User と ServiceAccount の閲覧・開始・再開・取消を絞るオプト�
 
 **インデックス:** `UNIQUE (seq)`、`INDEX (tenant_id, seq)`
 
+### 2.27 tenant_limit_overrides
+
+テナント上限（ソフトリミット）のテナント上書き。上書きのあるキーだけを持ち、行が無いキーはデプロイ既定に戻る。キーはコードの閉じたカタログ（`principal.grants.projects`、`principal.grants.definitions`、`sandbox.memoryMiB`、`sandbox.cpu`、`sandbox.timeoutSeconds`）で、キーの名前と値の範囲は書き込む側が検証する。DB はキーの名前も値の範囲も検査しない。更新者の列は置かない。読み書きする処理はまだ無い。
+
+| カラム | 型 | 制約 | 説明 |
+| --- | --- | --- | --- |
+| tenant_id | uuid | PK, FK → tenants, NOT NULL | 上書きを持つテナント。RESTRICT。HasQueryFilter |
+| limit_key | varchar(64) | PK, NOT NULL | カタログのキー |
+| value_numeric | numeric(10,2) | NOT NULL | 上書きの値。小数第 2 位まで。整数のキーは小数部が 0 の値だけ |
+| updated_at | timestamptz | NOT NULL | 最終更新時刻 |
+
+**インデックス:** `PRIMARY KEY (tenant_id, limit_key)`
+
 ---
 
 ## 3. ER 図
@@ -893,6 +910,7 @@ erDiagram
 - **group_permissions.permission_key** → **permission_definitions.permission_key**（グローバル権限辞書）。
 - **api_keys** は平文を保存せず **key_prefix + key_hash** のみ保持する。
 - **audit_records.tenant_id** → **tenants.tenant_id**。図からは省略。`project_id` は物理 FK を持たない。
+- **tenant_limit_overrides.tenant_id** → **tenants.tenant_id**。図からは省略。
 
 ### 3.2 KnowledgeSpace（project・定義）
 
@@ -1134,6 +1152,7 @@ erDiagram
 | `20261130160006_AddAuditRecords` | `audit_records` を追加。append-only のトリガー |
 | `20261201155527_AddExecutionWorkItemAuditOrigin` | `execution_work_items` に `actor_kind` / `actor_id` / `correlation_id` を追加 |
 | `20261203153506_DropExecutionEvents` | 書き込みの無かった `execution_events` を削除。Down は空のテーブルを作り直すだけ |
+| `20261206035310_AddTenantLimitOverrides` | `tenant_limit_overrides` を追加 |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 
