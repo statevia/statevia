@@ -1,5 +1,8 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Infrastructure.Security;
 
 namespace Statevia.Service.Api.Bootstrap;
@@ -39,7 +42,7 @@ internal static class BootstrapApp
             return 0;
         }
 
-        if (command is not ("create-tenant" or "create-admin"))
+        if (command is not ("create-tenant" or "create-admin" or "limit"))
             return await UnknownCommandAsync(command).ConfigureAwait(false);
 
         ServiceProvider provider;
@@ -60,6 +63,7 @@ internal static class BootstrapApp
             {
                 "create-tenant" => await RunCreateTenantAsync(provider, subcommandArgs).ConfigureAwait(false),
                 "create-admin" => await RunCreateAdminAsync(provider, subcommandArgs).ConfigureAwait(false),
+                "limit" => await RunLimitAsync(provider, subcommandArgs).ConfigureAwait(false),
                 _ => await UnknownCommandAsync(command).ConfigureAwait(false)
             };
         }
@@ -193,6 +197,93 @@ internal static class BootstrapApp
             return 1;
         }
     }
+
+    /// <summary>
+    /// <c>limit set</c> / <c>limit unset</c> / <c>limit list</c> を実行する。失敗は終了コード 1 と標準エラーの 1 文で、上書きは変えない。
+    /// </summary>
+    /// <remarks>変更したときは、テナント・キー・変更前・変更後を標準出力に出す。接続文字列は出さない。</remarks>
+    private static async Task<int> RunLimitAsync(IServiceProvider provider, string[] args)
+    {
+        LimitCliOptions options;
+        try
+        {
+            options = LimitCliOptions.Parse(args);
+        }
+        catch (ArgumentException ex)
+        {
+            await WriteBootstrapErrorAsync(ex).ConfigureAwait(false);
+            return 1;
+        }
+
+        if (options.ShowHelp)
+        {
+            var helpWriter = options.IsHelpOnly ? Console.Out : Console.Error;
+            await BootstrapHelp.WriteLimitAsync(helpWriter).ConfigureAwait(false);
+            return options.IsHelpOnly ? 0 : 1;
+        }
+
+        try
+        {
+            var bootstrap = provider.GetRequiredService<TenantLimitBootstrap>();
+            switch (options)
+            {
+                case { Action: LimitCliAction.Set, Value: null }:
+                    await Console.Error.WriteLineAsync($"Error: Value must be a number: {options.RawValue}").ConfigureAwait(false);
+                    return 1;
+                case { Action: LimitCliAction.Set, Value: { } value }:
+                    var set = await bootstrap.SetAsync(options.TenantKey, options.KeyName, value, CancellationToken.None).ConfigureAwait(false);
+                    await WriteLimitChangeAsync("Set", set).ConfigureAwait(false);
+                    return 0;
+                case { Action: LimitCliAction.Unset }:
+                    var unset = await bootstrap.UnsetAsync(options.TenantKey, options.KeyName, CancellationToken.None).ConfigureAwait(false);
+                    await WriteLimitChangeAsync("Unset", unset).ConfigureAwait(false);
+                    return 0;
+                case { Action: LimitCliAction.List }:
+                    var list = await bootstrap.ListAsync(options.TenantKey, CancellationToken.None).ConfigureAwait(false);
+                    await WriteLimitListAsync(list).ConfigureAwait(false);
+                    return 0;
+                default:
+                    throw new InvalidOperationException($"Unhandled limit action: {options.Action}.");
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DbUpdateException or OptionsValidationException)
+        {
+            await WriteBootstrapErrorAsync(ex).ConfigureAwait(false);
+            return 1;
+        }
+    }
+
+    private static Task WriteLimitChangeAsync(string verb, TenantLimitChangeResult result) =>
+        Console.Out.WriteLineAsync(
+            $"{verb} tenant limit: tenantKey={result.TenantKey} key={result.Key.Name} before={FormatOverride(result.Before)} after={FormatOverride(result.After)}");
+
+    private static async Task WriteLimitListAsync(TenantLimitListResult result)
+    {
+        await Console.Out.WriteLineAsync($"Tenant limits: tenantKey={result.TenantKey} tenantId={result.TenantId}").ConfigureAwait(false);
+        foreach (var resolution in result.Resolutions)
+        {
+            await Console.Out.WriteLineAsync(
+                $"  key={resolution.Key.Name} value={FormatValue(resolution.Value)} source={FormatSource(resolution.Source)} minimum={FormatNumber(resolution.Minimum)} ceiling={FormatNumber(resolution.Ceiling)}")
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>上書きの値。無ければ <c>(none)</c>。</summary>
+    private static string FormatOverride(decimal? value) => value is { } number ? FormatNumber(number) : "(none)";
+
+    /// <summary>実効値。ランタイム既定（値を渡さない）は <c>(runtime default)</c>。</summary>
+    private static string FormatValue(decimal? value) => value is { } number ? FormatNumber(number) : "(runtime default)";
+
+    /// <summary>DB の <c>numeric(10,2)</c> から来る末尾の 0 を落とし、カルチャに左右されない形で出す。</summary>
+    private static string FormatNumber(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string FormatSource(TenantLimitValueSource source) => source switch
+    {
+        TenantLimitValueSource.Override => "override",
+        TenantLimitValueSource.DeploymentDefault => "deployment-default",
+        TenantLimitValueSource.RuntimeDefault => "runtime-default",
+        _ => throw new InvalidOperationException($"Unhandled limit source: {source}."),
+    };
 
     private static Task WriteBootstrapErrorAsync(Exception ex) =>
         Console.Error.WriteLineAsync($"Error: {ex.Message}");

@@ -61,6 +61,30 @@ public static class RuntimeServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
+        services.AddStateviaTenantLimitDeployment(configuration);
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<ITenantLimitOverrideReader, PlatformTenantLimitOverrideReader>();
+        services.AddSingleton<TenantLimitSnapshot>();
+        services.AddSingleton<ITenantLimitResolver>(static sp => sp.GetRequiredService<TenantLimitSnapshot>());
+        services.AddHostedService(static sp => sp.GetRequiredService<TenantLimitSnapshot>());
+        return services;
+    }
+
+    /// <summary>
+    /// テナント上限のデプロイ既定とデプロイ天井（<see cref="TenantLimitDeployment"/>）と、その起動時検証を登録する。
+    /// </summary>
+    /// <remarks>
+    /// <para>3 プロセス（<see cref="AddStateviaTenantLimits"/> から）とブートストラップ CLI が同じものを使い、上書きの検証と実効値の計算を同じ値で行う。</para>
+    /// <para>天井と既定が矛盾していると、<see cref="TenantLimitDeployment"/> の解決は <see cref="OptionsValidationException"/> を投げる。ホストでは <c>ValidateOnStart</c> により起動時に投げる。</para>
+    /// </remarks>
+    /// <param name="services">サービスコレクション。</param>
+    /// <param name="configuration">アプリケーション設定。<c>Statevia:ExecutionPolicy:Sandbox</c> と <c>Statevia:ExecutionPolicy:LimitCeiling</c> を読む。</param>
+    /// <returns>呼び出しをつなげるための <paramref name="services"/>。</returns>
+    public static IServiceCollection AddStateviaTenantLimitDeployment(
+        this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
         services.AddOptions<TenantLimitSandboxSettings>()
             .Bind(configuration.GetSection(TenantLimitSandboxSettings.SectionPath));
         services.AddOptions<TenantLimitCeilingOptions>()
@@ -69,11 +93,6 @@ public static class RuntimeServiceCollectionExtensions
         services.AddSingleton<IValidateOptions<TenantLimitCeilingOptions>, TenantLimitCeilingOptionsValidator>();
         services.AddSingleton(static sp => sp.GetRequiredService<IOptions<TenantLimitSandboxSettings>>().Value
             .ToDeployment(sp.GetRequiredService<IOptions<TenantLimitCeilingOptions>>().Value));
-        services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton<ITenantLimitOverrideReader, PlatformTenantLimitOverrideReader>();
-        services.AddSingleton<TenantLimitSnapshot>();
-        services.AddSingleton<ITenantLimitResolver>(static sp => sp.GetRequiredService<TenantLimitSnapshot>());
-        services.AddHostedService(static sp => sp.GetRequiredService<TenantLimitSnapshot>());
         return services;
     }
 

@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Limits;
+
 namespace Statevia.Service.Api.Bootstrap;
 
 /// <summary>CLI ヘルプ出力。</summary>
@@ -23,6 +25,7 @@ internal static class BootstrapHelp
             Commands:
               create-tenant   Create a tenants row (tenant_key is immutable)
               create-admin    Create tenant admin (Principal + User + user_principals)
+              limit           Set, unset or list tenant limit overrides
 
             Configuration (lowest to highest priority):
               ./appsettings.json, ./appsettings.Development.json (optional, current directory)
@@ -48,6 +51,34 @@ internal static class BootstrapHelp
               --display-name <name>   Display name (default: tenant-key)
               --skip-if-exists        No-op when tenant_key already exists
               -h, --help              Show help
+            """);
+
+    /// <summary>limit ヘルプ。キーの一覧はカタログから出す。</summary>
+    /// <param name="writer">ヘルプを書き出す先。</param>
+    /// <returns>書き終えると完了するタスク。</returns>
+    public static Task WriteLimitAsync(TextWriter writer) =>
+        writer.WriteLineAsync(
+            $"""
+            Usage: ... [global options] limit <set|unset|list> [options]
+
+            Global options: --database-url, --connection-string, --config
+              Use the same settings as Service API / Worker / Scheduler (--config) so that
+              deployment defaults and ceilings (Statevia:ExecutionPolicy:Sandbox, :LimitCeiling) match.
+
+            Actions:
+              set     Set a tenant override. Rejected unless the value fits the key type,
+                      the code window and the deployment ceiling
+              unset   Remove a tenant override (succeeds when there is none)
+              list    Show effective value, source, minimum and ceiling of every key
+
+            Options:
+              --tenant-key <key>   Tenant key (required)
+              --key <name>         Limit key (set, unset)
+              --value <number>     Override value (set). Use '.' as the decimal point
+              -h, --help           Show help
+
+            Keys:
+              {string.Join(Environment.NewLine + "  ", TenantLimitCatalog.All.Select(key => key.Name))}
             """);
 
     /// <summary>create-admin ヘルプ。</summary>
