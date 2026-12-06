@@ -8,60 +8,47 @@ namespace Statevia.Runtime.Services;
 /// テナント上限の上書きのプロセス内スナップショット。<see cref="ITenantLimitResolver"/> の実装で、API・Worker・Scheduler に 1 つずつ置く。
 /// </summary>
 /// <remarks>
-/// <para>評価は DB を待たない。スナップショットが <see cref="RefreshInterval"/> より古いときは、その評価を現在のスナップショットで返し、裏の再読込を 1 本だけ起こす。同時に期限切れを見た評価が何本あっても、再読込はプロセス内で 1 本にまとまる。</para>
-/// <para>再読込は全テナントの上書き行を 1 クエリで読み、成功したときだけ原子的に差し替える。失敗したときは直前に成功したスナップショットを使い続ける。一度も成功していないあいだは上書き無しとしてデプロイ既定を返す。どちらでも無制限にはしない。</para>
-/// <para>起動時に裏で初回の読込を始める。そのあとは評価が起きたときだけ期限を見るので、評価の無いプロセスは上書き表をポーリングしない。Worker の heartbeat には載せない。</para>
-/// <para>次の再読込までの間隔は、成功・失敗のどちらでも、前回の再読込が終わってから数える。DB が落ちているあいだも評価のたびに読みに行かないため。</para>
+/// <para>評価は DB を待たず、今のスナップショットを返すだけで、再読込のきっかけにもならない。</para>
+/// <para>起動時に裏のループを始め、全テナントの上書き行を 1 クエリで読み直すことを <see cref="RefreshInterval"/> ごとに繰り返す。評価の有無に関わらず読み直すので、上書きを書いてから <see cref="RefreshInterval"/> と再読込 2 回分の時間（通常は 1 秒未満）が過ぎれば、DB が応答している限り、そのプロセスのすべての評価が新しい上書きを返す（2026-12-07 決定。評価のときだけ期限を見る作りでは、上書き後の最初の評価が必ず古い値になったため）。</para>
+/// <para>再読込は成功したときだけ原子的に差し替える。失敗したときは直前に成功したスナップショットを使い続ける。一度も成功していないあいだは上書き無しとしてデプロイ既定を返す。起動直後に DB がまだ応答せず初回の読込が失敗すると、次の読み直しまでの最大 <see cref="RefreshInterval"/> のあいだ、上書きのあるテナントもデプロイ既定で評価される。どちらでも天井は超えず、無制限にはしない。</para>
+/// <para>次の再読込までの間隔は、成功・失敗のどちらでも、前回の再読込が終わってから数える。DB が落ちているあいだも読みに行く頻度を増やさないため。DB が応答しないと、1 回の再読込が打ち切り（<see cref="RefreshTimeout"/>）まで延び、そのあいだに下げた上限は直前の値のまま残る（天井は超えない）。Worker の heartbeat には載せない。</para>
+/// <para>ループは <see cref="BackgroundService"/> が起動時に始め、停止で実行中の再読込をキャンセルして終わる。</para>
 /// </remarks>
 /// <param name="deployment">デプロイ既定とデプロイ天井。</param>
 /// <param name="reader">全テナントの上書きを読む。</param>
-/// <param name="timeProvider">期限の判定に使う時計。</param>
+/// <param name="timeProvider">再読込の間隔の待ちに使う時計。</param>
 /// <param name="logger">再読込の失敗だけを記録する。</param>
 internal sealed class TenantLimitSnapshot(
     TenantLimitDeployment deployment,
     ITenantLimitOverrideReader reader,
     TimeProvider timeProvider,
-    ILogger<TenantLimitSnapshot> logger) : ITenantLimitResolver, IHostedService, IDisposable
+    ILogger<TenantLimitSnapshot> logger) : BackgroundService, ITenantLimitResolver
 {
     /// <summary>
-    /// 再読込の間隔（10 秒）。上書き表の全行 1 クエリは実行負荷に対して無視でき、申請・更新・反映の人間の手順より十分短い。
-    /// これより縮めても運用手順は速くならず、DB の往復だけが増える。
+    /// 再読込の間隔（30 秒）。上書き行は数十件ほどで、30 秒ごとの 1 クエリはプロセスが 3 つあっても DB の負荷として無視できる。
+    /// 上書きの変更は運用者が CLI で手で行うので、反映の保証が 30 秒あまりなら運用手順に差は出ない。
     /// </summary>
-    public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
 
-    /// <summary>1 回の再読込の打ち切り（30 秒）。応答しない DB で再読込が終わらず、次の再読込が永久に起きなくなるのを防ぐ。</summary>
+    /// <summary>
+    /// 1 回の再読込の打ち切り（30 秒）。応答しない DB で再読込が終わらず、ループが止まったままになるのを防ぐ。
+    /// 正常なら 1 秒未満で終わる全行 1 クエリなので、間隔と同じ長さを待てば DB の一時的な遅れでは打ち切らない。打ち切ったときは失敗として記録し、次の間隔で読み直す。
+    /// </summary>
     public static readonly TimeSpan RefreshTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly CancellationTokenSource _stopping = new();
-
-    /// <summary>再読込の開始・停止・破棄を直列化するロック。評価の速い経路（期限内の <see cref="Resolve"/>）では取らない。</summary>
+    /// <summary>テスト用の完了の印を差し替えるロック。評価（<see cref="Resolve"/>）では取らない。</summary>
     private readonly Lock _gate = new();
 
     /// <summary>最後に成功した上書き。キーはテナントとキー文字列。一度も成功していなければ null。</summary>
     private Dictionary<(Guid TenantId, string LimitKey), decimal>? _overrides;
 
-    /// <summary>次に再読込してよい時刻（UTC の ticks）。最初は即時。書くのは <see cref="_gate"/> の中だけ。</summary>
-    private long _nextRefreshAtTicks = long.MinValue;
-
-    /// <summary>再読込中なら true。プロセス内で 1 本にまとめるための印。<see cref="_gate"/> の中で読み書きする。</summary>
-    private bool _refreshing;
-
-    /// <summary>停止または破棄が始まったら true。以後の再読込は始めない。<see cref="_gate"/> の中で読み書きする。</summary>
-    private bool _stopped;
-
-    /// <summary>破棄済みなら true。<see cref="_gate"/> の中で読み書きする。</summary>
-    private bool _disposed;
-
-    /// <summary>実行中または最後の再読込。停止時に待つ。<see cref="_gate"/> の中で読み書きする。</summary>
-    private Task _refreshTask = Task.CompletedTask;
+    /// <summary>次の再読込（成功・失敗を問わない）が終わり、その次の待ちが始まったら完了するタスク。テスト用。<see cref="_gate"/> の中で読み書きする。</summary>
+    private TaskCompletionSource _nextRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <inheritdoc />
     public TenantLimitResolution Resolve(Guid tenantId, TenantLimitKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (timeProvider.GetUtcNow().UtcTicks >= Volatile.Read(ref _nextRefreshAtTicks))
-            TryStartRefresh();
-
         var overrides = Volatile.Read(ref _overrides);
         decimal? overrideValue = overrides is not null && overrides.TryGetValue((tenantId, key.Name), out var value)
             ? value
@@ -69,95 +56,56 @@ internal sealed class TenantLimitSnapshot(
         return deployment.Resolve(key, overrideValue);
     }
 
-    /// <summary>初回の読込を裏で始める。起動は待たせない。</summary>
-    /// <param name="cancellationToken">起動のキャンセル トークン。使わない。</param>
-    /// <returns>完了済みのタスク。</returns>
-    public Task StartAsync(CancellationToken cancellationToken)
-    {
-        TryStartRefresh();
-        return Task.CompletedTask;
-    }
-
-    /// <summary>以後の再読込を止め、実行中の再読込をキャンセルして、終わるのを待つ。</summary>
-    /// <remarks>ホストは <see cref="Dispose"/> を先に呼ぶことがある。そのときはすでにキャンセル済みなので、再読込の終わりだけを待つ。<see cref="Dispose"/> と別のスレッドから同時には呼ばない前提で、Generic Host はこの順を守る。</remarks>
-    /// <param name="cancellationToken">停止の猶予が切れたときのキャンセル トークン。</param>
-    /// <returns>再読込が終わったら完了するタスク。</returns>
-    public async Task StopAsync(CancellationToken cancellationToken)
-    {
-        Task running;
-        bool cancel;
-        lock (_gate)
-        {
-            cancel = !_stopped;
-            _stopped = true;
-            running = _refreshTask;
-        }
-
-        if (cancel)
-            await _stopping.CancelAsync().ConfigureAwait(false);
-
-        await running.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>以後の再読込を止めてから破棄する。<see cref="StopAsync"/> より先に呼ばれても、実行中の再読込はキャンセルされる。</summary>
-    public void Dispose()
-    {
-        bool cancel;
-        lock (_gate)
-        {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-            cancel = !_stopped;
-            _stopped = true;
-        }
-
-        if (cancel)
-            _stopping.Cancel();
-
-        _stopping.Dispose();
-    }
-
-    /// <summary>テスト用: 実行中または最後の再読込のタスク。</summary>
-    internal Task RefreshTask
+    /// <summary>
+    /// テスト用: 次の再読込が終わり、その次の待ちが始まったら完了するタスク。時計を進める前に取っておく。
+    /// </summary>
+    internal Task NextRefreshCompleted
     {
         get
         {
             lock (_gate)
-                return _refreshTask;
+                return _nextRefresh.Task;
         }
     }
 
-    /// <summary>
-    /// 停止しておらず、再読込が走っておらず、期限が来ていれば、1 本だけ裏で始める。評価のスレッドでは DB に触れない。
-    /// </summary>
-    /// <remarks>期限はロックの中で見直す。直前に終わった再読込が次の期限を書いたあとに、遅れて来た評価がもう 1 本始めないため。</remarks>
-    private void TryStartRefresh()
+    /// <summary>停止まで、再読込と <see cref="RefreshInterval"/> の待ちを繰り返す。初回の読込も裏で行い、起動は待たせない。例外は外へ出さない。</summary>
+    /// <param name="stoppingToken">停止のトークン。</param>
+    /// <returns>停止で終わるタスク。</returns>
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        lock (_gate)
+        // 初回の読込の同期部分（スコープと DbContext の生成）で、ホストの起動を待たせないため。
+        await Task.Yield();
+        while (!stoppingToken.IsCancellationRequested)
         {
-            if (_stopped || _refreshing || timeProvider.GetUtcNow().UtcTicks < _nextRefreshAtTicks)
-                return;
+            await RefreshAsync(stoppingToken).ConfigureAwait(false);
 
-            _refreshing = true;
-            // 停止のトークンを渡すと始まらないまま _refreshing が戻らないので、キャンセルは RefreshAsync の中で扱う。
-            _refreshTask = Task.Run(RefreshAsync, CancellationToken.None);
+            // 待ちのタイマーを作ってから完了を知らせる。テストが完了を見てから時計を進めたとき、その進みを待ちが取りこぼさないため。
+            var delay = Task.Delay(RefreshInterval, timeProvider, stoppingToken);
+            SignalRefreshCompleted();
+            try
+            {
+                await delay.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
         }
     }
 
     /// <summary>全テナントの上書きを読み、成功したときだけ差し替える。例外は外へ出さない。</summary>
     /// <remarks>停止のあとに起きた例外は、種類を問わず失敗として記録しない。</remarks>
-    private async Task RefreshAsync()
+    /// <param name="stoppingToken">停止のトークン。</param>
+    private async Task RefreshAsync(CancellationToken stoppingToken)
     {
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             timeout.CancelAfter(RefreshTimeout);
             var rows = await reader.ListAsync(timeout.Token).ConfigureAwait(false);
             Volatile.Write(ref _overrides, rows.ToDictionary(row => (row.TenantId, row.LimitKey), row => row.Value));
         }
-        catch (Exception) when (_stopping.IsCancellationRequested)
+        catch (Exception) when (stoppingToken.IsCancellationRequested)
         {
             // 停止中は、キャンセルされた接続がどの例外で返っても失敗として記録しない。打ち切りのキャンセルでは停止の印が立たないので、下で記録される。
         }
@@ -165,13 +113,18 @@ internal sealed class TenantLimitSnapshot(
         {
             logger.RefreshFailed(exception);
         }
-        finally
+    }
+
+    /// <summary>テスト用の完了の印を立て、次の再読込のための印に差し替える。</summary>
+    private void SignalRefreshCompleted()
+    {
+        TaskCompletionSource completed;
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                Volatile.Write(ref _nextRefreshAtTicks, (timeProvider.GetUtcNow() + RefreshInterval).UtcTicks);
-                _refreshing = false;
-            }
+            completed = _nextRefresh;
+            _nextRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+
+        completed.SetResult();
     }
 }

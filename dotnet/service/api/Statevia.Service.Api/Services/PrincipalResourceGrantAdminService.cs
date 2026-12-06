@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Service.Api.Contracts.Admin;
 
@@ -14,18 +15,25 @@ namespace Statevia.Service.Api.Services;
 /// 実行は所属と許可の両方を要求するため、所属の外へ付けた許可は何も通さない行になるからである。
 /// 操作する管理者自身の所属は問わない（未所属の project にも付けられる）。
 /// </para>
+/// <para>
+/// 件数の上限は、呼び出しテナントのテナント上限の実効値（<see cref="TenantLimitCatalog.PrincipalGrantProjects"/> / <see cref="TenantLimitCatalog.PrincipalGrantDefinitions"/>）で、Principal ごとに数える。
+/// 超えた置換は保存しない。空配列は件数上限に関わらず受け付ける。上限を下げても保存済みの許可は消さず、次の置換で超えていれば拒否する。
+/// 実効値はプロセス内のスナップショット（<see cref="ITenantLimitResolver"/>）から読む。上書きを変えてから約 30 秒（スナップショットの再読込の間隔と読み直しの時間）が過ぎれば、DB が応答している限り、次の置換から新しい上限で判定する。
+/// </para>
 /// </remarks>
 /// <param name="dbFactory">定義のテナント一致を見るためのコンテキスト。</param>
 /// <param name="grants">許可の正本。</param>
 /// <param name="projects">project の存在と、対象 Principal の所属ロールの参照。</param>
 /// <param name="executor">認可読み取りのトランザクション。</param>
 /// <param name="auditContext">置き換えの監査記録の組み立て。</param>
+/// <param name="limits">許可件数のテナント上限の実効値。</param>
 internal sealed class PrincipalResourceGrantAdminService(
     IDbContextFactory<CoreDbContext> dbFactory,
     IPrincipalResourceGrantStore grants,
     IProjectRepository projects,
     ICoreTransactionExecutor executor,
-    IAuditContext auditContext)
+    IAuditContext auditContext,
+    ITenantLimitResolver limits)
 {
     /// <summary>当該 Principal の許可を種別ごとに返す。</summary>
     /// <param name="principalId">対象 Principal。</param>
@@ -47,7 +55,7 @@ internal sealed class PrincipalResourceGrantAdminService(
     /// <param name="cancellationToken">キャンセル。</param>
     /// <returns>置換後の許可。</returns>
     /// <remarks>置き換えの前後の ID を監査記録に残し、置き換えと同じトランザクションで書く。</remarks>
-    /// <exception cref="ApiValidationException">配列の省略、空 GUID、件数超過、対象 Principal が executor 未満。</exception>
+    /// <exception cref="ApiValidationException">配列の省略、空 GUID、テナントの実効件数の超過、対象 Principal が executor 未満。</exception>
     /// <exception cref="NotFoundException">project または定義が当該テナントに無いとき。</exception>
     public async Task<PrincipalResourceGrantsDto> ReplaceAsync(
         Guid tenantId,
@@ -58,8 +66,8 @@ internal sealed class PrincipalResourceGrantAdminService(
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(auditTarget);
-        var projectIds = Normalize(request.ProjectIds, "projectIds", PrincipalResourceGrantLimits.MaxProjects);
-        var definitionIds = Normalize(request.DefinitionIds, "definitionIds", PrincipalResourceGrantLimits.MaxDefinitions);
+        var projectIds = Normalize(request.ProjectIds, "projectIds", ResolveMaxCount(tenantId, TenantLimitCatalog.PrincipalGrantProjects));
+        var definitionIds = Normalize(request.DefinitionIds, "definitionIds", ResolveMaxCount(tenantId, TenantLimitCatalog.PrincipalGrantDefinitions));
 
         foreach (var projectId in projectIds)
             await EnsureProjectExecutableAsync(tenantId, principalId, projectId, cancellationToken).ConfigureAwait(false);
@@ -83,6 +91,13 @@ internal sealed class PrincipalResourceGrantAdminService(
         await grants.ReplaceAsync(principalId, projectIds, definitionIds, auditRecord, cancellationToken).ConfigureAwait(false);
         return await GetAsync(principalId, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>許可件数のキーの、テナントの実効値を件数として返す。</summary>
+    /// <remarks>許可件数のキーは整数の種類で、上書きは CLI が整数だけを通すので、実効値は整数になる。デプロイ既定が必ずある（無ければコード絶対天井）ので、実効値が無いのは実装の誤り。</remarks>
+    private int ResolveMaxCount(Guid tenantId, TenantLimitKey key) =>
+        limits.Resolve(tenantId, key).Value is { } value
+            ? decimal.ToInt32(value)
+            : throw new InvalidOperationException($"{key.Name} has no effective value.");
 
     /// <summary>空 GUID を拒み、重複を除いた件数が上限以内であることを要求する。</summary>
     private static Guid[] Normalize(IReadOnlyList<Guid>? ids, string fieldName, int maxCount)
