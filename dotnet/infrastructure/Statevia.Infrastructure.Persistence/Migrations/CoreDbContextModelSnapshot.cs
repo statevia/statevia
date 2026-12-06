@@ -612,7 +612,7 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_schedules_job_key", "job_key IS NULL OR job_key = 'stuck-execution-report'");
 
-                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\r\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
+                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
                         });
                 });
 
@@ -1421,6 +1421,31 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Statevia.Infrastructure.Persistence.TenantLimitOverrideRow", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("LimitKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("limit_key");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<decimal>("ValueNumeric")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)")
+                        .HasColumnName("value_numeric");
+
+                    b.HasKey("TenantId", "LimitKey");
+
+                    b.ToTable("tenant_limit_overrides", (string)null);
+                });
+
             modelBuilder.Entity("Statevia.Infrastructure.Persistence.TenantNotificationSmtpRow", b =>
                 {
                     b.Property<Guid>("TenantId")
@@ -1812,6 +1837,15 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Statevia.Infrastructure.Persistence.TenantActionBindingRow", b =>
+                {
+                    b.HasOne("Statevia.Infrastructure.Persistence.TenantRow", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Statevia.Infrastructure.Persistence.TenantLimitOverrideRow", b =>
                 {
                     b.HasOne("Statevia.Infrastructure.Persistence.TenantRow", null)
                         .WithMany()

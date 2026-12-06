@@ -141,6 +141,8 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string BindingId = "binding_id";
         public const string ValuePlaintext = "value_plaintext";
         public const string ValueProtected = "value_protected";
+        public const string LimitKey = "limit_key";
+        public const string ValueNumeric = "value_numeric";
         public const string ActionId = "action_id";
         public const string Port = "port";
         public const string SmtpUser = "smtp_user";
@@ -249,6 +251,9 @@ internal class CoreDbContext : DbContext, ICoreDatabase
 
     /// <summary>テナントの Action 変数とシークレット。</summary>
     public DbSet<TenantActionBindingRow> TenantActionBindings => Set<TenantActionBindingRow>();
+
+    /// <summary>テナント上限のテナント上書き。上書きのあるキーだけ。</summary>
+    public DbSet<TenantLimitOverrideRow> TenantLimitOverrides => Set<TenantLimitOverrideRow>();
 
     /// <summary>管理操作の監査記録（append-only）。</summary>
     public DbSet<AuditRecordRow> AuditRecords => Set<AuditRecordRow>();
@@ -746,6 +751,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         ConfigureScheduleTenantIdEntityFilters(modelBuilder);
         ConfigureSecurityTenantIdEntityFilters(modelBuilder);
         ConfigureNotificationSmtpTenantIdEntityFilter(modelBuilder);
+        ConfigureLimitOverrideTenantIdEntityFilter(modelBuilder);
         ConfigureActionBindingTenantIdEntityFilter(modelBuilder);
         ConfigureAuditRecordTenantIdEntityFilter(modelBuilder);
     }
@@ -830,6 +836,14 @@ internal class CoreDbContext : DbContext, ICoreDatabase
     private void ConfigureNotificationSmtpTenantIdEntityFilter(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<TenantNotificationSmtpRow>().HasQueryFilter(e =>
+            !_queryFilterOptions.IsEnabled ||
+            (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
+    }
+
+    /// <summary>テナント上限の上書きのテナント query filter。</summary>
+    private void ConfigureLimitOverrideTenantIdEntityFilter(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<TenantLimitOverrideRow>().HasQueryFilter(e =>
             !_queryFilterOptions.IsEnabled ||
             (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
     }
@@ -1056,6 +1070,20 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.SmtpUser).HasMaxLength(256).HasColumnName(Columns.SmtpUser);
             e.Property(x => x.PasswordProtected).HasColumnName(Columns.PasswordProtected);
             e.Property(x => x.DefaultFrom).HasMaxLength(256).HasColumnName(Columns.DefaultFrom);
+            e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
+            e.HasOne<TenantRow>()
+                .WithMany()
+                .HasForeignKey(x => x.TenantId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TenantLimitOverrideRow>(e =>
+        {
+            e.ToTable("tenant_limit_overrides");
+            e.HasKey(x => new { x.TenantId, x.LimitKey });
+            e.Property(x => x.TenantId).HasColumnName(Columns.TenantId);
+            e.Property(x => x.LimitKey).HasMaxLength(64).HasColumnName(Columns.LimitKey);
+            e.Property(x => x.ValueNumeric).HasPrecision(10, 2).HasColumnName(Columns.ValueNumeric);
             e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
             e.HasOne<TenantRow>()
                 .WithMany()
