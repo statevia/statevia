@@ -18,7 +18,7 @@ namespace Statevia.Service.Api.Services;
 /// <para>
 /// 件数の上限は、呼び出しテナントのテナント上限の実効値（<see cref="TenantLimitCatalog.PrincipalGrantProjects"/> / <see cref="TenantLimitCatalog.PrincipalGrantDefinitions"/>）で、Principal ごとに数える。
 /// 超えた置換は保存しない。空配列は件数上限に関わらず受け付ける。上限を下げても保存済みの許可は消さず、次の置換で超えていれば拒否する。
-/// 実効値はプロセス内のスナップショット（<see cref="ITenantLimitResolver"/>）から読む。スナップショットは評価のときだけ期限（10 秒）を見て裏で再読込するので、上書きを変えたあとの最初の置換は前の上限で判定されることがある。
+/// 実効値はプロセス内のスナップショット（<see cref="ITenantLimitResolver"/>）から読む。上書きを変えてから約 30 秒（スナップショットの再読込の間隔と読み直しの時間）が過ぎれば、DB が応答している限り、次の置換から新しい上限で判定する。
 /// </para>
 /// </remarks>
 /// <param name="dbFactory">定義のテナント一致を見るためのコンテキスト。</param>
