@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Limits;
+
 namespace Statevia.Core.Application.Scheduling;
 
 /// <summary>
@@ -14,11 +16,11 @@ public sealed record EffectiveActionTimeoutSettings(int? SandboxTimeoutSeconds, 
     /// <summary>設定が無いときの既定（Docker 既定 60 秒）。</summary>
     public static EffectiveActionTimeoutSettings PlatformDefault { get; } = new(null, DefaultDockerSeconds);
 
-    /// <summary>秒数の下限。</summary>
-    public const int MinSeconds = 10;
+    /// <summary>秒数の下限（10 秒）。テナント上限のカタログ <see cref="TenantLimitCatalog.MinSandboxTimeoutSeconds"/> と同じ値。</summary>
+    public const int MinSeconds = TenantLimitCatalog.MinSandboxTimeoutSeconds;
 
-    /// <summary>秒数の上限。</summary>
-    public const int MaxSeconds = 3_600;
+    /// <summary>秒数の上限（3600 秒）。テナント上限のカタログ <see cref="TenantLimitCatalog.MaxSandboxTimeoutSeconds"/> と同じ値。</summary>
+    public const int MaxSeconds = TenantLimitCatalog.MaxSandboxTimeoutSeconds;
 
     /// <summary>Docker 既定タイムアウト（秒）。</summary>
     public const int DefaultDockerSeconds = 60;

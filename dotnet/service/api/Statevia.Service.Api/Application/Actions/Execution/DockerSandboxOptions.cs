@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Limits;
+
 namespace Statevia.Service.Api.Application.Actions.Execution;
 
 /// <summary>
@@ -24,15 +26,15 @@ internal sealed class DockerSandboxOptions
 
     /// <summary>
     /// <see cref="DefaultTimeoutSeconds"/> の下限（10 秒）。
-    /// コールドスタート〜 Echo 完了の実測安定床（5 秒）に余裕を載せた運用下限。
+    /// テナント上限のカタログ <see cref="TenantLimitCatalog.MinSandboxTimeoutSeconds"/> と同じ値で、根拠はそちらに書く。
     /// </summary>
-    public const int MinDefaultTimeoutSeconds = 10;
+    public const int MinDefaultTimeoutSeconds = TenantLimitCatalog.MinSandboxTimeoutSeconds;
 
     /// <summary>
     /// <see cref="DefaultTimeoutSeconds"/> の上限（1 時間）。
-    /// 共有ホストでの長時間占有を抑え、かつ <c>CancelAfter</c> の過大値を起動時に防ぐ。
+    /// テナント上限のカタログ <see cref="TenantLimitCatalog.MaxSandboxTimeoutSeconds"/> と同じ値で、根拠はそちらに書く。
     /// </summary>
-    public const int MaxDefaultTimeoutSeconds = 3_600;
+    public const int MaxDefaultTimeoutSeconds = TenantLimitCatalog.MaxSandboxTimeoutSeconds;
 
     /// <summary>
     /// <see cref="GrpcPort"/> の下限。
