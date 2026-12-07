@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.30 |
-| 更新日 | 2026-12-06 |
+| Version | 1.31 |
+| 更新日 | 2026-12-07 |
+
+**Version 1.31（2026-12-07）**: `tenant_limit_overrides` を読み書きする処理を書いた。書くのはブートストラップ CLI の `limit set` / `limit unset` だけで、Service API・Worker・Scheduler は 30 秒ごとに全テナント分を読む。スキーマの変更は無い。
 
 **Version 1.30（2026-12-06）**: テナント上限（ソフトリミット）のテナント上書き `tenant_limit_overrides` を追加した（マイグレーション `AddTenantLimitOverrides`）。読み書きする処理はまだ無い。
 
@@ -682,7 +684,9 @@ User と ServiceAccount の閲覧・開始・再開・取消を絞るオプト�
 
 ### 2.27 tenant_limit_overrides
 
-テナント上限（ソフトリミット）のテナント上書き。上書きのあるキーだけを持ち、行が無いキーはデプロイ既定に戻る。キーはコードの閉じたカタログ（`principal.grants.projects`、`principal.grants.definitions`、`sandbox.memoryMiB`、`sandbox.cpu`、`sandbox.timeoutSeconds`）で、キーの名前と値の範囲は書き込む側が検証する。DB はキーの名前も値の範囲も検査しない。更新者の列は置かない。読み書きする処理はまだ無い。
+テナント上限（ソフトリミット）のテナント上書き。上書きのあるキーだけを持ち、行が無いキーはデプロイ既定に戻る。キーはコードの閉じたカタログ（`principal.grants.projects`、`principal.grants.definitions`、`sandbox.memoryMiB`、`sandbox.cpu`、`sandbox.timeoutSeconds`）で、キーの名前と値の範囲は書き込む側が検証する。DB はキーの名前も値の範囲も検査しない。更新者の列は置かない。
+
+書くのはブートストラップ CLI の `limit set` / `limit unset` だけで、HTTP API からは読み書きできない。`numeric(10,2)` は小数第 3 位以下を拒否せず丸めるので、型と範囲は CLI が書く前に確かめる。Service API・Worker・Scheduler は、全テナントの上書きを 30 秒ごとに 1 クエリで読み、プロセス内に持つ（`IPlatformDataAccess` 経由）。キーの意味と実効値の決まりは [actions/platform.md §4.3](../specifications/actions/platform.md#43-テナント上限ソフトリミット)。
 
 | カラム | 型 | 制約 | 説明 |
 | --- | --- | --- | --- |

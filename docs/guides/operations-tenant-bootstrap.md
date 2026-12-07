@@ -3,9 +3,9 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.4.0 |
-| 更新日 | 2026-09-29 |
-| 関連 | [security-runtime.md](../specifications/platform/security-runtime.md), [operations-docker.md](operations-docker.md) |
+| Version | 1.5.0 |
+| 更新日 | 2026-12-07 |
+| 関連 | [security-runtime.md](../specifications/platform/security-runtime.md), [operations-docker.md](operations-docker.md), [actions/platform.md](../specifications/actions/platform.md) |
 
 ---
 
@@ -166,3 +166,75 @@ UI では `/login` から同じ資格情報でサインインできる（`nodejs
 
 - 本フェーズのマイグレーションは **`Down` 可能**（security テーブル drop + 既存テーブル無変更）。
 - 本番では Down の代わりに **手動で security テーブルを truncate/drop** する手順を runbook に残す。
+
+## 7. テナント上限の上書き
+
+テナント上限（ソフトリミット）は、テナントごとに変えられる数値の上限である。キーの意味と実効値の決まりは [actions/platform.md §4.3](../specifications/actions/platform.md#43-テナント上限ソフトリミット)。上書きを変えられるのはブートストラップ CLI の `limit` コマンドだけで、HTTP API と Studio からは変えられない。
+
+`limit` は、Service API・Worker・Scheduler と同じ設定（`Statevia:ExecutionPolicy:Sandbox` と `Statevia:ExecutionPolicy:LimitCeiling`）を読んで、デプロイ既定とデプロイ天井を決める。別の設定で実行すると、一覧の値と拒否の判定が実際のプロセスとずれる。`--config` か環境変数で、同じ設定を渡す。設定が矛盾していれば、CLI も終了コード 1 で終わる。
+
+```bash
+cd dotnet/service/api
+export DATABASE_URL="postgres://<user>:<password>@localhost:5432/<database>"
+
+# 全キーの実効値を見る（上書きが無くても 5 キーを出す）
+dotnet run --project Statevia.Service.Api.Bootstrap -- \
+  --config Statevia.Service.Api/appsettings.json \
+  limit list --tenant-key acme-corp
+
+# 上書きを書く
+dotnet run --project Statevia.Service.Api.Bootstrap -- \
+  --config Statevia.Service.Api/appsettings.json \
+  limit set --tenant-key acme-corp --key sandbox.memoryMiB --value 512
+
+# 上書きを消す（デプロイ既定に戻る）
+dotnet run --project Statevia.Service.Api.Bootstrap -- \
+  --config Statevia.Service.Api/appsettings.json \
+  limit unset --tenant-key acme-corp --key sandbox.memoryMiB
+```
+
+| 操作 | オプション | 動き |
+| --- | --- | --- |
+| `limit list` | `--tenant-key` | 全キーの実効値（`value`）、出どころ（`source`）、下限（`minimum`）、天井（`ceiling`）を出す |
+| `limit set` | `--tenant-key`、`--key`、`--value` | 上書きを追加または更新する。変更前と変更後を標準出力に出す |
+| `limit unset` | `--tenant-key`、`--key` | 上書きを消す。上書きが無くても成功する |
+
+- `--key` は `principal.grants.projects`、`principal.grants.definitions`、`sandbox.memoryMiB`、`sandbox.cpu`、`sandbox.timeoutSeconds` のどれか。大文字と小文字を区別する。
+- `--value` の小数点は `.` だけを受け付ける。小数を書けるのは `sandbox.cpu` だけで、小数第 2 位までである。
+- 同じオプションを 2 回書くと拒否する。
+- 停止中・アーカイブ済みのテナントにも書ける。
+
+出力の例:
+
+```text
+Tenant limits: tenantKey=acme-corp tenantId=<uuid>
+  key=principal.grants.projects value=32 source=deployment-default minimum=1 ceiling=32
+  key=principal.grants.definitions value=128 source=deployment-default minimum=1 ceiling=128
+  key=sandbox.memoryMiB value=512 source=override minimum=64 ceiling=1024
+  key=sandbox.cpu value=(runtime default) source=runtime-default minimum=0.25 ceiling=8
+  key=sandbox.timeoutSeconds value=60 source=deployment-default minimum=10 ceiling=3600
+
+Set tenant limit: tenantKey=acme-corp key=sandbox.memoryMiB before=(none) after=512
+Unset tenant limit: tenantKey=acme-corp key=sandbox.memoryMiB before=512 after=(none)
+```
+
+`source` は `override`（テナントの上書き）、`deployment-default`（デプロイ既定）、`runtime-default`（上書きもデプロイ既定も無く、制限を渡さない。メモリと CPU だけ）のどれかである。
+
+次のときは上書きを変えず、標準エラーに `Error:` で始まる 1 文を出して、終了コード 1 で終わる。接続文字列は出さない。
+
+| 条件 | 文の例 |
+| --- | --- |
+| テナントが無い | `Tenant 'acme-corp' not found.` |
+| キーがカタログに無い | `Unknown limit key: ...`（使えるキーの一覧が続く） |
+| 値が数値として読めない | `Value must be a number: ...` |
+| 整数のキーに小数、または小数第 3 位以下 | `Value for sandbox.memoryMiB must be an integer.` |
+| 下限〜コード絶対天井の外 | `Value for sandbox.memoryMiB must be between 64 and 8192.` |
+| デプロイ天井を超える | `Value for sandbox.memoryMiB must not exceed the deployment ceiling 1024.` |
+| 同じテナント・同じキーへの `set` が同時に走った | `... was changed at the same time. Run the command again.` |
+
+反映と注意:
+
+- Service API・Worker・Scheduler は 30 秒ごとに上書きを読み直す。書いてから 30 秒あまり待てば、再起動なしで新しい値になる。
+- 開始済みの Container には当て直さない。動いている実行は、開始時のメモリ・CPU・タイムアウトのまま終わる。
+- 許可件数を下げても、保存済みの許可は消えない。次の置換が新しい件数を超えていれば拒否される。
+- この操作は監査記録（`audit_records`）に残らない。変更前と変更後は標準出力にだけ出るので、記録が要るなら出力を控える。
