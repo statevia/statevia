@@ -255,6 +255,13 @@ internal sealed class DefinitionRepository : IDefinitionRepository
     }
 
     /// <inheritdoc />
+    public Task<int> CountActiveInTenantAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        CancellationToken ct) =>
+        WhereActive(DefinitionsInTenant(uow, tenantId, tracked: false)).CountAsync(ct);
+
+    /// <inheritdoc />
     public Task<bool> ExistsActiveSlugInProjectAsync(
         ICoreUnitOfWork uow,
         Guid projectId,

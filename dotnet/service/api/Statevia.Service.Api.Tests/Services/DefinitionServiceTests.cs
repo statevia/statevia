@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition.Validation;
@@ -42,7 +44,8 @@ public sealed partial class DefinitionServiceTests
                 new MissingPrincipalDataAccess()),
             new ExecutionSummaryRepository(),
             new FixedAuditContext(),
-            new AuditRecordWriter(new DefaultIdGenerator()));
+            new AuditRecordWriter(new DefaultIdGenerator()),
+            new TenantResourceLimitGuard(overrides?.Limits ?? new FixedTenantLimitResolver()));
     }
 
     /// <summary>定義サービスのテストで差し替える認可。</summary>
@@ -59,6 +62,9 @@ public sealed partial class DefinitionServiceTests
 
         /// <summary>実行リソース許可。未指定時は追加制限なし。</summary>
         public PrincipalResourceGrantAuthorization? ResourceGrants { get; init; }
+
+        /// <summary>テナント上限の解決。未指定時は上書きの無い既定（定義は 2,000）。</summary>
+        public ITenantLimitResolver? Limits { get; init; }
     }
 
     private static async Task<Guid> SeedDefaultTenantAndProjectAsync(DbContextOptions<CoreDbContext> options)

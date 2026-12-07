@@ -547,6 +547,64 @@ public sealed class DefinitionRepositoryTests
         Assert.Equal(1, executionVersion.Version);
     }
 
+    /// <summary>定義の件数は、そのテナントの論理削除していない定義だけを数える。版の数は数えない。</summary>
+    [Fact]
+    public async Task CountActiveInTenantAsync_CountsOnlyActiveDefinitionsOfTenant()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = TestRepositoryFactory.CreateDefinitionRepository();
+        var otherTenantId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var otherProjectId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+
+        await using (var seed = db.Factory.CreateDbContext())
+        {
+            seed.Tenants.Add(new TenantRow
+            {
+                TenantId = otherTenantId,
+                TenantKey = "count-other",
+                DisplayName = "Other",
+                Lifecycle = TenantLifecycle.Active,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+            ProjectTestData.AddDefaultProject(seed, OwnerTenantId, OwnerTenantKey, projectId);
+            ProjectTestData.AddDefaultProject(seed, otherTenantId, "count-other", otherProjectId);
+            DefinitionTestData.AddDefinitionWithVersion(seed, OwnerTenantId, Guid.NewGuid(), "active-1", projectId);
+            var (multiVersion, _) = DefinitionTestData.AddDefinitionWithVersion(
+                seed, OwnerTenantId, Guid.NewGuid(), "active-2", projectId, version: 2);
+            seed.DefinitionVersions.Add(new DefinitionVersionRow
+            {
+                DefinitionVersionId = Guid.NewGuid(),
+                DefinitionId = multiVersion.DefinitionId,
+                Version = 1,
+                SourceYaml = "x",
+                CompiledJson = "{}",
+                CreatedAt = now
+            });
+            var (deleted, _) = DefinitionTestData.AddDefinitionWithVersion(
+                seed, OwnerTenantId, Guid.NewGuid(), "deleted", projectId);
+            deleted.DeletedAt = now;
+            DefinitionTestData.AddDefinitionWithVersion(seed, otherTenantId, Guid.NewGuid(), "other", otherProjectId);
+            await seed.SaveChangesAsync();
+        }
+
+        // Act
+        await using var uow = await uowFactory.CreateAsync();
+        var counts = new[]
+        {
+            await repo.CountActiveInTenantAsync(uow, OwnerTenantId, default),
+            await repo.CountActiveInTenantAsync(uow, otherTenantId, default),
+            await repo.CountActiveInTenantAsync(uow, Guid.NewGuid(), default)
+        };
+
+        // Assert
+        Assert.Equal([2, 1, 0], counts);
+    }
+
     /// <summary>
     /// 論理削除済み定義の project_id は解決しない（Start 認可は NotFound になる）。
     /// </summary>
