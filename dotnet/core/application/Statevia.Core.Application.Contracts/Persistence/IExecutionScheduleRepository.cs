@@ -43,6 +43,17 @@ public interface IExecutionScheduleRepository
     /// <returns>スケジュール。無ければ <see langword="null"/>。</returns>
     Task<ExecutionScheduleRow?> GetByNameAsync(Guid tenantId, string name, CancellationToken cancellationToken);
 
+    /// <summary>テナント内の、削除していない定期実行の件数を返す。システムの定期実行は数えない。</summary>
+    /// <remarks>
+    /// 定期実行の作成が、テナント上限（ソフトリミット）の <c>tenant.schedules</c> と比べるために呼ぶ。
+    /// 無効にした定期実行は数える。論理削除したもの、システムの定期実行（<c>job_key</c> があるもの）、
+    /// ほかのテナントのものは数えない。定義の Project の所属では絞らない。
+    /// </remarks>
+    /// <param name="tenantId">テナントの内部 ID（<c>tenants.tenant_id</c>）。</param>
+    /// <param name="cancellationToken">キャンセル トークン。</param>
+    /// <returns>削除していない定期実行の件数。</returns>
+    Task<int> CountTenantSchedulesAsync(Guid tenantId, CancellationToken cancellationToken);
+
     /// <summary>スケジュールを追加し、同じ保存で管理操作の監査記録を書く。</summary>
     /// <param name="row">追加するスケジュール。</param>
     /// <param name="auditRecord">
