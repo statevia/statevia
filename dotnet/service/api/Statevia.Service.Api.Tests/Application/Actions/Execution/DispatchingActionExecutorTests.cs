@@ -4,11 +4,13 @@ using Microsoft.Extensions.Options;
 using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Actions.Abstractions.Visibility;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Execution;
 using Statevia.Service.Api.Application.Actions.Catalog;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Application.Actions.Visibility;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 
@@ -248,6 +250,7 @@ public sealed class DispatchingActionExecutorTests
         services.AddSingleton<IActionHostExecutionClient, ActionExecutionTestSupport.UnconfiguredActionHostExecutionClient>();
         services.AddSingleton<IActionExecutionBackend, InProcessBackend>();
         services.AddSingleton<IActionExecutionBackend, OutOfProcessBackend>();
+        services.AddSingleton<ITenantLimitResolver>(new FixedTenantLimitResolver());
         services.AddSingleton<IActionExecutionBackend, ContainerActionBackend>();
         services.AddSingleton<IActionExecutionBackend, WasmActionBackend>();
         services.AddSingleton<IActionExecutionBackendSelector, ActionExecutionBackendSelector>();

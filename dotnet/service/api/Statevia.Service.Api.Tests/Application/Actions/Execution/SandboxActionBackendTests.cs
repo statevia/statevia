@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Options;
 using Statevia.Core.Actions.Abstractions.Execution;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Service.Api.Application.Actions.Execution;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 
@@ -12,7 +14,7 @@ public sealed class SandboxActionBackendTests
     public void ContainerMetadata_ExposesContainerContract()
     {
         // Arrange
-        var sut = new ContainerActionBackend([], CreateOptions(new SandboxOptions()));
+        var sut = new ContainerActionBackend([], CreateOptions(new SandboxOptions()), new FixedTenantLimitResolver());
 
         // Act / Assert
         Assert.Equal(ActionExecutionMode.Container, sut.Mode);
@@ -24,7 +26,7 @@ public sealed class SandboxActionBackendTests
     public void WasmMetadata_ExposesWasmContract()
     {
         // Arrange
-        var sut = new WasmActionBackend([], CreateOptions(new SandboxOptions()));
+        var sut = new WasmActionBackend([], CreateOptions(new SandboxOptions()), new FixedTenantLimitResolver());
 
         // Act / Assert
         Assert.Equal(ActionExecutionMode.Wasm, sut.Mode);
@@ -36,7 +38,7 @@ public sealed class SandboxActionBackendTests
     public async Task Container_WhenProviderNotConfigured_ReturnsSandboxRuntimeNotConfigured()
     {
         // Arrange
-        var sut = new ContainerActionBackend([], CreateOptions(new SandboxOptions()));
+        var sut = new ContainerActionBackend([], CreateOptions(new SandboxOptions()), new FixedTenantLimitResolver());
 
         // Act
         var result = await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
@@ -54,7 +56,8 @@ public sealed class SandboxActionBackendTests
         var sandbox = new SandboxOptions { ContainerProvider = "missing" };
         var sut = new ContainerActionBackend(
             [new RecordingSandboxRuntime("docker")],
-            CreateOptions(sandbox));
+            CreateOptions(sandbox),
+            new FixedTenantLimitResolver());
 
         // Act
         var result = await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
@@ -77,7 +80,7 @@ public sealed class SandboxActionBackendTests
             MemoryLimitMiB = 256,
             TimeoutSeconds = 30,
         };
-        var sut = new ContainerActionBackend([runtime], CreateOptions(sandbox));
+        var sut = new ContainerActionBackend([runtime], CreateOptions(sandbox), new FixedTenantLimitResolver());
 
         // Act
         var result = await sut.ExecuteAsync(CreateInvocation(runtimeInput: new { value = 1 }), CancellationToken.None);
@@ -92,6 +95,149 @@ public sealed class SandboxActionBackendTests
         Assert.Equal(TimeSpan.FromSeconds(30), runtime.LastLimits.Timeout);
     }
 
+    /// <summary>テナントにメモリ・CPU・タイムアウトの上書きがあれば、その開始には Sandbox 設定ではなく実効値を渡す。</summary>
+    [Fact]
+    public async Task Container_WhenTenantHasOverrides_PassesEffectiveValues()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("docker");
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxMemoryMiB, 512m);
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxCpu, 1.5m);
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 120m);
+        var sut = new ContainerActionBackend([runtime], CreateOptions(ConfiguredSandbox()), limits);
+
+        // Act
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(1.5, 512, TimeSpan.FromSeconds(120)), runtime.LastLimits);
+    }
+
+    /// <summary>別のテナントの上書きは効かず、上書きの無いテナントの開始は Sandbox 設定のまま。</summary>
+    [Fact]
+    public async Task Container_WhenOnlyOtherTenantHasOverrides_PassesSandboxOptions()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("docker");
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(Guid.NewGuid(), TenantLimitCatalog.SandboxMemoryMiB, 512m);
+        limits.SetOverride(Guid.NewGuid(), TenantLimitCatalog.SandboxTimeoutSeconds, 120m);
+        var sut = new ContainerActionBackend([runtime], CreateOptions(ConfiguredSandbox()), limits);
+
+        // Act
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.5, 256, TimeSpan.FromSeconds(30)), runtime.LastLimits);
+    }
+
+    /// <summary>Sandbox 設定が無く天井キーだけがあるメモリと CPU は天井を渡し、設定の無いタイムアウトはランタイム既定のまま渡さない。</summary>
+    [Fact]
+    public async Task Container_WhenOnlyCeilingConfigured_PassesCeilingForMemoryAndCpu()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("docker");
+        var deployment = TenantLimitDeployment.Create(
+            null,
+            null,
+            null,
+            60,
+            new TenantLimitCeilingOptions { MemoryLimitMiB = 1024, CpuLimit = 2m });
+        var sut = new ContainerActionBackend(
+            [runtime],
+            CreateOptions(new SandboxOptions { ContainerProvider = "docker" }),
+            new FixedTenantLimitResolver(deployment));
+
+        // Act
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(2.0, 1024, null), runtime.LastLimits);
+    }
+
+    /// <summary>制限は開始のたびに組む。上書きを変えても、それより前の開始に渡した制限は変わらない。</summary>
+    [Fact]
+    public async Task Container_WhenOverrideChangesBetweenStarts_KeepsEarlierStartLimits()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("docker");
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 120m);
+        var sut = new ContainerActionBackend([runtime], CreateOptions(ConfiguredSandbox()), limits);
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Act
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 300m);
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            [TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(300)],
+            runtime.AllLimits.Select(recorded => recorded.Timeout));
+    }
+
+    /// <summary>タイムアウトだけを上書きしたテナントは、タイムアウトだけが実効値になり、CPU とメモリは Sandbox 設定のまま。</summary>
+    [Fact]
+    public async Task Container_WhenOnlyTimeoutOverridden_KeepsSandboxCpuAndMemory()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("docker");
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 120m);
+        var sut = new ContainerActionBackend([runtime], CreateOptions(ConfiguredSandbox()), limits);
+
+        // Act
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.5, 256, TimeSpan.FromSeconds(120)), runtime.LastLimits);
+    }
+
+    /// <summary>WASM の開始にも、テナントの上書きの実効値を渡す。</summary>
+    [Fact]
+    public async Task Wasm_WhenTenantHasOverrides_PassesEffectiveValues()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("wasmtime");
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxMemoryMiB, 512m);
+        var sut = new WasmActionBackend([runtime], CreateOptions(new SandboxOptions { WasmProvider = "wasmtime", MemoryLimitMiB = 256 }), limits);
+
+        // Act
+        await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(null, 512, null), runtime.LastLimits);
+    }
+
+    /// <summary>要求のテナント ID が UUID として読めなければ、ランタイムを呼ばずに失敗の結果を返す。</summary>
+    [Fact]
+    public async Task Container_WhenTenantIdInvalid_ReturnsFailureWithoutRunning()
+    {
+        // Arrange
+        var runtime = new RecordingSandboxRuntime("docker");
+        var sut = new ContainerActionBackend([runtime], CreateOptions(ConfiguredSandbox()), new FixedTenantLimitResolver());
+        var invocation = CreateInvocation();
+        var invalid = invocation with
+        {
+            Request = new ActionExecutionRequest
+            {
+                ExecutionId = invocation.Request.ExecutionId,
+                StateName = invocation.Request.StateName,
+                ActionId = invocation.Request.ActionId,
+                TenantId = "not-a-uuid",
+            }
+        };
+
+        // Act
+        var result = await sut.ExecuteAsync(invalid, CancellationToken.None);
+
+        // Assert
+        Assert.Equal((false, ActionExecutionErrorCodes.ActionExecutionFailed), (result.Success, result.ErrorCode));
+        Assert.Null(runtime.LastRequest);
+    }
+
     /// <summary>Wasm は WasmProvider 設定に従ってランタイムへ委譲する。</summary>
     [Fact]
     public async Task Wasm_WhenRuntimeConfigured_DelegatesToRuntime()
@@ -99,7 +245,7 @@ public sealed class SandboxActionBackendTests
         // Arrange
         var runtime = new RecordingSandboxRuntime("wasmtime");
         var sandbox = new SandboxOptions { WasmProvider = "wasmtime" };
-        var sut = new WasmActionBackend([runtime], CreateOptions(sandbox));
+        var sut = new WasmActionBackend([runtime], CreateOptions(sandbox), new FixedTenantLimitResolver());
 
         // Act
         var result = await sut.ExecuteAsync(CreateInvocation(), CancellationToken.None);
@@ -108,6 +254,16 @@ public sealed class SandboxActionBackendTests
         Assert.True(result.Success);
         Assert.NotNull(runtime.LastRequest);
     }
+
+    /// <summary>Container のランタイムと、CPU 0.5・メモリ 256 MiB・タイムアウト 30 秒を設定した Sandbox 設定。</summary>
+    private static SandboxOptions ConfiguredSandbox() =>
+        new()
+        {
+            ContainerProvider = "docker",
+            CpuLimit = 0.5,
+            MemoryLimitMiB = 256,
+            TimeoutSeconds = 30,
+        };
 
     private static IOptions<ExecutionPolicyOptions> CreateOptions(SandboxOptions sandbox) =>
         Options.Create(new ExecutionPolicyOptions { Sandbox = sandbox });
@@ -134,6 +290,8 @@ public sealed class SandboxActionBackendTests
 
         public SandboxLimits? LastLimits { get; private set; }
 
+        public List<SandboxLimits> AllLimits { get; } = [];
+
         public Task<ActionExecutionResult> RunAsync(
             ActionExecutionRequest request,
             SandboxLimits limits,
@@ -141,6 +299,7 @@ public sealed class SandboxActionBackendTests
         {
             LastRequest = request;
             LastLimits = limits;
+            AllLimits.Add(limits);
             return Task.FromResult(new ActionExecutionResult { Success = true });
         }
     }

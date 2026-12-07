@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Contracts.Scheduling;
 using Statevia.Core.Application.Scheduling;
 using Statevia.Core.Application.Services;
@@ -351,6 +352,50 @@ public sealed partial class ExecutionScheduleDispatchServiceTests
         Assert.False(run.Manual);
     }
 
+    /// <summary>テナントのタイムアウトに上書きがあれば、停滞の閾値はその実効秒になる（2 分前の Running は 10 分の閾値では数えない）。</summary>
+    [Fact]
+    public async Task DispatchDueAsync_SystemReport_WhenTenantOverridesTimeout_UsesTenantSeconds()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executions = new FakeExecutionService(db.TenantAccessor);
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(TestTenantIds.DefaultTenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 600m);
+        var sut = CreateSut(db, Guid.NewGuid(), executions, limits: limits);
+        await SeedSystemReportFixtureAsync(db);
+
+        // Act
+        await sut.DispatchDueAsync(DueNowUtc, limit: 64, CancellationToken.None);
+
+        // Assert
+        await using var verify = db.Factory.CreateDbContext();
+        var run = await verify.ExecutionScheduleRuns.IgnoreQueryFilters()
+            .SingleAsync(row => row.Outcome == ExecutionScheduleRunOutcomes.Completed);
+        Assert.Equal("""{"stuckExecutionCount":0,"failedScheduleRunCount":1}""", run.SummaryJson);
+    }
+
+    /// <summary>別のテナントのタイムアウトの上書きは、このテナントの停滞の閾値に効かない。</summary>
+    [Fact]
+    public async Task DispatchDueAsync_SystemReport_WhenOtherTenantOverridesTimeout_UsesProcessDefault()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executions = new FakeExecutionService(db.TenantAccessor);
+        var limits = new FixedTenantLimitResolver();
+        limits.SetOverride(TestTenantIds.T1TenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 600m);
+        var sut = CreateSut(db, Guid.NewGuid(), executions, limits: limits);
+        await SeedSystemReportFixtureAsync(db);
+
+        // Act
+        await sut.DispatchDueAsync(DueNowUtc, limit: 64, CancellationToken.None);
+
+        // Assert
+        await using var verify = db.Factory.CreateDbContext();
+        var run = await verify.ExecutionScheduleRuns.IgnoreQueryFilters()
+            .SingleAsync(row => row.Outcome == ExecutionScheduleRunOutcomes.Completed);
+        Assert.Equal("""{"stuckExecutionCount":1,"failedScheduleRunCount":1}""", run.SummaryJson);
+    }
+
     /// <summary>実効 Action タイムアウトが範囲外なら補正せず REPORT_FAILED。</summary>
     [Fact]
     public async Task DispatchDueAsync_SystemReport_WhenTimeoutOutOfRange_FailsWithoutStart()
@@ -565,7 +610,8 @@ public sealed partial class ExecutionScheduleDispatchServiceTests
         bool principalActive = true,
         TenantLifecycle tenantLifecycle = TenantLifecycle.Active,
         EffectiveActionTimeoutSettings? actionTimeout = null,
-        IAuditContext? auditContext = null)
+        IAuditContext? auditContext = null,
+        FixedTenantLimitResolver? limits = null)
     {
         var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
         var principals = new StubPrincipalDataAccess();
@@ -580,7 +626,8 @@ public sealed partial class ExecutionScheduleDispatchServiceTests
             new DefaultIdGenerator(),
             new ExecutionScheduleFireSupport(
                 NullLogger<ExecutionScheduleFireSupport>.Instance,
-                actionTimeout ?? EffectiveActionTimeoutSettings.PlatformDefault),
+                actionTimeout ?? EffectiveActionTimeoutSettings.PlatformDefault,
+                limits ?? new FixedTenantLimitResolver()),
             auditContext ?? new FixedAuditContext(),
             new AuditRecordWriter(new DefaultIdGenerator()));
     }

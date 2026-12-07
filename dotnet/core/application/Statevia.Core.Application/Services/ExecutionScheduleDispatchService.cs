@@ -9,7 +9,7 @@ namespace Statevia.Core.Application.Services;
 /// <summary>due スケジュールを claim し、run-as SA 文脈で既存 <c>StartAsync</c> を呼ぶ。</summary>
 /// <remarks>
 /// <para>欠発は Start せず <c>next_fire_at</c> だけ進める。overlap skip は非終端実行があるとき Start しない。</para>
-/// <para>システム行は Start しない。停滞は実効 Action タイムアウトと投影の <c>updated_at</c> で数える。</para>
+/// <para>システム行は Start しない。停滞はテナントの実効 Action タイムアウト（<c>sandbox.timeoutSeconds</c> の上書きがあればその秒）と投影の <c>updated_at</c> で数える。</para>
 /// <para>枠の一意制約と Start 冪等キーで二重 Dispatcher を 1 実行に畳む。</para>
 /// <para>
 /// WorkflowStarted の Actor は、発火も手動実行も scheduler（スケジュール ID）にする。テナント文脈は run-as SA に
@@ -298,7 +298,7 @@ internal sealed class ExecutionScheduleDispatchService(
         CancellationToken cancellationToken)
     {
         if (!string.Equals(row.JobKey, SystemScheduleRows.StuckExecutionReportJobKey, StringComparison.Ordinal) ||
-            !fire.ActionTimeout.TryResolve(out var timeout))
+            !fire.TryResolveActionTimeout(row.TenantId, out var timeout))
         {
             await FailSlotAsync(uow, row, nextAfterSlot, SystemScheduleRows.ReportFailedErrorCode, cancellationToken)
                 .ConfigureAwait(false);
