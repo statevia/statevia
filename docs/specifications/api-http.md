@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.51 |
-| 更新日 | 2026-12-04 |
+| Version | 1.52 |
+| 更新日 | 2026-12-07 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.52（2026-12-07）**: 実行リソース許可の置換の件数上限（project 32 件、definition 128 件）は既定で、テナント上限の上書きがあればそのテナントの件数で数える。要求・応答の形と **422** は変わらない。
 
 **Version 1.51（2026-12-04）**: 追加。`GET /v1/admin/audit-records` で、テナント管理者が自テナントの監査記録を `seq` の降順にページング一覧する。Studio の `/admin/audit-records`（画面名は「監査記録」）で読む。読み取りは監査しない。
 
@@ -810,7 +812,7 @@ Studio の `/admin/audit-records`（画面名は「監査記録」）は、こ�
 
 管理者パスワード更新の成功も **204**（応答ボディなし）。平文・ハッシュはログに出さない。更新後も **既存 JWT は期限まで有効**。
 
-**実行リソース許可の置換:** 本文は `{ "projectIds": [], "definitionIds": [] }`。両方必須。省略は **422**（`VALIDATION_ERROR`）。空配列はその種別の行を消す。重複 ID は 1 件に畳む。空 GUID は **422**。他テナントの主体・project・定義、および未知 ID は **404**。付与先の Principal が executor 以上で所属していない project や、その project に属する定義は **422** で、既存の許可は残る。操作する管理者自身の所属は問わない。1 Principal あたり project 32 件、definition 128 件まで。超過は **422**。評価の意味は [security-runtime.md](platform/security-runtime.md)。閲覧・開始・再開・取消がこの集合を見る。
+**実行リソース許可の置換:** 本文は `{ "projectIds": [], "definitionIds": [] }`。両方必須。省略は **422**（`VALIDATION_ERROR`）。空配列はその種別の行を消す。重複 ID は 1 件に畳む。空 GUID は **422**。他テナントの主体・project・定義、および未知 ID は **404**。付与先の Principal が executor 以上で所属していない project や、その project に属する定義は **422** で、既存の許可は残る。操作する管理者自身の所属は問わない。1 Principal あたり project 32 件、definition 128 件まで。超過は **422**。この件数は既定で、テナント上限（`principal.grants.projects`、`principal.grants.definitions`）の上書きがあるテナントはその件数で数える（[actions/platform.md §4.3](actions/platform.md#43-テナント上限ソフトリミット)）。上限を下げても保存済みの許可は消さない。評価の意味は [security-runtime.md](platform/security-runtime.md)。閲覧・開始・再開・取消がこの集合を見る。
 
 JWT クレーム: `tenant_id`（内部 UUID）、`tenant_key`、`principal_id` / `sub`。詳細は `docs/specifications/platform/security-runtime.md`。
 

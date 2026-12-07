@@ -3,14 +3,16 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5 |
-| 更新日 | 2026-10-15 |
+| Version | 1.6 |
+| 更新日 | 2026-12-07 |
 | Scope | Service API / ModuleHost / Action 実行 |
-| 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md) |
+| 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
 
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.6（2026-12-07）**: テナント上限（ソフトリミット）を §4.3 に追加した。Container のメモリ・CPU・タイムアウトと、実行リソース許可の件数を、テナントごとに上書きできる。変更はブートストラップ CLI だけが行う。
 
 **Version 1.5（2026-10-15）**: 状態の `bindings` は input とは別フィールドで 1 回だけ渡す。InProcess は復号前に `ActionBindingRejected`。解決できないときは `ActionBindingUnavailable`。
 
@@ -88,6 +90,8 @@ Policy が返しうるモード（実装状況はバージョンにより異な�
 | `Sandbox:Docker:NetworkMode` | — | — | `bridge` | `none` は拒否。空白は Warning のうえ `bridge` |
 | `Sandbox:Docker:Image` | — | — | 未設定 | 未設定でも起動継続（実行時 fail-safe） |
 
+`Sandbox:TimeoutSeconds`、`Sandbox:MemoryLimitMiB`、`Sandbox:CpuLimit` はデプロイ全体の既定である。テナントごとの上書きとデプロイ天井は [§4.3](#43-テナント上限ソフトリミット)。
+
 ## 4.2 Action バインディング
 
 テナント管理者は `/v1/admin/action-bindings` に変数とシークレットを保存する。定義は参照名だけを持ち、値は workflow input、定義 YAML、プロセス環境変数、コンテナ環境変数に置かない。
@@ -95,6 +99,46 @@ Policy が返しうるモード（実装状況はバージョンにより異な�
 実行時は、その状態が参照した名前だけを実行テナントから解決する。OutOfProcess と Container では、解決後の canonical actionId が許可一覧にあるとき、gRPC の `bindings`（`input_json` とは別）でスロットを渡す。Action Host は呼び出しスコープを開き、終了時に閉じる。復号とデータベース参照は Action Host では行わない。
 
 InProcess で参照がある状態は `ActionBindingRejected`（`Bindings are not available for InProcess execution.`）。名前が無い、種別が違う、許可外、復元できないときは `ActionBindingUnavailable`。メッセージはスロット名または参照名までとし、値は含めない。
+
+## 4.3 テナント上限（ソフトリミット）
+
+テナントごとに変えられる数値の上限。キーは次の 5 つだけで、設定や DB からは増やせない。
+
+| キー | 意味 | 上書きが無いときの値（デプロイ既定） | 下限〜コード絶対天井 | デプロイ天井のキー |
+| --- | --- | --- | --- | --- |
+| `principal.grants.projects` | 1 Principal に付けられる project の許可件数 | 32 | 1〜32 | `PrincipalGrantProjects` |
+| `principal.grants.definitions` | 1 Principal に付けられる definition の許可件数 | 128 | 1〜128 | `PrincipalGrantDefinitions` |
+| `sandbox.memoryMiB` | Container のメモリ（MiB） | `Sandbox:MemoryLimitMiB` | 64〜8192 | `MemoryLimitMiB` |
+| `sandbox.cpu` | Container の CPU（コア数。小数第 2 位まで） | `Sandbox:CpuLimit` | 0.25〜8.0 | `CpuLimit` |
+| `sandbox.timeoutSeconds` | Container の打ち切りと停滞点検の秒 | `Sandbox:TimeoutSeconds`。無ければ `Sandbox:Docker:DefaultTimeoutSeconds` | 10〜3600 | `TimeoutSeconds` |
+
+実効値は `clamp(テナントの上書き ?? デプロイ既定, 下限, min(コード絶対天井, デプロイ天井))` である。上書きが無いテナントはデプロイ既定のままで、未設定を無制限にはしない。コード絶対天井は設定で上げられない。
+
+**デプロイ天井**は `Statevia:ExecutionPolicy:LimitCeiling` の下に、上の表の名前で置く。テナントの上書きはこの天井を超えられない。天井キーが無いときは次の値になる。
+
+| キー | 天井キーが無いときのデプロイ天井 |
+| --- | --- |
+| 許可件数の 2 キー | 32 と 128 |
+| `sandbox.memoryMiB`、`sandbox.cpu` | `Sandbox:MemoryLimitMiB`、`Sandbox:CpuLimit` の値。それも無ければ 8192 と 8.0 |
+| `sandbox.timeoutSeconds` | `Sandbox:TimeoutSeconds` の値。無ければ 3600（`Sandbox:Docker:DefaultTimeoutSeconds` は天井にしない） |
+
+メモリと CPU は、`Sandbox:*` のキーが無く天井キーだけがあるとき、その天井がデプロイ既定になる。どちらも無いときだけ、ランタイム既定（制限を渡さない）のままである。
+
+Service API・Worker・Scheduler は、次のどれかに当たると起動しない。
+
+- 天井キーが下限〜コード絶対天井の外にある（`CpuLimit` は小数第 3 位以下も不可）。
+- `Sandbox:MemoryLimitMiB`、`Sandbox:CpuLimit`、`Sandbox:TimeoutSeconds` が、同じキーの天井キーを超えている。
+- `Sandbox:TimeoutSeconds` が無く、`Sandbox:Docker:DefaultTimeoutSeconds` が天井キー `TimeoutSeconds` を超えている。
+
+**変更の手段**はブートストラップ CLI の `limit set` / `limit unset` / `limit list` だけである（[operations-tenant-bootstrap.md §7](../../guides/operations-tenant-bootstrap.md#7-テナント上限の上書き)）。HTTP API と Studio には読み書きの口が無く、テナント管理者は変えられない。`users.is_platform_admin` はこの認可に使っていない。CLI の変更は監査記録に残らない。
+
+**反映:** Service API・Worker・Scheduler は、それぞれ 30 秒ごとに全テナントの上書きを読み直す。上書きを書いてから 30 秒あまりが過ぎれば、DB が応答している限り、再起動なしで新しい値になる。読み直しに失敗したあいだは直前に読めた上書きを使い、起動後に一度も読めていないあいだはデプロイ既定を使う。どちらの場合もデプロイ天井は超えない。
+
+**使われる場所:**
+
+- **許可件数:** 実行リソース許可の置換（`PUT /v1/admin/users/{userId}/resource-grants` など）が、呼び出しテナントの実効件数で数える。超過は **422**。空配列は件数に関わらず受け付ける。上限を下げても保存済みの許可は消さず、次の置換が新しい件数を超えていれば拒否する。
+- **Container の開始:** 開始のたびに、メモリ・CPU・タイムアウトを「テナントの上書き → `Sandbox:*` の設定 → 天井キー（メモリと CPU だけ）→ ランタイム既定」の順で決める。開始済みのコンテナには当て直さないので、動いている実行は開始時の制限のまま終わる。
+- **停滞点検:** 点検（`stuck-execution-report`）の閾値は、そのテナントに `sandbox.timeoutSeconds` の上書きがあればその秒数、無ければ `Sandbox:TimeoutSeconds`（無ければ `Sandbox:Docker:DefaultTimeoutSeconds`）である。Container の打ち切りと同じ秒数を見る。
 
 ## 5. MUST / SHOULD
 
@@ -108,4 +152,5 @@ InProcess で参照がある状態は `ActionBindingRejected`（`Bindings are no
 - zip レイアウト: [module-zip-layout.md](module-zip-layout.md)
 - 署名運用: [../../guides/action-module-signing.md](../../guides/action-module-signing.md)
 - Action Host: [../../guides/action-host.md](../../guides/action-host.md)
+- テナント上限の上書きの手順: [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md)
 - 設計判断: [../../decisions/action-module-signing.md](../../decisions/action-module-signing.md)

@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.17 |
-| 更新日 | 2026-10-14 |
+| Version | 1.18 |
+| 更新日 | 2026-12-07 |
 
 ---
+
+**Version 1.18（2026-12-07）**: `Statevia:ExecutionPolicy:LimitCeiling:*`（テナント上限のデプロイ天井）。`Sandbox` の 3 キーはデプロイ既定で、テナントごとに上書きできる。Scheduler も `Sandbox` の既定と天井を起動時に検証する。
 
 **Version 1.17（2026-10-14）**: `Statevia:ActionHost:Endpoints`。複数プロセスの絶対 URI。`BaseUrl` との併記は起動失敗。値は起動エラーに出さない。
 
@@ -63,13 +65,18 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `Statevia:Modules:Git:*` | Git Module Source（`Enabled` / `Artifacts` 等。HTTP archive・GitHub / GitLab） | 未設定時はソース無効 |
 | `Statevia:ExecutionPolicy:*` | 実行モード下限・テナント Policy | 下表 Docker / Sandbox 制約を参照 |
 | `Statevia:ExecutionPolicy:Sandbox:ContainerProvider` | Container Mode のランタイム（例: `docker`） | `Image` 未設定でも**起動は継続**（実行時 fail-safe） |
-| `Statevia:ExecutionPolicy:Sandbox:TimeoutSeconds` | 実行タイムアウト秒（設定時 10〜3600） | 範囲外 → **起動失敗** |
-| `Statevia:ExecutionPolicy:Sandbox:MemoryLimitMiB` | メモリ上限 MiB（設定時 64〜8192） | 範囲外 → **起動失敗** |
-| `Statevia:ExecutionPolicy:Sandbox:CpuLimit` | CPU 上限（コア数換算、設定時 0.25〜8.0） | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:Sandbox:TimeoutSeconds` | 実行タイムアウト秒（設定時 10〜3600）。デプロイ既定で、テナント上限 `sandbox.timeoutSeconds` で上書きできる | 範囲外、または天井キーを超える → **起動失敗** |
+| `Statevia:ExecutionPolicy:Sandbox:MemoryLimitMiB` | メモリ上限 MiB（設定時 64〜8192）。デプロイ既定で、テナント上限 `sandbox.memoryMiB` で上書きできる | 範囲外、または天井キーを超える → **起動失敗** |
+| `Statevia:ExecutionPolicy:Sandbox:CpuLimit` | CPU 上限（コア数換算、設定時 0.25〜8.0）。デプロイ既定で、テナント上限 `sandbox.cpu` で上書きできる | 範囲外、または天井キーを超える → **起動失敗** |
 | `Statevia:ExecutionPolicy:Sandbox:Docker:Image` | 起動する Action Host 相当イメージ | 未設定 → 実行時 `SandboxRuntimeUnavailable`（起動は成功） |
-| `Statevia:ExecutionPolicy:Sandbox:Docker:DefaultTimeoutSeconds` | 既定タイムアウト秒（10〜3600） | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:Sandbox:Docker:DefaultTimeoutSeconds` | 既定タイムアウト秒（10〜3600） | 範囲外 → **起動失敗**。`Sandbox:TimeoutSeconds` が無く、天井キー `LimitCeiling:TimeoutSeconds` を超えるときも **起動失敗** |
 | `Statevia:ExecutionPolicy:Sandbox:Docker:GrpcPort` | コンテナ内 gRPC ポート（1024〜65535） | 範囲外 → **起動失敗** |
 | `Statevia:ExecutionPolicy:Sandbox:Docker:NetworkMode` | Docker NetworkMode（`none` 不可。空白は `bridge`＋Warning） | `none` → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:MemoryLimitMiB` | テナント上限 `sandbox.memoryMiB` のデプロイ天井（設定時 64〜8192）。未設定は `Sandbox:MemoryLimitMiB`、それも無ければ 8192。`Sandbox:MemoryLimitMiB` が無いときは、この値が上書きの無いテナントの既定にもなる | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:CpuLimit` | テナント上限 `sandbox.cpu` のデプロイ天井（設定時 0.25〜8.0、小数第 2 位まで）。未設定は `Sandbox:CpuLimit`、それも無ければ 8.0。`Sandbox:CpuLimit` が無いときは、この値が上書きの無いテナントの既定にもなる | 範囲外・小数第 3 位以下 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:TimeoutSeconds` | テナント上限 `sandbox.timeoutSeconds` のデプロイ天井（設定時 10〜3600）。未設定は `Sandbox:TimeoutSeconds`、それも無ければ 3600 | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:PrincipalGrantProjects` | テナント上限 `principal.grants.projects` のデプロイ天井（設定時 1〜32）。未設定は 32 | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:PrincipalGrantDefinitions` | テナント上限 `principal.grants.definitions` のデプロイ天井（設定時 1〜128）。未設定は 128 | 範囲外 → **起動失敗** |
 | `Auth:Jwt:SigningKey` | JWT 署名シークレット（**Service API のみ**。専用 Worker / Scheduler は読まない） | 空 → **起動失敗**。Production / Staging では開発既定値および 32 文字未満も **起動失敗**（メッセージに鍵値は出さない）。Development の開発既定値は可 |
 | `STATEVIA_SECRETS_KEY` | テナント秘密のマスター鍵（標準 Base64 の 32 バイト）。非空白なら `Statevia:Secrets:EncryptionKey` より優先する。Scheduler と Action Host はこの鍵を起動時に要求しない。Action Host では空白以外の値があると起動失敗する | **Service API** と **専用 Worker** の Production / Staging では未設定・開発用鍵・32 バイト以外 → **起動失敗**（メッセージに鍵値は出さない）。Development の未設定は起動する。Action Host は値があるだけで起動失敗する |
 | `Statevia:Secrets:EncryptionKey` | `STATEVIA_SECRETS_KEY` が無いときに使うマスター鍵 | 上と同じ。Service API の Production / Staging では起動必須 |
@@ -81,6 +88,8 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `Statevia:Runtime:Worker:CancelConcurrency` | Cancel 独立ループの同時件数（1〜8、既定 1） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:NoProgressTimeout` | 非 Wait Running が無い無進捗の上限（30 秒〜24 時間、既定 10 分） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:MaxAttempts` | work item の claim 試行上限（1〜1000、既定 20）。所有獲得失敗は対象外 | 範囲外 → **起動失敗** |
+
+`Sandbox` の 3 キーと `LimitCeiling` は、Service API・Worker・Scheduler とブートストラップ CLI が同じ値を読む前提である。テナント上限の決まりは [actions/platform.md §4.3](../specifications/actions/platform.md#43-テナント上限ソフトリミット)。
 
 検証方針（起動失敗 / 警告＋既定値 / 機能無効）の規約は [`docs/development-guidelines.md`](../development-guidelines.md) §4.1（Options 検証）を参照。
 
