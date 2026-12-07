@@ -91,6 +91,58 @@ public sealed class ProjectRepositoryTests
         Assert.Empty(await verify.ProjectAccesses.Where(a => a.ProjectId == projectId).ToListAsync());
     }
 
+    /// <summary>Project の件数は、そのテナントの分だけを数える。Project が無いテナントは 0。</summary>
+    [Fact]
+    public async Task CountInTenantAsync_CountsOnlyProjectsOfTenant()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var tenantId = Guid.NewGuid();
+        var otherTenantId = Guid.NewGuid();
+        var emptyTenantId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        var repo = new ProjectRepository(new DefaultIdGenerator());
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+
+        await using (var seed = db.Factory.CreateDbContext())
+        {
+            seed.Tenants.AddRange(
+                new[] { (tenantId, "owner"), (otherTenantId, "other"), (emptyTenantId, "empty") }
+                    .Select(tenant => new TenantRow
+                    {
+                        TenantId = tenant.Item1,
+                        TenantKey = tenant.Item2,
+                        DisplayName = tenant.Item2,
+                        Lifecycle = TenantLifecycle.Active,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    }));
+            seed.Projects.AddRange(
+                new[] { (tenantId, "alpha"), (tenantId, "beta"), (otherTenantId, "alpha") }
+                    .Select(project => new ProjectRow
+                    {
+                        ProjectId = Guid.NewGuid(),
+                        TenantId = project.Item1,
+                        Slug = project.Item2,
+                        DisplayName = project.Item2,
+                        CreatedAt = now
+                    }));
+            await seed.SaveChangesAsync();
+        }
+
+        // Act
+        await using var uow = await uowFactory.CreateAsync();
+        var counts = new[]
+        {
+            await repo.CountInTenantAsync(uow, tenantId, default),
+            await repo.CountInTenantAsync(uow, otherTenantId, default),
+            await repo.CountInTenantAsync(uow, emptyTenantId, default)
+        };
+
+        // Assert
+        Assert.Equal([2, 1, 0], counts);
+    }
+
     /// <summary>既存 default へユーザーと API キーだけを admin で一度入れる。再実行は増えない。</summary>
     [Fact]
     public async Task BackfillDefaultProjectAdminsAsync_InsertsUsersAndApiKeysOnce()

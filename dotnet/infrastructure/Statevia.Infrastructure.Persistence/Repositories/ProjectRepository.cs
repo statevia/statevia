@@ -197,6 +197,14 @@ internal sealed class ProjectRepository(IIdGenerator idGenerator) : IProjectRepo
     }
 
     /// <inheritdoc />
+    public Task<int> CountInTenantAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        CancellationToken ct) =>
+        uow.GetDb().Projects.AsNoTracking()
+            .CountAsync(p => p.TenantId == tenantId, ct);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<ProjectRow>> ListInTenantAsync(
         ICoreUnitOfWork uow,
         Guid tenantId,

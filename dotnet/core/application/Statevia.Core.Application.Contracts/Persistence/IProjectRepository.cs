@@ -121,6 +121,20 @@ public interface IProjectRepository
         Guid? excludingProjectId,
         CancellationToken ct);
 
+    /// <summary>テナント内の Project の件数を返す（メンバーシップでは絞らない）。</summary>
+    /// <remarks>
+    /// Project の作成が、テナント上限（ソフトリミット）の <c>tenant.projects</c> と比べるために呼ぶ。
+    /// Project には削除が無いので、テナントの Project をすべて数える。ほかのテナントの分は数えない。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="tenantId">テナントの内部 ID（<c>tenants.tenant_id</c>）。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>Project の件数。</returns>
+    Task<int> CountInTenantAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        CancellationToken ct);
+
     /// <summary>テナント内の Project を slug 順で返す（メンバーシップでは絞らない）。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="tenantId">テナントの内部 ID（<c>tenants.tenant_id</c>）。</param>
