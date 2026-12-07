@@ -40,6 +40,42 @@ public sealed class TenantLimitConfigurationErrorsTests
         Assert.Equal("Statevia:ExecutionPolicy:LimitCeiling:PrincipalGrantProjects must be between 1 and 32 when set.", error);
     }
 
+    /// <summary>テナント内の作成件数の天井キーがコード窓の外なら、そのキーを名指しして拒否する。</summary>
+    /// <param name="projects">Project の件数の天井キー。</param>
+    /// <param name="definitions">定義の件数の天井キー。</param>
+    /// <param name="schedules">定期実行の件数の天井キー。</param>
+    /// <param name="expected">拒否の 1 文。</param>
+    [Theory]
+    [InlineData(1001, null, null, "Statevia:ExecutionPolicy:LimitCeiling:TenantProjects must be between 1 and 1000 when set.")]
+    [InlineData(null, 0, null, "Statevia:ExecutionPolicy:LimitCeiling:TenantDefinitions must be between 1 and 10000 when set.")]
+    [InlineData(null, null, 2001, "Statevia:ExecutionPolicy:LimitCeiling:TenantSchedules must be between 1 and 2000 when set.")]
+    public void FindConfigurationErrors_WhenTenantResourceCeilingOutsideCodeWindow_ReturnsCeilingError(
+        int? projects,
+        int? definitions,
+        int? schedules,
+        string expected)
+    {
+        // Arrange
+        var ceiling = new TenantLimitCeilingOptions { TenantProjects = projects, TenantDefinitions = definitions, TenantSchedules = schedules };
+
+        // Act
+        var errors = Find(ceiling: ceiling);
+
+        // Assert
+        Assert.Equal(expected, Assert.Single(errors));
+    }
+
+    /// <summary>テナント内の作成件数の天井キーが既定より下でも、コード窓の内側なら拒否しない（既定をその天井まで下げる）。</summary>
+    [Fact]
+    public void FindConfigurationErrors_WhenTenantResourceCeilingBelowDefault_ReturnsEmpty()
+    {
+        // Arrange・Act
+        var errors = Find(ceiling: new TenantLimitCeilingOptions { TenantProjects = 10, TenantDefinitions = 10, TenantSchedules = 10 });
+
+        // Assert
+        Assert.Empty(errors);
+    }
+
     /// <summary>CPU の天井キーが小数第 3 位以下を持つなら拒否する。</summary>
     [Fact]
     public void FindConfigurationErrors_WhenCpuCeilingHasThreeDecimals_ReturnsKindError()

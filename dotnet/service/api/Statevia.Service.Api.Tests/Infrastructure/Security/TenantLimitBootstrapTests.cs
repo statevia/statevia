@@ -65,7 +65,10 @@ public sealed class TenantLimitBootstrapTests
     /// <param name="valueText">値（インバリアントカルチャの文字列）。</param>
     /// <param name="expectedMessage">拒否の 1 文。</param>
     [Theory]
-    [InlineData("sandbox.disk", "10", "Unknown limit key: sandbox.disk. Known keys: principal.grants.projects, principal.grants.definitions, sandbox.memoryMiB, sandbox.cpu, sandbox.timeoutSeconds.")]
+    [InlineData("sandbox.disk", "10", "Unknown limit key: sandbox.disk. Known keys: principal.grants.projects, principal.grants.definitions, sandbox.memoryMiB, sandbox.cpu, sandbox.timeoutSeconds, tenant.projects, tenant.definitions, tenant.schedules.")]
+    [InlineData("tenant.projects", "10.5", "Value for tenant.projects must be an integer.")]
+    [InlineData("tenant.projects", "1001", "Value for tenant.projects must be between 1 and 1000.")]
+    [InlineData("tenant.definitions", "0", "Value for tenant.definitions must be between 1 and 10000.")]
     [InlineData("sandbox.memoryMiB", "512.5", "Value for sandbox.memoryMiB must be an integer.")]
     [InlineData("sandbox.cpu", "1.125", "Value for sandbox.cpu must have at most 2 decimal places.")]
     [InlineData("sandbox.memoryMiB", "32", "Value for sandbox.memoryMiB must be between 64 and 8192.")]
@@ -136,7 +139,25 @@ public sealed class TenantLimitBootstrapTests
         Assert.Empty(await ReadRowsAsync(database));
     }
 
-    /// <summary>上書きが無くても、list はカタログの 5 キーを出どころつきで返す。</summary>
+    /// <summary>テナント内の作成件数のキーは、既定より上でコード絶対天井の内側の値を set でき、list に上書きとして出る。</summary>
+    [Fact]
+    public async Task SetAsync_WhenTenantResourceKeyAboveDefault_StoresAndListsOverride()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        var bootstrap = Create(database);
+
+        // Act
+        var result = await bootstrap.SetAsync("default", "tenant.projects", 800m, CancellationToken.None);
+        var list = await bootstrap.ListAsync("default", CancellationToken.None);
+
+        // Assert
+        var projects = Assert.Single(list.Resolutions, resolution => resolution.Key == TenantLimitCatalog.TenantProjects);
+        Assert.Equal(((decimal?)null, (decimal?)800m), (result.Before, result.After));
+        Assert.Equal(((decimal?)800m, TenantLimitValueSource.Override, 1000m), (projects.Value, projects.Source, projects.Ceiling));
+    }
+
+    /// <summary>上書きが無くても、list はカタログの 8 キーを出どころつきで返す。</summary>
     [Fact]
     public async Task ListAsync_WhenNoOverride_ReturnsAllKeysWithDeploymentValues()
     {
@@ -155,6 +176,9 @@ public sealed class TenantLimitBootstrapTests
                 ("sandbox.memoryMiB", (decimal?)null, TenantLimitValueSource.RuntimeDefault),
                 ("sandbox.cpu", (decimal?)null, TenantLimitValueSource.RuntimeDefault),
                 ("sandbox.timeoutSeconds", (decimal?)60m, TenantLimitValueSource.DeploymentDefault),
+                ("tenant.projects", (decimal?)200m, TenantLimitValueSource.DeploymentDefault),
+                ("tenant.definitions", (decimal?)2000m, TenantLimitValueSource.DeploymentDefault),
+                ("tenant.schedules", (decimal?)500m, TenantLimitValueSource.DeploymentDefault),
             ],
             result.Resolutions.Select(resolution => (resolution.Key.Name, resolution.Value, resolution.Source)));
     }

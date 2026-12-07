@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Runtime.Observability;
 using Statevia.Service.Api.Application.Actions.Versioning;
 using Statevia.Service.Api.Hosting;
@@ -75,6 +76,10 @@ public sealed class ApiExceptionFilter : IExceptionFilter
             ModuleVersionResolutionException versionResolution => ApiErrorResult.ValidationError(
                 ApiErrorCodes.ModuleVersionResolutionFailed,
                 versionResolution.Message),
+            TenantLimitExceededException limit => ApiErrorResult.ValidationError(
+                ApiErrorCodes.TenantLimitExceeded,
+                limit.Message,
+                new { limitKey = limit.LimitKey, limit = limit.Limit }),
             ArgumentException arg => ApiErrorResult.ValidationError(arg.Message),
             // [RequestSizeLimit] 超過時に Kestrel がボディ読み込み（モデルバインド）で投げる。想定内のため 500 にしない。
             BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } => ApiErrorResult.PayloadTooLarge(),

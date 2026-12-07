@@ -3,13 +3,15 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.6 |
-| 更新日 | 2026-11-22 |
+| Version | 1.7 |
+| 更新日 | 2026-12-07 |
 | 関連 | [api-http.md](../specifications/api-http.md), [data-integration.md](../specifications/data-integration.md) |
 
 ---
 
 Service API が返す `error.code` の**調べ物**一覧。Normative 契約は [api-http.md](../specifications/api-http.md) §4.3、[data-integration.md](../specifications/data-integration.md) §7 を正とする。
+
+**Version 1.7（2026-12-07）**: テナント内の作成件数が上限に達したときの `TENANT_LIMIT_EXCEEDED`（422）を載せる。
 
 **Version 1.6（2026-11-22）**: `RESOURCE_GRANT_DENIED` をイベント送信（`POST /v1/executions/{id}/events`）にも使う。
 
@@ -90,6 +92,7 @@ Service API が返す `error.code` の**調べ物**一覧。Normative 契約は 
 | `VALIDATION_ERROR` | 入力検証失敗、定義コンパイル失敗、`ArgumentException` | 既定。`error.details` あり得る |
 | `DEFINITION_MIGRATION_REQUIRED` | 版共存・Legacy 定義の再 compile が必要 | Module 複数版ロード等 |
 | `MODULE_VERSION_RESOLUTION_FAILED` | compile 時の Module 版解決失敗 | alias / range 不一致 |
+| `TENANT_LIMIT_EXCEEDED` | テナント内の件数がテナント上限に達していて、作成できない | `error.details` は `{ "limitKey", "limit" }`（達した上限のキーと件数）。入力を直しても通らない。上限を変えられるのは運用者だけ |
 
 ### 500 Internal Server Error
 

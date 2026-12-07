@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Application.Services;
 
 namespace Statevia.Core.Application.DependencyInjection;
@@ -19,6 +20,7 @@ public static class ApplicationServiceCollectionExtensions
 
         services.AddScoped<IAuditContext, AuditContext>();
         services.AddScoped<ICommandDedupService, CommandDedupService>();
+        services.AddSingleton<TenantResourceLimitGuard>();
         services.AddScoped<IProjectAuthorizationService, ProjectAuthorizationService>();
         services.AddScoped<IProjectService, ProjectService>();
         services.AddScoped<IDefinitionService, DefinitionService>();

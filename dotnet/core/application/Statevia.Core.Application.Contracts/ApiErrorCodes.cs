@@ -61,6 +61,9 @@ public static class ApiErrorCodes
     /// <summary>422。compile のときに Action Module の版を解決できない（alias や範囲が合わない）。</summary>
     public const string ModuleVersionResolutionFailed = "MODULE_VERSION_RESOLUTION_FAILED";
 
+    /// <summary>422。テナント内の作成件数（Project・定義・定期実行）がテナント上限（ソフトリミット）に達していて、作成できない。</summary>
+    public const string TenantLimitExceeded = "TENANT_LIMIT_EXCEEDED";
+
     /// <summary>500。想定外の失敗。詳細はクライアントに返さない。</summary>
     public const string InternalError = "INTERNAL_ERROR";
 }

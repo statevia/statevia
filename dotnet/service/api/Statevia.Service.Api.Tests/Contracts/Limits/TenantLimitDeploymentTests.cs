@@ -245,6 +245,90 @@ public sealed class TenantLimitDeploymentTests
         Assert.Equal((16m, 16m), (projects.Value, projects.Ceiling));
     }
 
+    /// <summary>上書きも天井キーも無いテナント内の作成件数は、既定 200 / 2,000 / 500 が実効値で、天井はコード絶対天井 1,000 / 10,000 / 2,000 になる。</summary>
+    [Fact]
+    public void Resolve_WhenNoOverride_TenantResourceCountsUseDefaultsUnderCodeMaximum()
+    {
+        // Arrange
+        var deployment = Create();
+
+        // Act
+        var projects = deployment.Resolve(TenantLimitCatalog.TenantProjects, null);
+        var definitions = deployment.Resolve(TenantLimitCatalog.TenantDefinitions, null);
+        var schedules = deployment.Resolve(TenantLimitCatalog.TenantSchedules, null);
+
+        // Assert
+        Assert.Equal((200m, TenantLimitValueSource.DeploymentDefault, 1000m), (projects.Value, projects.Source, projects.Ceiling));
+        Assert.Equal((2000m, TenantLimitValueSource.DeploymentDefault, 10000m), (definitions.Value, definitions.Source, definitions.Ceiling));
+        Assert.Equal((500m, TenantLimitValueSource.DeploymentDefault, 2000m), (schedules.Value, schedules.Source, schedules.Ceiling));
+    }
+
+    /// <summary>テナント内の作成件数は、既定より上でコード絶対天井の内側の上書きを保存でき、そのテナントだけが上がる。</summary>
+    [Fact]
+    public void Resolve_WhenTenantResourceOverrideAboveDefault_RaisesOnlyThatTenant()
+    {
+        // Arrange
+        var deployment = Create();
+
+        // Act
+        var validation = deployment.ValidateOverride(TenantLimitCatalog.TenantProjects, 800m);
+        var overridden = deployment.Resolve(TenantLimitCatalog.TenantProjects, 800m);
+        var other = deployment.Resolve(TenantLimitCatalog.TenantProjects, null);
+
+        // Assert
+        Assert.Equal(TenantLimitOverrideValidation.Valid, validation);
+        Assert.Equal((800m, TenantLimitValueSource.Override), (overridden.Value, overridden.Source));
+        Assert.Equal(200m, other.Value);
+    }
+
+    /// <summary>テナント内の作成件数の天井キーを既定より下げると、上書きの無いテナントの実効値もその天井まで下がる。</summary>
+    [Fact]
+    public void Resolve_WhenTenantResourceCeilingBelowDefault_ClampsDefaultToCeiling()
+    {
+        // Arrange
+        var deployment = Create(ceiling: new TenantLimitCeilingOptions { TenantDefinitions = 300 });
+
+        // Act
+        var definitions = deployment.Resolve(TenantLimitCatalog.TenantDefinitions, null);
+
+        // Assert
+        Assert.Equal((300m, 300m), (definitions.Value, definitions.Ceiling));
+    }
+
+    /// <summary>テナント内の作成件数の天井キーを既定より上に置くと、既定は変わらず、上書きできる上端だけがその天井になる。</summary>
+    [Fact]
+    public void Resolve_WhenTenantResourceCeilingAboveDefault_KeepsDefaultAndLimitsOverride()
+    {
+        // Arrange
+        var deployment = Create(ceiling: new TenantLimitCeilingOptions { TenantSchedules = 1000 });
+
+        // Act
+        var schedules = deployment.Resolve(TenantLimitCatalog.TenantSchedules, null);
+        var aboveCeiling = deployment.ValidateOverride(TenantLimitCatalog.TenantSchedules, 1500m);
+
+        // Assert
+        Assert.Equal((500m, 1000m), (schedules.Value, schedules.Ceiling));
+        Assert.Equal(TenantLimitOverrideValidation.AboveDeploymentCeiling, aboveCeiling);
+    }
+
+    /// <summary>テナント内の作成件数は、コード絶対天井を超える値と小数を上書きとして保存できない。</summary>
+    [Fact]
+    public void ValidateOverride_WhenTenantResourceOutsideWindowOrFraction_Rejects()
+    {
+        // Arrange
+        var deployment = Create();
+
+        // Act
+        var aboveMaximum = deployment.ValidateOverride(TenantLimitCatalog.TenantProjects, 1001m);
+        var belowMinimum = deployment.ValidateOverride(TenantLimitCatalog.TenantProjects, 0m);
+        var fraction = deployment.ValidateOverride(TenantLimitCatalog.TenantProjects, 10.5m);
+
+        // Assert
+        Assert.Equal(TenantLimitOverrideValidation.OutsideCodeWindow, aboveMaximum);
+        Assert.Equal(TenantLimitOverrideValidation.OutsideCodeWindow, belowMinimum);
+        Assert.Equal(TenantLimitOverrideValidation.KindMismatch, fraction);
+    }
+
     /// <summary>天井を下げて再起動した後に残る、天井より高い上書き行は天井で頭打ちになる。</summary>
     [Fact]
     public void Resolve_WhenStoredOverrideAboveCeiling_ClampsToCeiling()

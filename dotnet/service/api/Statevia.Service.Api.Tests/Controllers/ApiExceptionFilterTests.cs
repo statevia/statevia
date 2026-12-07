@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging.Abstractions;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Observability;
 using Statevia.Service.Api.Application.Actions.Versioning;
@@ -212,6 +213,30 @@ public sealed class ApiExceptionFilterTests
         Assert.Equal(StatusCodes.Status422UnprocessableEntity, result.StatusCode);
         var payload = Assert.IsType<ErrorResponse>(result.Value);
         Assert.Equal(ApiErrorCodes.DefinitionMigrationRequired, payload.Error.Code);
+    }
+
+    /// <summary>TenantLimitExceededException を TENANT_LIMIT_EXCEEDED（422）に写像し、details にキーと上限を入れる。VALIDATION_ERROR にはしない。</summary>
+    [Fact]
+    public void OnException_MapsTenantLimitExceededExceptionTo422WithLimitDetails()
+    {
+        // Arrange
+        var http = new DefaultHttpContext();
+        var filter = CreateFilter();
+        var ctx = CreateContext(http, new TenantLimitExceededException(TenantLimitCatalog.TenantProjects, 200));
+
+        // Act
+        filter.OnException(ctx);
+
+        // Assert
+        Assert.True(ctx.ExceptionHandled);
+        var result = Assert.IsType<ObjectResult>(ctx.Result);
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, result.StatusCode);
+        var payload = Assert.IsType<ErrorResponse>(result.Value);
+        Assert.Equal(ApiErrorCodes.TenantLimitExceeded, payload.Error.Code);
+        Assert.Equal("The tenant limit 'tenant.projects' (200) has been reached.", payload.Error.Message);
+        Assert.Equal(
+            """{"limitKey":"tenant.projects","limit":200}""",
+            System.Text.Json.JsonSerializer.Serialize(payload.Error.Details));
     }
 
     /// <summary>
