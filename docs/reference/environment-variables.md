@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.18 |
-| 更新日 | 2026-12-07 |
+| Version | 1.19 |
+| 更新日 | 2026-12-08 |
 
 ---
+
+**Version 1.19（2026-12-08）**: `LimitCeiling` に、テナント内の作成件数の天井 `TenantProjects`、`TenantDefinitions`、`TenantSchedules` を足した。
 
 **Version 1.18（2026-12-07）**: `Statevia:ExecutionPolicy:LimitCeiling:*`（テナント上限のデプロイ天井）。`Sandbox` の 3 キーはデプロイ既定で、テナントごとに上書きできる。Scheduler も `Sandbox` の既定と天井を起動時に検証する。
 
@@ -77,6 +79,9 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `Statevia:ExecutionPolicy:LimitCeiling:TimeoutSeconds` | テナント上限 `sandbox.timeoutSeconds` のデプロイ天井（設定時 10〜3600）。未設定は `Sandbox:TimeoutSeconds`、それも無ければ 3600 | 範囲外 → **起動失敗** |
 | `Statevia:ExecutionPolicy:LimitCeiling:PrincipalGrantProjects` | テナント上限 `principal.grants.projects` のデプロイ天井（設定時 1〜32）。未設定は 32 | 範囲外 → **起動失敗** |
 | `Statevia:ExecutionPolicy:LimitCeiling:PrincipalGrantDefinitions` | テナント上限 `principal.grants.definitions` のデプロイ天井（設定時 1〜128）。未設定は 128 | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:TenantProjects` | テナント上限 `tenant.projects` のデプロイ天井（設定時 1〜1000）。未設定は 1000。既定の 200 より小さくすると、上書きの無いテナントの上限もこの値になる | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:TenantDefinitions` | テナント上限 `tenant.definitions` のデプロイ天井（設定時 1〜10000）。未設定は 10000。既定の 2000 より小さくすると、上書きの無いテナントの上限もこの値になる | 範囲外 → **起動失敗** |
+| `Statevia:ExecutionPolicy:LimitCeiling:TenantSchedules` | テナント上限 `tenant.schedules` のデプロイ天井（設定時 1〜2000）。未設定は 2000。既定の 500 より小さくすると、上書きの無いテナントの上限もこの値になる | 範囲外 → **起動失敗** |
 | `Auth:Jwt:SigningKey` | JWT 署名シークレット（**Service API のみ**。専用 Worker / Scheduler は読まない） | 空 → **起動失敗**。Production / Staging では開発既定値および 32 文字未満も **起動失敗**（メッセージに鍵値は出さない）。Development の開発既定値は可 |
 | `STATEVIA_SECRETS_KEY` | テナント秘密のマスター鍵（標準 Base64 の 32 バイト）。非空白なら `Statevia:Secrets:EncryptionKey` より優先する。Scheduler と Action Host はこの鍵を起動時に要求しない。Action Host では空白以外の値があると起動失敗する | **Service API** と **専用 Worker** の Production / Staging では未設定・開発用鍵・32 バイト以外 → **起動失敗**（メッセージに鍵値は出さない）。Development の未設定は起動する。Action Host は値があるだけで起動失敗する |
 | `Statevia:Secrets:EncryptionKey` | `STATEVIA_SECRETS_KEY` が無いときに使うマスター鍵 | 上と同じ。Service API の Production / Staging では起動必須 |

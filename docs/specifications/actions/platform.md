@@ -3,14 +3,16 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6 |
-| 更新日 | 2026-12-07 |
+| Version | 1.7 |
+| 更新日 | 2026-12-08 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
 
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.7（2026-12-08）**: テナント上限に、テナント内の作成件数の 3 キー（`tenant.projects`、`tenant.definitions`、`tenant.schedules`）を足した（§4.3）。上書きの無いテナントにも既定（200、2000、500）が効くので、既にそれより多く持つテナントは、上書きで上げるまで新しく作れない。
 
 **Version 1.6（2026-12-07）**: テナント上限（ソフトリミット）を §4.3 に追加した。Container のメモリ・CPU・タイムアウトと、実行リソース許可の件数を、テナントごとに上書きできる。変更はブートストラップ CLI だけが行う。
 
@@ -102,7 +104,7 @@ InProcess で参照がある状態は `ActionBindingRejected`（`Bindings are no
 
 ## 4.3 テナント上限（ソフトリミット）
 
-テナントごとに変えられる数値の上限。キーは次の 5 つだけで、設定や DB からは増やせない。
+テナントごとに変えられる数値の上限。キーは次の 8 つだけで、設定や DB からは増やせない。
 
 | キー | 意味 | 上書きが無いときの値（デプロイ既定） | 下限〜コード絶対天井 | デプロイ天井のキー |
 | --- | --- | --- | --- | --- |
@@ -111,6 +113,9 @@ InProcess で参照がある状態は `ActionBindingRejected`（`Bindings are no
 | `sandbox.memoryMiB` | Container のメモリ（MiB） | `Sandbox:MemoryLimitMiB` | 64〜8192 | `MemoryLimitMiB` |
 | `sandbox.cpu` | Container の CPU（コア数。小数第 2 位まで） | `Sandbox:CpuLimit` | 0.25〜8.0 | `CpuLimit` |
 | `sandbox.timeoutSeconds` | Container の打ち切りと停滞点検の秒 | `Sandbox:TimeoutSeconds`。無ければ `Sandbox:Docker:DefaultTimeoutSeconds` | 10〜3600 | `TimeoutSeconds` |
+| `tenant.projects` | テナント内の Project の件数 | 200 | 1〜1000 | `TenantProjects` |
+| `tenant.definitions` | テナント内の定義の件数（削除済みは数えない） | 2000 | 1〜10000 | `TenantDefinitions` |
+| `tenant.schedules` | テナント内の定期実行の件数（削除済みとシステムの定期実行は数えない） | 500 | 1〜2000 | `TenantSchedules` |
 
 実効値は `clamp(テナントの上書き ?? デプロイ既定, 下限, min(コード絶対天井, デプロイ天井))` である。上書きが無いテナントはデプロイ既定のままで、未設定を無制限にはしない。コード絶対天井は設定で上げられない。
 
@@ -121,8 +126,11 @@ InProcess で参照がある状態は `ActionBindingRejected`（`Bindings are no
 | 許可件数の 2 キー | 32 と 128 |
 | `sandbox.memoryMiB`、`sandbox.cpu` | `Sandbox:MemoryLimitMiB`、`Sandbox:CpuLimit` の値。それも無ければ 8192 と 8.0 |
 | `sandbox.timeoutSeconds` | `Sandbox:TimeoutSeconds` の値。無ければ 3600（`Sandbox:Docker:DefaultTimeoutSeconds` は天井にしない） |
+| 作成件数の 3 キー | 1000、10000、2000（コード絶対天井） |
 
 メモリと CPU は、`Sandbox:*` のキーが無く天井キーだけがあるとき、その天井がデプロイ既定になる。どちらも無いときだけ、ランタイム既定（制限を渡さない）のままである。
+
+作成件数の 3 キーには、既定を変える設定のキーが無い。既定は 200、2000、500 に固定である。天井キーを既定より小さくすると、上書きの無いテナントの実効値もその天井まで下がる。
 
 Service API・Worker・Scheduler は、次のどれかに当たると起動しない。
 
@@ -139,6 +147,18 @@ Service API・Worker・Scheduler は、次のどれかに当たると起動し�
 - **許可件数:** 実行リソース許可の置換（`PUT /v1/admin/users/{userId}/resource-grants` など）が、呼び出しテナントの実効件数で数える。超過は **422**。空配列は件数に関わらず受け付ける。上限を下げても保存済みの許可は消さず、次の置換が新しい件数を超えていれば拒否する。
 - **Container の開始:** 開始のたびに、メモリ・CPU・タイムアウトを「テナントの上書き → `Sandbox:*` の設定 → 天井キー（メモリと CPU だけ）→ ランタイム既定」の順で決める。開始済みのコンテナには当て直さないので、動いている実行は開始時の制限のまま終わる。
 - **停滞点検:** 点検（`stuck-execution-report`）の閾値は、そのテナントに `sandbox.timeoutSeconds` の上書きがあればその秒数、無ければ `Sandbox:TimeoutSeconds`（無ければ `Sandbox:Docker:DefaultTimeoutSeconds`）である。Container の打ち切りと同じ秒数を見る。
+- **作成件数:** 次の 4 つの操作が、認可のあと、保存の前に、呼び出しテナントのいまの件数を実効値と比べる。件数が実効値以上なら **422**（`TENANT_LIMIT_EXCEEDED`、`error.details` は `{ "limitKey", "limit" }`）で、何も保存しない。
+
+  | 操作 | キー | 数える範囲 |
+  | --- | --- | --- |
+  | `POST /v1/projects` | `tenant.projects` | そのテナントの Project の全件（Project に削除は無い） |
+  | `POST /v1/definitions`、`POST /v1/definitions/{definitionId}/restore` | `tenant.definitions` | 削除していない定義。版は数えない |
+  | `POST /v1/schedules` | `tenant.schedules` | 削除していない定期実行。無効にしたものは数え、システムの定期実行は数えない |
+
+  - 更新、無効化、削除、定義の版の追加、定期実行の手動実行は、件数では止めない。システムの定期実行の作成と、ブートストラップ CLI によるテナントと既定の Project の作成も止めない。
+  - 既にあるものは消さない。上限を下げたときも、既定より多く持っているテナントでも、読み取りと更新はそのまま通る。件数が実効値を下回るまで、新しく作れないだけである。定義と定期実行は、削除すればその分だけ作れる。
+  - 件数の確認と保存のあいだはロックしない。同時に走った作成では、実効値を少し超えて保存されることがある。
+  - 既定は上書きの無いテナントにも効く。既定より多く持たせるテナントには、先に `limit set` で上書きを書く（コード絶対天井とデプロイ天井まで）。
 
 ## 5. MUST / SHOULD
 

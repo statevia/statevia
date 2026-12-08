@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.12 |
-| 更新日 | 2026-12-06 |
+| Version | 1.13 |
+| 更新日 | 2026-12-08 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -114,7 +114,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | Resource Grant | 操作できる定義 | Principal が閲覧・開始などをできる定義と Project の絞り込み | `/v1/admin/users/{userId}/resource-grants`、`RESOURCE_GRANT_DENIED` | 画面で「実行リソース許可」は使わない |
 | Actor | 操作者 | 監査イベントと監査記録を起こした者。Principal（user / service_account）のほか、system / scheduler がある（external は予約） | `actor_kind`、`actor_id` | Principal と同じではない（scheduler などを含む）。UI で「実行者」と書かない（Project ロールの「実行者」と紛れる） |
 | Permission Key | 権限 | 操作ごとの権限の名前 | [permission-keys.md](permission-keys.md) | — |
-| テナント上限（ソフトリミット） | — | テナントごとに値を変えられる数値の上限。閉じたカタログのキー（許可件数、Container のメモリ・CPU・タイムアウト）だけがあり、値はコード窓（下限とコード絶対天井）とデプロイ天井の内側だけを動く | `TenantLimitCatalog`、キーは `principal.grants.projects` など、デプロイ天井は `Statevia:ExecutionPolicy:LimitCeiling` | 数量の上限（Quota）と書かない。コード窓とデプロイ天井は「ハード天井」で、テナントの値では上げられない |
+| テナント上限（ソフトリミット） | — | テナントごとに値を変えられる数値の上限。閉じたカタログのキー（Principal ごとの許可件数、Container のメモリ・CPU・タイムアウト、テナント内の Project・定義・定期実行の作成件数）だけがあり、値はコード窓（下限とコード絶対天井）とデプロイ天井の内側だけを動く | `TenantLimitCatalog`、キーは `principal.grants.projects`、`tenant.projects` など、デプロイ天井は `Statevia:ExecutionPolicy:LimitCeiling` | 数量の上限（Quota）と書かない。Principal ごとの許可件数（`principal.grants.*`）と、テナント内の作成件数（`tenant.*`）は別のキー。コード窓とデプロイ天井は「ハード天井」で、テナントの値では上げられない |
 
 詳細は [platform.md](../concepts/platform.md) と [specifications/platform/security-runtime.md](../specifications/platform/security-runtime.md)。
 

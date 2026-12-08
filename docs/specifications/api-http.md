@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.52 |
-| 更新日 | 2026-12-07 |
+| Version | 1.53 |
+| 更新日 | 2026-12-08 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.53（2026-12-08）**: `POST /v1/projects`、`POST /v1/definitions`、`POST /v1/definitions/{definitionId}/restore`、`POST /v1/schedules` は、テナント内の件数がテナント上限に達していると **422**（`TENANT_LIMIT_EXCEEDED`）を返す。上書きの無いテナントの上限は Project 200 件、定義 2000 件、定期実行 500 件。
 
 **Version 1.52（2026-12-07）**: 実行リソース許可の置換の件数上限（project 32 件、definition 128 件）は既定で、テナント上限の上書きがあればそのテナントの件数で数える。要求・応答の形と **422** は変わらない。
 
@@ -222,6 +224,7 @@ Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 **POST /v1/definitions** — リクエスト / 応答スキーマは OpenAPI の `CreateDefinitionRequest` / `DefinitionResponse`（`201 Created`）を参照。
 
 - `name` / `yaml` / `projectId` 必須。`yaml` は UTF-8 で **262144 バイト（256KB）以内**。超過は **422**（`field=yaml`。Studio の上限と同値）。リクエストボディ全体が 2MiB（2097152 バイト）を超えると、モデルバインド前に打ち切って **413**（`PAYLOAD_TOO_LARGE`）。2MiB は JSON エスケープで膨らんでも上限内の YAML が必ず収まる大きさ。`projectId` の省略と空 GUID は **422**（`field=projectId`）。`default` へは落とさない。未所属または当該テナントに無い Project は **404**。Publisher 未満は **403**（`PROJECT_ACCESS_DENIED`）。`name` は ASCII 識別子（1〜100。先頭英字）。検証・コンパイルして **初版（version=1）** を `definition_versions` に保存し、`definitions` 行を作成。新規行では `updatedAt` は `createdAt` と同一。`latestVersion` は `1`。不正時は 422（`error.details` に field/message を含む）。
+- テナントの削除していない定義の件数がテナント上限 `tenant.definitions`（上書きが無ければ 2000）に達していると **422**（`TENANT_LIMIT_EXCEEDED`）。`error.details` は `{ "limitKey", "limit" }`。版は数えず、何も保存しない。`PUT /v1/definitions/{definitionId}`（版の追加）は件数では止めない。決まりは [actions/platform.md §4.3](actions/platform.md#43-テナント上限ソフトリミット)。
 
 ### 2.1.0 定義検証（dry-run）
 
@@ -259,6 +262,7 @@ Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 **POST /v1/definitions/{definitionId}/restore**
 
 - 削除済み定義のみ対象。成功: **200 OK** + `DefinitionResponse`（`deletedAt` は含めない）。
+- テナントの削除していない定義の件数がテナント上限 `tenant.definitions` に達している: **422**（`TENANT_LIMIT_EXCEEDED`）。作成と同じ応答で、定義は削除済みのまま残る。
 - 未削除定義: **409**（`error.code`: `STATE_CONFLICT`）。
 - 同一 project 内で active な別定義が同 slug を保持: **422**（`slug` フィールドに details）。
 - 存在しない／他テナント: **404**。
@@ -361,6 +365,7 @@ Project は現在テナントの中だけで、定義を束ねる。他テナン
 | GET | `/v1/admin/projects` | `tenant.admin` | 200。未所属を含む。未所属の `role` は null |
 
 - 作成本文は `slug`（1〜128）と `displayName`（1〜256）。`description` は任意。テナント内の slug 重複は **422**（`field=slug`）。
+- 作成は、テナントの Project の件数がテナント上限 `tenant.projects`（上書きが無ければ 200）に達していると **422**（`TENANT_LIMIT_EXCEEDED`）。`error.details` は `{ "limitKey", "limit" }`。何も保存しない。決まりは [actions/platform.md §4.3](actions/platform.md#43-テナント上限ソフトリミット)。
 - PATCH は `project.admin` だけ。`tenant.admin` でも未所属なら **404**。所属して admin でなければ **403**（`PROJECT_ACCESS_DENIED`）。
 - ロールは `reader` / `executor` / `publisher` / `admin`。それ以外は **422**（`field=role`）。
 - 他テナントの Principal、または存在しない Principal は **422**（`field=principalId`）。
@@ -665,7 +670,7 @@ Request:
 
 システムがテナントごとに持つ点検行（`schedules.job_key` あり）は、一覧・取得・更新・削除・手動実行の対象にしない。ID を指定しても不在と同じ 404（`Schedule not found`）。作成リクエストに `job_key` は無く、成功レスポンスの形は変わらない。run を返す API を足す場合も、テナントから見える親（`job_key` が NULL）の run だけを返す。
 
-**POST /v1/schedules** — 201。`name`（ASCII ラベル 1〜128）、`definitionId`、`cronExpression`（5 フィールド）、`timeZone`（IANA。省略して UTC にしない）、`runAsPrincipalId` が必須。`definitionVersion` / `definitionVersionId` は任意（省略時は発火時点の latest）。`overlapPolicy` は `skip`（既定）または `allow`。`queue` は 422。`input` は任意。`enabled` 省略時 true。`nextFireAt` は UTC。定義 YAML は変わらない。ServiceAccount は自動発行しない。`runAsPrincipalId` は同一テナントの有効な ServiceAccount のみ（User や無効は 422、`field=runAsPrincipalId`）。`enabled` が true なら発火準備検査を行う。テナント内の未削除名が重複すると 422。不明な cron / タイムゾーンは 422。存在しない定義・版と、論理削除済みの定義は 404。
+**POST /v1/schedules** — 201。`name`（ASCII ラベル 1〜128）、`definitionId`、`cronExpression`（5 フィールド）、`timeZone`（IANA。省略して UTC にしない）、`runAsPrincipalId` が必須。`definitionVersion` / `definitionVersionId` は任意（省略時は発火時点の latest）。`overlapPolicy` は `skip`（既定）または `allow`。`queue` は 422。`input` は任意。`enabled` 省略時 true。`nextFireAt` は UTC。定義 YAML は変わらない。ServiceAccount は自動発行しない。`runAsPrincipalId` は同一テナントの有効な ServiceAccount のみ（User や無効は 422、`field=runAsPrincipalId`）。`enabled` が true なら発火準備検査を行う。テナント内の未削除名が重複すると 422。不明な cron / タイムゾーンは 422。存在しない定義・版と、論理削除済みの定義は 404。テナントの削除していない定期実行の件数（無効を含み、システムの定期実行を除く）がテナント上限 `tenant.schedules`（上書きが無ければ 500）に達していると 422（`TENANT_LIMIT_EXCEEDED`、`error.details` は `{ "limitKey", "limit" }`）。更新・削除・手動実行は件数では止めない。決まりは [actions/platform.md §4.3](actions/platform.md#43-テナント上限ソフトリミット)。
 
 **GET /v1/schedules** — 200。呼び出し元が閲覧できるスケジュールだけ（上記）。`input` は含めない。
 

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.5.0 |
-| 更新日 | 2026-12-07 |
+| Version | 1.6.0 |
+| 更新日 | 2026-12-08 |
 | 関連 | [security-runtime.md](../specifications/platform/security-runtime.md), [operations-docker.md](operations-docker.md), [actions/platform.md](../specifications/actions/platform.md) |
 
 ---
@@ -177,7 +177,7 @@ UI では `/login` から同じ資格情報でサインインできる（`nodejs
 cd dotnet/service/api
 export DATABASE_URL="postgres://<user>:<password>@localhost:5432/<database>"
 
-# 全キーの実効値を見る（上書きが無くても 5 キーを出す）
+# 全キーの実効値を見る（上書きが無くても 8 キーを出す）
 dotnet run --project Statevia.Service.Api.Bootstrap -- \
   --config Statevia.Service.Api/appsettings.json \
   limit list --tenant-key acme-corp
@@ -199,7 +199,7 @@ dotnet run --project Statevia.Service.Api.Bootstrap -- \
 | `limit set` | `--tenant-key`、`--key`、`--value` | 上書きを追加または更新する。変更前と変更後を標準出力に出す |
 | `limit unset` | `--tenant-key`、`--key` | 上書きを消す。上書きが無くても成功する |
 
-- `--key` は `principal.grants.projects`、`principal.grants.definitions`、`sandbox.memoryMiB`、`sandbox.cpu`、`sandbox.timeoutSeconds` のどれか。大文字と小文字を区別する。
+- `--key` は `principal.grants.projects`、`principal.grants.definitions`、`sandbox.memoryMiB`、`sandbox.cpu`、`sandbox.timeoutSeconds`、`tenant.projects`、`tenant.definitions`、`tenant.schedules` のどれか。大文字と小文字を区別する。
 - `--value` の小数点は `.` だけを受け付ける。小数を書けるのは `sandbox.cpu` だけで、小数第 2 位までである。
 - 同じオプションを 2 回書くと拒否する。
 - 停止中・アーカイブ済みのテナントにも書ける。
@@ -213,6 +213,9 @@ Tenant limits: tenantKey=acme-corp tenantId=<uuid>
   key=sandbox.memoryMiB value=512 source=override minimum=64 ceiling=1024
   key=sandbox.cpu value=(runtime default) source=runtime-default minimum=0.25 ceiling=8
   key=sandbox.timeoutSeconds value=60 source=deployment-default minimum=10 ceiling=3600
+  key=tenant.projects value=200 source=deployment-default minimum=1 ceiling=1000
+  key=tenant.definitions value=2000 source=deployment-default minimum=1 ceiling=10000
+  key=tenant.schedules value=500 source=deployment-default minimum=1 ceiling=2000
 
 Set tenant limit: tenantKey=acme-corp key=sandbox.memoryMiB before=(none) after=512
 Unset tenant limit: tenantKey=acme-corp key=sandbox.memoryMiB before=512 after=(none)
@@ -237,4 +240,7 @@ Unset tenant limit: tenantKey=acme-corp key=sandbox.memoryMiB before=512 after=(
 - Service API・Worker・Scheduler は 30 秒ごとに上書きを読み直す。書いてから 30 秒あまり待てば、再起動なしで新しい値になる。
 - 開始済みの Container には当て直さない。動いている実行は、開始時のメモリ・CPU・タイムアウトのまま終わる。
 - 許可件数を下げても、保存済みの許可は消えない。次の置換が新しい件数を超えていれば拒否される。
+- 作成件数の 3 キーは、テナント内の Project・定義・定期実行の件数の上限である。上書きが無いときは 200、2000、500 で、1000、10000、2000 まで上げられる（デプロイ天井がそれより小さければ、そこまで）。件数が上限に達すると、API と Studio と CLI からの作成（定義は復元も）が 422 `TENANT_LIMIT_EXCEEDED` で拒否される。
+- 作成件数を下げても、既にあるものは消えない。件数が上限を下回るまで、新しく作れないだけである。
+- 既定より多く持たせるテナントには、先に `limit set` で上げる。いまの件数は `limit list` には出ないので、拒否の応答の `limitKey` と `limit` で、どのキーに達したかを見る。
 - この操作は監査記録（`audit_records`）に残らない。変更前と変更後は標準出力にだけ出るので、記録が要るなら出力を控える。
