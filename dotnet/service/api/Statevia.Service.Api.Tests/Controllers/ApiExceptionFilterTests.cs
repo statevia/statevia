@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Infrastructure.Persistence;
@@ -350,5 +351,70 @@ public sealed class ApiExceptionFilterTests
         // Assert
         Assert.Empty(reporter.Reports);
     }
-}
 
+    /// <summary>
+    /// テナント上限による作成の拒否は、テナント・操作した Principal・キー・上限を Warning（10102）で 1 件だけ残し、エラー監視へは送らない。
+    /// </summary>
+    [Fact]
+    public void OnException_WhenTenantLimitExceeded_LogsWarningWithTenantAndActor()
+    {
+        // Arrange
+        var principalId = Guid.Parse("00000000-0000-4000-8000-0000000000c1");
+        var tenant = new SettableTenantContextAccessor();
+        tenant.Set(TestTenantIds.T1Context with { PrincipalId = principalId });
+        var logger = new ListLogger();
+        var reporter = new RecordingUnexpectedExceptionReporter();
+        var filter = new ApiExceptionFilter(logger, reporter, tenant);
+        var ctx = CreateContext(
+            new DefaultHttpContext(),
+            new TenantLimitExceededException(TenantLimitCatalog.TenantDefinitions, 2000));
+
+        // Act
+        filter.OnException(ctx);
+
+        // Assert
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(10102, entry.EventId);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(
+            $"Tenant limit reached, creation rejected: TenantId={TestTenantIds.T1TenantId} ActorPrincipalId={principalId} LimitKey=tenant.definitions Limit=2000",
+            entry.Message);
+        Assert.Empty(reporter.Reports);
+    }
+
+    /// <summary>入力の誤り（VALIDATION_ERROR）では、上限の拒否のログを出さない。</summary>
+    [Fact]
+    public void OnException_WhenValidationError_DoesNotLogTenantLimit()
+    {
+        // Arrange
+        var logger = new ListLogger();
+        var filter = new ApiExceptionFilter(logger, new RecordingUnexpectedExceptionReporter(), new SettableTenantContextAccessor());
+        var ctx = CreateContext(new DefaultHttpContext(), new ArgumentException("bad input"));
+
+        // Act
+        filter.OnException(ctx);
+
+        // Assert
+        Assert.Empty(logger.Entries);
+    }
+
+    private sealed record LogEntry(int EventId, LogLevel Level, string Message);
+
+    private sealed class ListLogger : ILogger<ApiExceptionFilter>
+    {
+        public List<LogEntry> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add(new LogEntry(eventId.Id, logLevel, formatter(state, exception)));
+    }
+}

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.4 |
-| 更新日 | 2026-12-06 |
+| Version | 1.5 |
+| 更新日 | 2026-12-08 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.5（2026-12-08）**: テナント上限による作成の拒否のログ（`10102`、Warning）と、キー `LimitKey` / `Limit` を足す。`ActorPrincipalId` をこのログでも使う。
 
 **Version 1.4（2026-12-06）**: 領域「テナント上限のスナップショット」（`70501`–`70599`、`TenantLimitSnapshotLogMessages`）を足す。上書きの再読込の失敗だけを記録し、成功と上書きの値は記録しない。
 
@@ -145,10 +147,12 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 内側の例外型 | `InnerErrorTypes` | Engine | 状態失敗。`InnerException` をたどった完全修飾名をカンマ区切り。無ければ空 |
 | スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
 | ノード失敗コード | `FailureCode` | Engine | 状態失敗。Node に残した公開コード（`action.*`）。HTTP の `error.code` とは別 |
-| 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更 | 監査。平文・ハッシュは出さない |
+| 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更、テナント上限による作成の拒否 | 監査。平文・ハッシュは出さない |
 | 操作対象ユーザー | `TargetUserId` | 管理者パスワード更新 | `users.user_id` |
 | 操作対象 Principal | `TargetPrincipalId` | Project メンバー変更 | `principals.principal_id`。シークレットは出さない |
 | Project | `ProjectId` | Project メンバー変更 | `projects.project_id` |
+| テナント上限のキー | `LimitKey` | テナント上限による作成の拒否 | 達した上限のキー（`tenant.projects` など）。HTTP の `error.details.limitKey` と同じ値 |
+| テナント上限の実効値 | `Limit` | テナント上限による作成の拒否 | そのテナントの上限の件数。いまの件数は出さない |
 | テナントキー | `TenantKey` | ログイン失敗ロック | JWT 前の外部キー。パスワードは出さない |
 | ユーザー名 | `Username` | ログイン失敗ロック | ロック主体。パスワード・ハッシュは出さない |
 | 停滞実行件数 | `StuckExecutionCount` | スケジュール点検 | Running かつ待機なしで、実効 Action タイムアウト以上更新が無い件数 |
