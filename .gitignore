@@ -40,11 +40,6 @@ coverage/
 .claude/worktrees/
 # /review-changes の差分・スクリーンショット・報告（作業ごとに作り直す）。
 .claude/review-output/
-# Serena 作業ファイルは除外。dotnet/ の C# 横断 project.yml だけ共有する。
-**/.serena/
-!/dotnet/.serena/
-/dotnet/.serena/*
-!/dotnet/.serena/project.yml
 .playwright-mcp/
 
 # --- Spec ---

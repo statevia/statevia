@@ -33,7 +33,7 @@ Melore（`mcp__melore__*`）は statevia の `docs/` / `.spec/`（アーカイ�
 
 - **どこに書いてあるか分からない**仕様・実装・テストを探すときは、Grep / Glob / Read の前に `search` を使う。日本語の自然文でよいが、識別子が分かっているならそれも入れる。
 - 型や仕様チャンクが決まったら、`references` で関連する仕様・実装・テストを取る（`basis` を見る）。
-- 本文の読み込み・参照追跡・編集は Serena や Read で行う。Melore は所在探しの入口であり、本文の正本ではない。
+- 本文の読み込み・参照追跡は Read や Grep、編集は Edit で行う。Melore は所在探しの入口であり、本文の正本ではない。
 - 出典の行範囲はファイルを開いて確かめてから引用する。`explain` の要約も根拠の本文で裏取りする。
 - 索引はコミット時点のもの。作業中のブランチで追加・変更したファイルは Grep / Read で確かめる。
 - `trace` は大きな型で応答が上限を超え、calls も返さない。依存関係の調査には使わない。
@@ -48,7 +48,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 | 仕様・決まりごとの所在 | 〜の仕様はどこか、〜の上限は何で決まるか | `search` | 出典を Read で確かめる |
 | 型名が分からない実装の所在 | 〜を合成している実装はどれか | `search` | 型が決まったら `references`、本体は Read |
 | 経緯・却下理由 | なぜ〜にしたか、却下した案は何か | `search`（`scope=history`） | アーカイブの本文を Read |
-| 書き込み元・呼び出し元・分岐 | どこで〜を書くか、誰が〜を呼ぶか | Grep（worktree では Serena を使わない） | 型名が分からなければ先に `search` で型を決める |
+| 書き込み元・呼び出し元・分岐 | どこで〜を書くか、誰が〜を呼ぶか | Grep | 型名が分からなければ先に `search` で型を決める |
 | 定数・リテラルの値と使用箇所 | 〜の保持期間は実装でいくつか | Grep | 仕様の値と突き合わせる |
 
 - Spec や仕様の主張（「〜だけが書く」「〜は未実装」）を答えに使うときは、実装を Grep して裏を取る。主張と実装はずれることがある。
@@ -63,7 +63,7 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 | --- | --- | --- |
 | `grafana`（`mcp__grafana__*`） | ローカルのログ（Loki）と DB の状態を読む。構造化ログのキーや相関 ID が出ているかの確認、障害の原因調査 | ログ基盤込みの compose で Grafana（`http://localhost:3001`）が動いていること。Docker の `grafana/mcp-grafana` を `--disable-write` で起動するので、ダッシュボードやアラートは変えない。データソースは Loki の `statevia-ops` / `statevia-tenant-default` と PostgreSQL の `statevia-postgres` |
 | `context7`（`mcp__context7__*`） | 外部ライブラリ（.NET、EF Core、Next.js、Playwright など）の現行版の API を確かめる。記憶で書かない | 外部サービスに送るのはライブラリ名と質問文だけにし、コードや社内の名前、秘密を入れない。リポジトリ内の仕様は Melore で探す |
-| `csharp-lsp` プラグイン | C# の定義・参照・診断。とくに Serena を使えない worktree で、Grep の代わりに参照を追う | 各自で `dotnet tool install --global csharp-ls --version 0.28.0` を入れる（0.29.0 以降は .NET 11 向けで、.NET 10 SDK では入らない）。本体のチェックアウトでは Serena と役割が重なるので、どちらか一方に寄せる |
+| `csharp-lsp` プラグイン | C# の定義・参照・診断。Grep の代わりに参照を追う | 各自で `dotnet tool install --global csharp-ls --version 0.28.0` を入れる（0.29.0 以降は .NET 11 向けで、.NET 10 SDK では入らない） |
 
 ---
 
@@ -240,8 +240,6 @@ Melore の索引は文書のチャンクと C# のシンボル（`<summary>` / `
 - 利用者向け `docs/` の読者・契約正本: `.claude/rules/docs-user-facing.md`、`.claude/rules/docs-no-spec-links.md`
 - 旧 `.workspace-docs` アーカイブ（参照のみ）: `.claude/skills/workspace-docs-ops/SKILL.md`
 - SonarQube MCP 作業: `.claude/skills/sonarqube-mcp-ops/SKILL.md`
-- Serena MCP（調査・設計前調査・実装でのシンボル活用）: `.claude/skills/serena-workflow-research-impl/SKILL.md`
-- Serena MCP 旧仕様（参照のみ。現行は `serena-csharp` と `serena-ui`）: `.spec/archive/specs/serena-mcp-project-toggle/`
 - 観点別レビュー（UI 4 役・C# 4 役のサブエージェントと、Gemini による別の意見）: `.claude/skills/review-changes/SKILL.md`
 - API / CLI / UI 改修後の実機確認: `.claude/rules/api-runtime-verification.md`、`.claude/rules/cli-runtime-verification.md`、`.claude/rules/ui-runtime-verification.md`
 
@@ -257,6 +255,4 @@ Plan の設計を `.spec/specs/` に書き起こすチャットコマンド: `/s
 - Markdown 編集後は `npx markdownlint-cli2 "<変更したファイルパス>"` を実行する。
 - 旧 `.workspace-docs` は `.spec/archive/workspace-docs/` にアーカイブ済み。新規編集禁止。
 - SonarQube のプロジェクトキーは推測しない。修正直後の即時反映を前提にしない。
-- Serena（`serena-csharp` / `serena-ui`）は両方が同時に有効。主戦場に応じて呼び先を選び、`activate_project` は使わない。
 - Studio の画面（`nodejs/studio` の `.tsx`・i18n 辞書）か `dotnet/` の C# を変えたら、lint とビルドを通したあと、PR を作る前に `/review-changes` を 1 回通す。blocker と major は直すか、直さない理由を PR の説明に書く。
-- **Claude Code の worktree では Serena で編集しない。** 常駐サーバーは本体のチェックアウトに固定されているので、編集が worktree ではなく本体に入る。読み取りの結果も本体の内容で、worktree の変更は含まない。worktree の編集は Edit、確認は Read / Grep を使う。

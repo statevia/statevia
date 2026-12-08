@@ -19,7 +19,6 @@
 **/*.user
 **/*.suo
 **/Properties/launchSettings.json
-**/.serena
 
 # --- 手元のデータ・計測結果 ---
 # いずれも COPY 元には含まれない。COPY . . 等が入ったときに混ざらないよう明示的に除外する。

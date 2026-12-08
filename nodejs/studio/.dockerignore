@@ -15,7 +15,6 @@ playwright.config.ts
 vitest.config.ts
 eslint.config.js
 sonar-project.properties
-.serena
 docs
 scripts
 
