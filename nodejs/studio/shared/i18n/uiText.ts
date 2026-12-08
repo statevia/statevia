@@ -197,6 +197,16 @@ export type UiText = DefinitionsFeatureUiText &
     };
 
   };
+  /** テナント上限（ソフトリミット）に達して作成を拒否されたときの案内。 */
+  tenantLimit: {
+    title: string;
+    projects: (limit: number) => string;
+    definitions: (limit: number) => string;
+    schedules: (limit: number) => string;
+    unknownWithLimit: (limit: number) => string;
+    unknown: string;
+    askOperator: string;
+  };
 };
 
 export const uiText: UiText = {
@@ -339,6 +349,17 @@ export const uiText: UiText = {
       afterSecondaryEnv: " を設定してください。",
     }),
 
+  },
+  tenantLimit: {
+    title: "テナントの上限に達しているため、これ以上は増やせません",
+    projects: (limit: number) => `このテナントで作れるプロジェクトは ${limit} 件までです。プロジェクトは削除できません。`,
+    definitions: (limit: number) =>
+      `このテナントで持てる定義は ${limit} 件までです。使わない定義を削除すると、その分だけ作成や復元ができます。削除した定義は、件数が上限を下回るまで復元できません。`,
+    schedules: (limit: number) =>
+      `このテナントで持てる定期実行は ${limit} 件までです（無効のものも数えます）。使わない定期実行を削除すると、その分だけ作成できます。削除した定期実行は元に戻せません。`,
+    unknownWithLimit: (limit: number) => `このテナントで持てる件数は ${limit} 件までです。`,
+    unknown: "このテナントで持てる件数の上限に達しています。",
+    askOperator: "もう一度試しても結果は変わりません。上限を上げられるのはシステムの運用者だけです。",
   },
 };
 

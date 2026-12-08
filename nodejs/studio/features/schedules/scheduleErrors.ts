@@ -1,4 +1,5 @@
 import type { ApiError } from "@/shared/api";
+import { readTenantLimitExceeded, type TenantLimitExceeded } from "@/shared/api/tenantLimitError";
 import type { ScheduleField } from "./schedules";
 
 /**
@@ -14,6 +15,7 @@ import type { ScheduleField } from "./schedules";
  * - `runAsGrantDenied`: 保存・手動実行の 403 `RESOURCE_GRANT_DENIED`。run-as の実行リソース許可に定義が入っていない
  *   （呼び出し元の許可ではない）
  * - `projectAccessDenied`: 403 `PROJECT_ACCESS_DENIED`。呼び出し元が定義の Project で executor 未満
+ * - `tenantLimit`: 422 `TENANT_LIMIT_EXCEEDED`。テナントの定期実行の件数が上限に達していて、作成できない。入力の誤りではない
  * - `notFound`: 404。見つからない、または所属外
  * - `other`: それ以外。汎用のエラー表示に回す
  *
@@ -26,6 +28,7 @@ export type ScheduleWriteError =
   | { kind: "fieldMessage"; field: ScheduleField; message: string }
   | { kind: "runAsGrantDenied" }
   | { kind: "projectAccessDenied" }
+  | { kind: "tenantLimit"; exceeded: TenantLimitExceeded }
   | { kind: "notFound" }
   | { kind: "other" };
 
@@ -98,6 +101,8 @@ function isRunAsMissingPermission(details: ApiError["error"]["details"]): boolea
  */
 export function classifyScheduleWriteError(error: unknown, enabledAfterSave: boolean): ScheduleWriteError {
   if (!isApiError(error)) return { kind: "other" };
+  const exceeded = readTenantLimitExceeded(error);
+  if (exceeded !== null) return { kind: "tenantLimit", exceeded };
   switch (error.status) {
     case 422: {
       const field = readErrorField(error.error.details);

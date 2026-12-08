@@ -3,6 +3,7 @@
 import { useUiText } from "@/shared/i18n/uiTextContext";
 import { Button } from "@/shared/ui/Button";
 import { TextAreaField } from "@/shared/ui/TextAreaField";
+import { TenantLimitNotice } from "@/shared/ui/TenantLimitNotice";
 import { TextField } from "@/shared/ui/TextField";
 import { Toast } from "@/shared/ui/Toast";
 import { useProjectCreateForm, type ProjectCreatedHandler } from "../hooks/useProjectCreateForm";
@@ -60,6 +61,7 @@ export function ProjectCreateForm({ onCreated }: Readonly<ProjectCreateFormProps
           <h2 className="text-base font-semibold text-md-on-surface">{text.title}</h2>
           <p className="mt-1 text-sm text-md-on-surface-variant">{text.description}</p>
         </div>
+        <TenantLimitNotice exceeded={form.tenantLimit} />
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField
             id="project-create-slug"

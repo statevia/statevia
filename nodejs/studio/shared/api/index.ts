@@ -1,4 +1,6 @@
 export type { ApiError } from "./apiError";
+export { readTenantLimitExceeded } from "./tenantLimitError";
+export type { TenantLimitExceeded } from "./tenantLimitError";
 export {
   getApiConfig,
   getApiHeaders,

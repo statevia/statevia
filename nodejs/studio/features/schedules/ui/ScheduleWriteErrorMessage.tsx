@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useI18n } from "@/shared/i18n/uiTextContext";
+import { TenantLimitNotice } from "@/shared/ui/TenantLimitNotice";
 import type { ScheduleWriteError } from "../scheduleErrors";
 
 /** メンバー管理の画面。Project は遷移先で選ぶ（URL で Project を指定する機能は無い）。 */
@@ -22,11 +23,13 @@ type ScheduleWriteErrorMessageProps = {
 /**
  * 保存・手動実行の失敗を辞書の文で出す。
  * run-as の 422 には直す画面へのリンク（所属はメンバー管理、権限は ServiceAccount）を、有効な定期実行の 422 には「無効にすれば保存できる」を添える。
+ * テナント上限に達した拒否は入力の誤りではないので、エラーの文ではなく上限の案内を出す。
  * @param props 失敗と代わりの文。
  * @returns エラー表示。
  */
 export function ScheduleWriteErrorMessage({ failure, fallbackMessage, id }: Readonly<ScheduleWriteErrorMessageProps>) {
   const text = useI18n().uiText.schedules.serverErrors;
+  if (failure.kind === "tenantLimit") return <TenantLimitNotice exceeded={failure.exceeded} />;
 
   return (
     <p id={id} className="mt-1 text-sm text-md-error" role="alert">
@@ -82,6 +85,7 @@ function messageFor(
       return text.notFound;
     case "fieldMessage":
       return failure.message;
+    case "tenantLimit":
     case "other":
       return fallbackMessage;
   }

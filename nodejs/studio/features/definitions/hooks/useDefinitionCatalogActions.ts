@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { readTenantLimitExceeded, type TenantLimitExceeded } from "@/shared/api/tenantLimitError";
 import { toToastError, type ToastState } from "@/shared/lib/errors";
 import { restoreDefinition, softDeleteDefinition } from "../api";
 
@@ -31,6 +32,10 @@ export type UseDefinitionCatalogActionsResult = {
   deletingId: string | null;
   /** 復元中の定義の表示用 ID。無ければ null。 */
   restoringId: string | null;
+  /** 復元がテナント上限で拒否されたときの内容。次の削除・復元を始めると消える。無ければ null。 */
+  tenantLimit: TenantLimitExceeded | null;
+  /** 上限の案内を消す。一覧の検索条件やページを変えたときに呼ぶ。 */
+  clearTenantLimit: () => void;
   /** 削除のボタンを押したときの処理。1 回目で確認待ちにし、同じ定義で 2 回目に削除する。 */
   handleDeleteClick: (displayId: string) => void;
   /** 復元のボタンを押したときの処理。1 回目で確認待ちにし、同じ定義で 2 回目に復元する。 */
@@ -39,6 +44,8 @@ export type UseDefinitionCatalogActionsResult = {
 
 /**
  * 定義 catalog の論理削除・復元。確認待ち（`pendingConfirm`）を確認ダイアログで出し、確定で 2 回目を呼ぶ二段階にする。
+ * 復元は定義の件数を増やすので、テナント上限に達していると拒否される。その拒否は「422 入力不正」のトーストにせず `tenantLimit` に持つ。
+ * 削除・復元を始めるときは、前の操作のトーストと上限の案内を消す（前の成功の通知と、今回の拒否が並ばないようにする）。
  * @param options 再取得・トースト文言
  */
 export function useDefinitionCatalogActions(
@@ -48,11 +55,14 @@ export function useDefinitionCatalogActions(
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [tenantLimit, setTenantLimit] = useState<TenantLimitExceeded | null>(null);
 
   const runDelete = useCallback(
     async (displayId: string) => {
       setDeletingId(displayId);
       setPendingConfirm(null);
+      setTenantLimit(null);
+      setToast(null);
       try {
         await softDeleteDefinition(displayId);
         setToast({ tone: "success", message: deletedMessage });
@@ -70,18 +80,27 @@ export function useDefinitionCatalogActions(
     async (displayId: string) => {
       setRestoringId(displayId);
       setPendingConfirm(null);
+      setTenantLimit(null);
+      setToast(null);
       try {
         await restoreDefinition(displayId);
         setToast({ tone: "success", message: restoredMessage });
         await reload({ clearToast: false });
       } catch (error) {
-        setToast(toToastError(error));
+        const exceeded = readTenantLimitExceeded(error);
+        if (exceeded !== null) {
+          setTenantLimit(exceeded);
+        } else {
+          setToast(toToastError(error));
+        }
       } finally {
         setRestoringId(null);
       }
     },
     [reload, restoredMessage, setToast],
   );
+
+  const clearTenantLimit = useCallback(() => setTenantLimit(null), []);
 
   /**
    * 削除の二段階確認を進める。
@@ -118,6 +137,8 @@ export function useDefinitionCatalogActions(
     setPendingConfirm,
     deletingId,
     restoringId,
+    tenantLimit,
+    clearTenantLimit,
     handleDeleteClick,
     handleRestoreClick,
   };

@@ -121,6 +121,32 @@ describe("ProjectCreatePageClient", () => {
     expect(context.selectProject).not.toHaveBeenCalled();
   });
 
+  it("テナント上限に達した 422 は、slug 欄のエラーにせず上限の案内を出す", async () => {
+    // Arrange
+    const context = emptyProjectContext(true);
+    vi.mocked(useProject).mockReturnValue(context);
+    vi.mocked(createProject).mockRejectedValue({
+      status: 422,
+      error: {
+        code: "TENANT_LIMIT_EXCEEDED",
+        message: "The tenant limit 'tenant.projects' (200) has been reached.",
+        details: { limitKey: "tenant.projects", limit: 200 },
+      },
+    });
+    renderWithUiText(<ProjectCreatePageClient />, { projects: [], permissions: ["projects.create"] });
+
+    // Act
+    submitForm("alpha", "Alpha");
+
+    // Assert
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("テナントの上限に達しているため、これ以上は増やせません");
+    expect(notice).toHaveTextContent("このテナントで作れるプロジェクトは 200 件までです。");
+    expect(screen.queryByText("このプロジェクトキーは既に使われています。")).toBeNull();
+    expect(screen.queryByText(/422/)).toBeNull();
+    expect(screen.getByLabelText("プロジェクトキー")).toHaveValue("alpha");
+  });
+
   it("作成後に所属の取得が失敗したら、作成済みと再読み込みを知らせて選択しない", async () => {
     // Arrange
     const context = emptyProjectContext(false);

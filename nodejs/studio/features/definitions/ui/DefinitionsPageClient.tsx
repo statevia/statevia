@@ -26,6 +26,7 @@ import { ListPagination } from "@/shared/ui/ListPagination";
 import { PageShell } from "@/shared/ui/PageShell";
 import { PageState } from "@/shared/ui/PageState";
 import { StatusBadge } from "@/shared/ui/StatusBadge";
+import { TenantLimitNotice } from "@/shared/ui/TenantLimitNotice";
 import { Toast } from "@/shared/ui/Toast";
 
 /** 並び順の選択肢。項目と順序の組を 1 つの選択欄で選ぶ。 */
@@ -249,6 +250,8 @@ export function DefinitionsPageClient() {
     setPendingConfirm,
     deletingId,
     restoringId,
+    tenantLimit,
+    clearTenantLimit,
     handleDeleteClick,
     handleRestoreClick,
   } = useDefinitionCatalogActions({
@@ -257,6 +260,11 @@ export function DefinitionsPageClient() {
     deletedMessage: text.toasts.deleted,
     restoredMessage: text.toasts.restored,
   });
+
+  // 検索条件・ページ・Project を変えたら、前の復元の拒否の案内は画面の状態と合わなくなるので消す。
+  useEffect(() => {
+    clearTenantLimit();
+  }, [clearTenantLimit, scopedQuery]);
 
   useEffect(() => {
     setSearchInput(listQuery.name ?? "");
@@ -367,6 +375,7 @@ export function DefinitionsPageClient() {
       }
     >
       <Toast toast={toast} onClose={() => setToast(null)} />
+      <TenantLimitNotice exceeded={tenantLimit} />
 
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start gap-3">

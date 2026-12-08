@@ -215,6 +215,30 @@ describe("DefinitionEditorPageClient", () => {
     expect(screen.getByText("bad yaml")).toBeInTheDocument();
   });
 
+  it("新規の保存がテナント上限で拒否されたら、修正ヒントではなく上限の案内を出す", async () => {
+    // Arrange
+    vi.mocked(apiPost).mockRejectedValue({
+      status: 422,
+      error: {
+        code: "TENANT_LIMIT_EXCEEDED",
+        message: "The tenant limit 'tenant.definitions' (2000) has been reached.",
+        details: { limitKey: "tenant.definitions", limit: 2000 }
+      }
+    });
+    renderWithUiText(<DefinitionEditorPageClient />);
+    await waitFor(() => expect(apiGet).toHaveBeenCalled());
+
+    // Act
+    fireEvent.change(screen.getByLabelText(/定義名/i), { target: { value: "DemoFlow" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    // Assert
+    expect(await screen.findByText("テナントの上限に達しているため、これ以上は増やせません")).toBeInTheDocument();
+    expect(screen.getByText(/このテナントで持てる定義は 2000 件までです。/)).toBeInTheDocument();
+    expect(screen.queryByText("tenant.definitions")).toBeNull();
+    expect(screen.queryByText(/422/)).toBeNull();
+  });
+
   it("保存後に詳細へ進める", async () => {
     vi.mocked(apiPost).mockResolvedValue({
       displayId: "def-new",
