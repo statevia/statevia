@@ -95,6 +95,7 @@ function failurePlacement(submitFailure: ScheduleSubmitFailure): ScheduleField |
     case "notFound":
     case "projectAccessDenied":
       return definitionChanged ? "definitionId" : "top";
+    case "tenantLimit":
     case "other":
       return "top";
   }

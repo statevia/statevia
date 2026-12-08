@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState, type FormEvent } from "react";
+import { readTenantLimitExceeded, type TenantLimitExceeded } from "@/shared/api/tenantLimitError";
 import { useUiText } from "@/shared/i18n/uiTextContext";
 import { toToastError, type ToastState } from "@/shared/lib/errors";
 import { createProject } from "../api";
@@ -21,6 +22,7 @@ export type ProjectCreatedHandler = (project: ProjectSummary) => Promise<boolean
 /**
  * Project 作成フォームの入力、検証、送信。
  * 送信中は二重送信しない。失敗時に自動で再送しない（201 のあと再送すると slug 重複になるため）。
+ * テナント上限に達した拒否（422 `TENANT_LIMIT_EXCEEDED`）は、項目エラーやトーストにせず `tenantLimit` に持つ。
  * @param onCreated 作成成功後の後処理。
  * @returns フォームの状態と操作。
  */
@@ -34,6 +36,7 @@ export function useProjectCreateForm(onCreated: ProjectCreatedHandler) {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [tenantLimit, setTenantLimit] = useState<TenantLimitExceeded | null>(null);
 
   const submit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
@@ -50,6 +53,7 @@ export function useProjectCreateForm(onCreated: ProjectCreatedHandler) {
       setSubmitting(true);
       setFieldErrors({});
       setToast(null);
+      setTenantLimit(null);
       try {
         const project = await createProject(result.body);
         setSlug("");
@@ -63,7 +67,10 @@ export function useProjectCreateForm(onCreated: ProjectCreatedHandler) {
             : { tone: "info", message: text.createdReloadRequired(project.displayName) },
         );
       } catch (error) {
-        if (isSlugConflictError(error)) {
+        const exceeded = readTenantLimitExceeded(error);
+        if (exceeded !== null) {
+          setTenantLimit(exceeded);
+        } else if (isSlugConflictError(error)) {
           setFieldErrors({ slug: "duplicate" });
         } else {
           setToast(toToastError(error));
@@ -84,6 +91,7 @@ export function useProjectCreateForm(onCreated: ProjectCreatedHandler) {
     description,
     setDescription,
     fieldErrors,
+    tenantLimit,
     submitting,
     toast,
     clearToast: () => setToast(null),

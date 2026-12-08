@@ -101,6 +101,17 @@ describe("classifyScheduleWriteError", () => {
     // Assert
     expect(results).toEqual([{ kind: "other" }, { kind: "other" }]);
   });
+
+  it("テナント上限に達した 422 は、欄の誤りやその他にせず tenantLimit にする", () => {
+    // Arrange
+    const error = apiError(422, "TENANT_LIMIT_EXCEEDED", { limitKey: "tenant.schedules", limit: 500 });
+
+    // Act
+    const result = classifyScheduleWriteError(error, true);
+
+    // Assert
+    expect(result).toEqual({ kind: "tenantLimit", exceeded: { limitKey: "tenant.schedules", limit: 500 } });
+  });
 });
 
 describe("classifyScheduleReadError", () => {

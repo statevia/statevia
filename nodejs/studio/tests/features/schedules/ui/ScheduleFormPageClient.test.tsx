@@ -153,6 +153,26 @@ describe("ScheduleFormPageClient", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("テナント上限に達した 422 は、欄ではなくフォームの上部に上限の案内を出す", async () => {
+    // Arrange
+    mockGets();
+    vi.mocked(api.apiPost).mockRejectedValue(
+      apiFailure(422, "TENANT_LIMIT_EXCEEDED", { limitKey: "tenant.schedules", limit: 500 })
+    );
+    renderWithUiText(<ScheduleFormPageClient />);
+    await fillCreateForm("Asia/Tokyo");
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: text.form.submitCreate }));
+
+    // Assert
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("テナントの上限に達しているため、これ以上は増やせません");
+    expect(notice).toHaveTextContent("このテナントで持てる定期実行は 500 件までです。");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it("run-as の権限の不足は ServiceAccount の画面へのリンクを出し、メンバー管理へのリンクを出さない", async () => {
     // Arrange
     mockGets();

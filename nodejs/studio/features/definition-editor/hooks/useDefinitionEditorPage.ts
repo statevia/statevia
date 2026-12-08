@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiGet, apiPost, apiPut } from "@/shared/api";
 import { isApiNotFound } from "@/shared/api/httpStatus";
 import { useUiText } from "@/shared/i18n/uiTextContext";
+import { readTenantLimitExceeded, type TenantLimitExceeded } from "@/shared/api/tenantLimitError";
 import { toToastError, type ToastState } from "@/shared/lib/errors";
 import { getUtf8ByteLength, matchesPattern } from "@/shared/lib/validation/primitives";
 import { DEFINITION_NAME_PATTERN, DEFINITION_YAML_MAX_BYTES } from "@/shared/lib/validation/formRules";
@@ -120,6 +121,8 @@ export type DefinitionEditorPageModel = {
   toast: ToastState | null;
   /** トーストを閉じる。 */
   dismissToast: () => void;
+  /** 新規の保存がテナント上限で拒否されたときの内容。次の保存を始めると消える。無ければ null。 */
+  tenantLimit: TenantLimitExceeded | null;
   /** 保存できた定義。未保存なら null。 */
   savedDefinition: DefinitionDTO | null;
   /** 保存した定義の詳細を開く。 */
@@ -252,6 +255,37 @@ function extractApiDiagnosticMessages(error: unknown): string[] {
   return error.error?.message ? [error.error.message] : [];
 }
 
+/** 保存の失敗を、画面の出し分けに分けたもの。 */
+type SaveFailure = {
+  /** テナント上限に達した拒否。それ以外は null。 */
+  tenantLimit: TenantLimitExceeded | null;
+  /** 欄ごとの検証の詳細。 */
+  validationDetails: ValidationDetailItem[];
+  /** 修正ヒントに出す文。 */
+  diagnostics: string[];
+  /** エラーのトースト。出さないときは null。 */
+  toast: ToastState | null;
+};
+
+/**
+ * 保存の失敗を出し分ける。テナント上限に達した拒否は YAML の誤りではないので、
+ * 修正ヒントと「422 入力不正」のトーストを出さず、上限の案内だけにする。
+ * @param error API 失敗。
+ * @returns 画面に出す内容。
+ */
+function toSaveFailure(error: unknown): SaveFailure {
+  const tenantLimit = readTenantLimitExceeded(error);
+  if (tenantLimit !== null) {
+    return { tenantLimit, validationDetails: [], diagnostics: [], toast: null };
+  }
+  return {
+    tenantLimit: null,
+    validationDetails: extractApiValidationDetails(error),
+    diagnostics: extractApiDiagnosticMessages(error),
+    toast: toToastError(error),
+  };
+}
+
 /**
  * 指定フィールドの検証メッセージだけを取り出す。
  * @param details 422 詳細。
@@ -340,6 +374,7 @@ export function useDefinitionEditorPage({
   const [apiValidationDetails, setApiValidationDetails] = useState<ValidationDetailItem[]>([]);
   const [apiDiagnostics, setApiDiagnostics] = useState<string[]>([]);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [tenantLimit, setTenantLimit] = useState<TenantLimitExceeded | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedDefinition, setSavedDefinition] = useState<DefinitionDTO | null>(null);
   const [completionKeywords, setCompletionKeywords] = useState<string[]>([]);
@@ -595,6 +630,7 @@ export function useDefinitionEditorPage({
     setSavedDefinition(null);
     setApiValidationDetails([]);
     setApiDiagnostics([]);
+    setTenantLimit(null);
     try {
       yamlRef.current = yamlForSave;
       setYaml(yamlForSave);
@@ -608,9 +644,11 @@ export function useDefinitionEditorPage({
         message: uiText.definitionEditor.toasts.savedWithDisplayId(uiText.labels.displayId, saved.displayId)
       });
     } catch (error) {
-      setApiValidationDetails(extractApiValidationDetails(error));
-      setApiDiagnostics(extractApiDiagnosticMessages(error));
-      setToast(toToastError(error));
+      const failure = toSaveFailure(error);
+      setTenantLimit(failure.tenantLimit);
+      setApiValidationDetails(failure.validationDetails);
+      setApiDiagnostics(failure.diagnostics);
+      setToast(failure.toast);
     } finally {
       setSaving(false);
     }
@@ -745,6 +783,7 @@ export function useDefinitionEditorPage({
     resetToInitial,
     toast,
     dismissToast,
+    tenantLimit,
     savedDefinition,
     openSavedDetail,
     openSavedRun,

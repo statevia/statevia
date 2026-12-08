@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
 import { FieldLabel } from "@/shared/ui/FormField";
 import { Notice } from "@/shared/ui/Notice";
 import { PageShell } from "@/shared/ui/PageShell";
+import { TenantLimitNotice } from "@/shared/ui/TenantLimitNotice";
 import { PageState } from "@/shared/ui/PageState";
 import { SegmentedControl } from "@/shared/ui/SegmentedControl";
 import { TextField } from "@/shared/ui/TextField";
@@ -106,6 +107,7 @@ export function DefinitionEditorPageClient({ definitionId }: Readonly<Definition
       className="max-w-[1600px]"
     >
       <Toast toast={editor.toast} onClose={editor.dismissToast} />
+      <TenantLimitNotice exceeded={editor.tenantLimit} />
 
       {editor.loadingMeta && <PageState state="loading" message={text.loadingMeta} />}
 

@@ -26,6 +26,7 @@ import { ListPagination } from "@/shared/ui/ListPagination";
 import { PageShell } from "@/shared/ui/PageShell";
 import { PageState } from "@/shared/ui/PageState";
 import { StatusBadge } from "@/shared/ui/StatusBadge";
+import { TenantLimitNotice } from "@/shared/ui/TenantLimitNotice";
 import { Toast } from "@/shared/ui/Toast";
 
 /** 並び順の選択肢。項目と順序の組を 1 つの選択欄で選ぶ。 */
@@ -249,6 +250,7 @@ export function DefinitionsPageClient() {
     setPendingConfirm,
     deletingId,
     restoringId,
+    tenantLimit,
     handleDeleteClick,
     handleRestoreClick,
   } = useDefinitionCatalogActions({
@@ -367,6 +369,7 @@ export function DefinitionsPageClient() {
       }
     >
       <Toast toast={toast} onClose={() => setToast(null)} />
+      <TenantLimitNotice exceeded={tenantLimit} />
 
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start gap-3">
