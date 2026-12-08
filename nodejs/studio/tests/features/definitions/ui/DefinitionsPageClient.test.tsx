@@ -232,6 +232,49 @@ describe("DefinitionsPageClient", () => {
     expect(screen.queryByText(/422/)).toBeNull();
   });
 
+  it("復元に成功したあと、次の復元が上限で拒否されたら、前の成功のトーストを消して案内だけを出す", async () => {
+    // Arrange
+    searchParams = new URLSearchParams("limit=20&offset=0&includeDeleted=true");
+    vi.mocked(apiGet).mockResolvedValue({
+      items: [
+        {
+          displayId: "def-1",
+          resourceId: "res-1",
+          name: "Demo",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+          deletedAt: "2026-07-01T00:00:00Z"
+        }
+      ],
+      totalCount: 1
+    });
+    vi.mocked(apiPost)
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce({
+        status: 422,
+        error: {
+          code: "TENANT_LIMIT_EXCEEDED",
+          message: "The tenant limit 'tenant.definitions' (2000) has been reached.",
+          details: { limitKey: "tenant.definitions", limit: 2000 }
+        }
+      });
+    renderWithUiText(<DefinitionsPageClient />);
+    await waitFor(() => {
+      expect(screen.getByText("Demo")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "復元" }));
+    fireEvent.click(screen.getByRole("button", { name: "復元する" }));
+    expect(await screen.findByText("定義を復元しました。")).toBeInTheDocument();
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "復元" }));
+    fireEvent.click(screen.getByRole("button", { name: "復元する" }));
+
+    // Assert
+    expect(await screen.findByText("テナントの上限に達しているため、これ以上は増やせません")).toBeInTheDocument();
+    expect(screen.queryByText("定義を復元しました。")).toBeNull();
+  });
+
   it("definitions.write があれば新規作成ボタンを出す", async () => {
     // Arrange / Act
     renderWithUiText(<DefinitionsPageClient />);

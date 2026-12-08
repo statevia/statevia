@@ -19,13 +19,16 @@ describe("TenantLimitNotice", () => {
 
   it.each([
     ["tenant.projects", "このテナントで作れるプロジェクトは 200 件までです。プロジェクトは削除できません。"],
-    ["tenant.definitions", "このテナントで持てる定義は 200 件までです。使わない定義を削除すると、その分だけ作成や復元ができます。"],
+    [
+      "tenant.definitions",
+      "このテナントで持てる定義は 200 件までです。使わない定義を削除すると、その分だけ作成や復元ができます。削除した定義は、件数が上限を下回るまで復元できません。",
+    ],
     [
       "tenant.schedules",
-      "このテナントで持てる定期実行は 200 件までです。無効にしたものも数えます。使わない定期実行を削除すると、その分だけ作成できます。",
+      "このテナントで持てる定期実行は 200 件までです（無効のものも数えます）。使わない定期実行を削除すると、その分だけ作成できます。削除した定期実行は元に戻せません。",
     ],
     ["tenant.unknown", "このテナントで持てる件数は 200 件までです。"],
-  ])("%s の文と、運用者に頼むことを、エラーではなく注意として出す", (limitKey, message) => {
+  ])("%s の文と、上限を上げられるのは運用者だけであることを、エラーではなく注意として出す", (limitKey, message) => {
     // Arrange / Act
     renderWithUiText(<TenantLimitNotice exceeded={{ limitKey, limit: 200 }} />);
 
@@ -33,7 +36,7 @@ describe("TenantLimitNotice", () => {
     const notice = screen.getByRole("status");
     expect(notice).toHaveTextContent("テナントの上限に達しているため、これ以上は増やせません");
     expect(notice).toHaveTextContent(message);
-    expect(notice).toHaveTextContent("上限を上げられるのはシステムの運用者だけです。");
+    expect(notice).toHaveTextContent("もう一度試しても結果は変わりません。上限を上げられるのはシステムの運用者だけです。");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

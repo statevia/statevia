@@ -20,12 +20,14 @@ describe("readTenantLimitExceeded", () => {
     expect(result).toEqual({ limitKey: "tenant.projects", limit: 200 });
   });
 
-  it("details が無い、または形が違うときは、キーを空に、件数を null にする", () => {
+  it("details が無い、null、または形が違うときは、キーを空に、件数を null にする", () => {
     // Arrange
     const errors = [
       { status: 422, error: { code: "TENANT_LIMIT_EXCEEDED", message: "m" } },
       { status: 422, error: { code: "TENANT_LIMIT_EXCEEDED", message: "m", details: [{ field: "x" }] } },
       { status: 422, error: { code: "TENANT_LIMIT_EXCEEDED", message: "m", details: { limitKey: 1, limit: "200" } } },
+      { status: 422, error: { code: "TENANT_LIMIT_EXCEEDED", message: "m", details: null } },
+      { status: 422, error: { code: "TENANT_LIMIT_EXCEEDED", message: "m", details: { limitKey: "", limit: Number.NaN } } },
     ];
 
     // Act
@@ -33,6 +35,8 @@ describe("readTenantLimitExceeded", () => {
 
     // Assert
     expect(results).toEqual([
+      { limitKey: "", limit: null },
+      { limitKey: "", limit: null },
       { limitKey: "", limit: null },
       { limitKey: "", limit: null },
       { limitKey: "", limit: null },

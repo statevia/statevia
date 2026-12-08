@@ -165,11 +165,11 @@ export const uiTextEn: UiText = {
     title: "The tenant limit has been reached, so no more can be added",
     projects: (limit: number) => `This tenant can have up to ${limit} projects. Projects cannot be deleted.`,
     definitions: (limit: number) =>
-      `This tenant can have up to ${limit} definitions. Delete definitions you no longer use to create or restore more.`,
+      `This tenant can have up to ${limit} definitions. Delete definitions you no longer use to create or restore more. A deleted definition cannot be restored until the count drops below the limit.`,
     schedules: (limit: number) =>
-      `This tenant can have up to ${limit} schedules, including disabled ones. Delete schedules you no longer use to create more.`,
+      `This tenant can have up to ${limit} schedules, including disabled ones. Delete schedules you no longer use to create more. Deleted schedules cannot be restored.`,
     unknownWithLimit: (limit: number) => `This tenant can have up to ${limit} items.`,
     unknown: "This tenant has reached the limit on the number of items.",
-    askOperator: "Changing the input will not help. Only the system operator can raise the limit. Ask the operator if you need more.",
+    askOperator: "Trying again will not change the result. Only the system operator can raise the limit.",
   },
 };

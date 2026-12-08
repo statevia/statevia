@@ -12,12 +12,12 @@ export type TenantLimitExceeded = {
 };
 
 /**
- * `error.details` がキーと値の組（配列でない）か。
+ * `error.details` がキーと値の組（配列でも null でもない）か。
  * @param details 422 の details。
  * @returns キーと値の組なら true。
  */
 function isDetailRecord(details: ApiError["error"]["details"]): details is Record<string, unknown> {
-  return details !== undefined && !Array.isArray(details);
+  return typeof details === "object" && details !== null && !Array.isArray(details);
 }
 
 /**
@@ -34,6 +34,6 @@ export function readTenantLimitExceeded(error: unknown): TenantLimitExceeded | n
   const record = isDetailRecord(details) ? details : {};
   return {
     limitKey: typeof record.limitKey === "string" ? record.limitKey : "",
-    limit: typeof record.limit === "number" ? record.limit : null,
+    limit: typeof record.limit === "number" && Number.isFinite(record.limit) ? record.limit : null,
   };
 }

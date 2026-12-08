@@ -34,6 +34,8 @@ export type UseDefinitionCatalogActionsResult = {
   restoringId: string | null;
   /** 復元がテナント上限で拒否されたときの内容。次の削除・復元を始めると消える。無ければ null。 */
   tenantLimit: TenantLimitExceeded | null;
+  /** 上限の案内を消す。一覧の検索条件やページを変えたときに呼ぶ。 */
+  clearTenantLimit: () => void;
   /** 削除のボタンを押したときの処理。1 回目で確認待ちにし、同じ定義で 2 回目に削除する。 */
   handleDeleteClick: (displayId: string) => void;
   /** 復元のボタンを押したときの処理。1 回目で確認待ちにし、同じ定義で 2 回目に復元する。 */
@@ -43,6 +45,7 @@ export type UseDefinitionCatalogActionsResult = {
 /**
  * 定義 catalog の論理削除・復元。確認待ち（`pendingConfirm`）を確認ダイアログで出し、確定で 2 回目を呼ぶ二段階にする。
  * 復元は定義の件数を増やすので、テナント上限に達していると拒否される。その拒否は「422 入力不正」のトーストにせず `tenantLimit` に持つ。
+ * 削除・復元を始めるときは、前の操作のトーストと上限の案内を消す（前の成功の通知と、今回の拒否が並ばないようにする）。
  * @param options 再取得・トースト文言
  */
 export function useDefinitionCatalogActions(
@@ -59,6 +62,7 @@ export function useDefinitionCatalogActions(
       setDeletingId(displayId);
       setPendingConfirm(null);
       setTenantLimit(null);
+      setToast(null);
       try {
         await softDeleteDefinition(displayId);
         setToast({ tone: "success", message: deletedMessage });
@@ -77,6 +81,7 @@ export function useDefinitionCatalogActions(
       setRestoringId(displayId);
       setPendingConfirm(null);
       setTenantLimit(null);
+      setToast(null);
       try {
         await restoreDefinition(displayId);
         setToast({ tone: "success", message: restoredMessage });
@@ -94,6 +99,8 @@ export function useDefinitionCatalogActions(
     },
     [reload, restoredMessage, setToast],
   );
+
+  const clearTenantLimit = useCallback(() => setTenantLimit(null), []);
 
   /**
    * 削除の二段階確認を進める。
@@ -131,6 +138,7 @@ export function useDefinitionCatalogActions(
     deletingId,
     restoringId,
     tenantLimit,
+    clearTenantLimit,
     handleDeleteClick,
     handleRestoreClick,
   };

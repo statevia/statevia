@@ -251,6 +251,7 @@ export function DefinitionsPageClient() {
     deletingId,
     restoringId,
     tenantLimit,
+    clearTenantLimit,
     handleDeleteClick,
     handleRestoreClick,
   } = useDefinitionCatalogActions({
@@ -259,6 +260,11 @@ export function DefinitionsPageClient() {
     deletedMessage: text.toasts.deleted,
     restoredMessage: text.toasts.restored,
   });
+
+  // 検索条件・ページ・Project を変えたら、前の復元の拒否の案内は画面の状態と合わなくなるので消す。
+  useEffect(() => {
+    clearTenantLimit();
+  }, [clearTenantLimit, scopedQuery]);
 
   useEffect(() => {
     setSearchInput(listQuery.name ?? "");

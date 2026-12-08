@@ -168,7 +168,7 @@ describe("ScheduleFormPageClient", () => {
     // Assert
     const notice = await screen.findByRole("status");
     expect(notice).toHaveTextContent("テナントの上限に達しているため、これ以上は増やせません");
-    expect(notice).toHaveTextContent("このテナントで持てる定期実行は 500 件までです。");
+    expect(notice).toHaveTextContent("このテナントで持てる定期実行は 500 件までです（無効のものも数えます）。");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(push).not.toHaveBeenCalled();
   });
