@@ -1,3 +1,4 @@
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
@@ -58,7 +59,8 @@ public sealed class ProjectAuthorizationIntegrationTests
                 new MissingPrincipalDataAccess()),
             new ExecutionSummaryRepository(),
             new FixedAuditContext(),
-            new AuditRecordWriter(new DefaultIdGenerator()));
+            new AuditRecordWriter(new DefaultIdGenerator()),
+            new TenantResourceLimitGuard(new FixedTenantLimitResolver()));
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() => sut.GetAsync(defId.ToString(), CancellationToken.None));

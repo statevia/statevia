@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Application.Scheduling;
 using System.Text.Json;
 
@@ -13,6 +15,12 @@ namespace Statevia.Core.Application.Services;
 /// </para>
 /// <para>他テナントの ID は 404。run-as は同一テナントの Active な ServiceAccount のみ。</para>
 /// <para>
+/// 作成は、認可・run-as の検査・名前の重複の確認・cron とタイムゾーンの検証のあと、保存の前に、テナントの削除していない定期実行の件数を
+/// テナント上限（ソフトリミット）の <c>tenant.schedules</c> と比べる。達していれば保存せず
+/// <see cref="TenantLimitExceededException"/> で拒否する。無効にした定期実行は数え、システムの定期実行は数えない。
+/// 更新・無効化・削除・手動実行は件数を見ない。
+/// </para>
+/// <para>
 /// 作成・更新・削除は、同じ保存で監査記録（<c>schedule.created</c> / <c>schedule.updated</c> / <c>schedule.deleted</c>）を書く。
 /// 開始 input の本体は残さず、変えたときに名前だけを <c>changedFields</c> に残す。手動実行の記録は
 /// <see cref="IExecutionScheduleDispatchService"/> が枠結果と同じトランザクションで書く。
@@ -26,6 +34,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="ids">スケジュール ID 生成。</param>
 /// <param name="dispatch">手動実行の Start。cron の next は更新しない。</param>
 /// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
+/// <param name="resourceLimits">作成件数とテナント上限の比較。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -38,7 +47,8 @@ internal sealed class ExecutionScheduleService(
     ITenantContextAccessor tenantContext,
     IIdGenerator ids,
     IExecutionScheduleDispatchService dispatch,
-    IAuditContext auditContext) : IExecutionScheduleService
+    IAuditContext auditContext,
+    TenantResourceLimitGuard resourceLimits) : IExecutionScheduleService
 {
     private const string ScheduleNotFound = "Schedule not found";
     private const string RunAsInvalid = "runAsPrincipalId must be an active ServiceAccount in the tenant.";
@@ -113,6 +123,9 @@ internal sealed class ExecutionScheduleService(
         await EnsureUniqueNameAsync(tenantId, name, excludingScheduleId: null, cancellationToken)
             .ConfigureAwait(false);
         var nextFireAt = ComputeNextFireAt(cron, timeZone);
+        // cron とタイムゾーンの検証まで終えてから比べる。入力の誤りは、上限に達していても入力の誤りとして返す。
+        var scheduleCount = await schedules.CountTenantSchedulesAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        resourceLimits.EnsureBelowLimit(tenantId, TenantLimitCatalog.TenantSchedules, scheduleCount);
         var now = DateTime.UtcNow;
         var row = new ExecutionScheduleRow
         {

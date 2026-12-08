@@ -689,6 +689,9 @@ public sealed class ExecutionAuthorizationGuardTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
+        public Task<int> CountActiveInTenantAsync(ICoreUnitOfWork uow, Guid tenantId, CancellationToken ct) =>
+            throw new NotImplementedException();
+
         public Task<bool> ExistsActiveSlugInProjectAsync(
             ICoreUnitOfWork uow,
             Guid projectId,

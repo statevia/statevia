@@ -236,7 +236,7 @@ public sealed class BootstrapAppTests : IDisposable
         Assert.Contains("Unset tenant limit: tenantKey=default key=sandbox.cpu before=(none) after=(none)", OutputLines(output));
     }
 
-    /// <summary>limit list は上書きが無くても 5 キーを、値・出どころ・下限・天井つきで出す。</summary>
+    /// <summary>limit list は上書きが無くても 8 キーを、値・出どころ・下限・天井つきで出す。</summary>
     [Fact]
     public async Task RunAsync_LimitList_PrintsAllKeys()
     {
@@ -259,6 +259,9 @@ public sealed class BootstrapAppTests : IDisposable
                 "  key=sandbox.memoryMiB value=(runtime default) source=runtime-default minimum=64 ceiling=8192",
                 "  key=sandbox.cpu value=(runtime default) source=runtime-default minimum=0.25 ceiling=8",
                 "  key=sandbox.timeoutSeconds value=60 source=deployment-default minimum=10 ceiling=3600",
+                "  key=tenant.projects value=200 source=deployment-default minimum=1 ceiling=1000",
+                "  key=tenant.definitions value=2000 source=deployment-default minimum=1 ceiling=10000",
+                "  key=tenant.schedules value=500 source=deployment-default minimum=1 ceiling=2000",
             ],
             OutputLines(output).Where(line => line.StartsWith("Tenant limits:", StringComparison.Ordinal) || line.StartsWith("  key=", StringComparison.Ordinal)));
     }

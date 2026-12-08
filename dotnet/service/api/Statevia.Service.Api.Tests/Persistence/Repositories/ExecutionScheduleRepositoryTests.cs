@@ -186,6 +186,51 @@ public sealed class ExecutionScheduleRepositoryTests
         Assert.Equal(["orphan"], listed.Select(row => row.Name).ToArray());
     }
 
+    /// <summary>
+    /// 定期実行の件数は、そのテナントの削除していないものだけを数える。無効のものは数え、システムの定期実行と
+    /// ほかのテナントのものは数えない。
+    /// </summary>
+    [Fact]
+    public async Task CountTenantSchedulesAsync_CountsActiveTenantSchedulesOfTenant()
+    {
+        // Arrange
+        using var database = new SqliteTestDatabase();
+        var repository = new ExecutionScheduleRepository(database.Factory, new AuditRecordWriter(new DefaultIdGenerator()));
+        var seeded = await SeedVisibleDefinitionAsync(database, ProjectAccessRole.Reader);
+        var otherDefinitionId = Guid.NewGuid();
+        await using (var ctx = database.Factory.CreateDbContext())
+        {
+            var otherProjectId = Guid.NewGuid();
+            ProjectTestData.AddDefaultProject(ctx, TestTenantIds.T1TenantId, "t1", otherProjectId);
+            DefinitionTestData.AddDefinitionWithVersion(ctx, TestTenantIds.T1TenantId, otherDefinitionId, "wf-other", otherProjectId);
+
+            var disabled = NewTenantSchedule("disabled", seeded.DefinitionId);
+            disabled.Enabled = false;
+            var deleted = NewTenantSchedule("deleted", seeded.DefinitionId);
+            deleted.DeletedAt = DateTime.UtcNow;
+            var system = NewTenantSchedule("stuck-execution-report", seeded.DefinitionId);
+            system.JobKey = "stuck-execution-report";
+            system.DefinitionId = null;
+            system.RunAsPrincipalId = null;
+            var otherTenant = NewTenantSchedule("other", otherDefinitionId);
+            otherTenant.TenantId = TestTenantIds.T1TenantId;
+            ctx.ExecutionSchedules.AddRange(
+                NewTenantSchedule("enabled", seeded.DefinitionId), disabled, deleted, system, otherTenant);
+            await ctx.SaveChangesAsync();
+        }
+
+        // Act
+        var counts = new[]
+        {
+            await repository.CountTenantSchedulesAsync(TestTenantIds.DefaultTenantId, CancellationToken.None),
+            await repository.CountTenantSchedulesAsync(TestTenantIds.T1TenantId, CancellationToken.None),
+            await repository.CountTenantSchedulesAsync(Guid.NewGuid(), CancellationToken.None)
+        };
+
+        // Assert
+        Assert.Equal([2, 1, 0], counts);
+    }
+
     /// <summary>既定テナントに Project・定義・メンバーを作る。</summary>
     private static async Task<(Guid DefinitionId, Guid PrincipalId)> SeedVisibleDefinitionAsync(
         SqliteTestDatabase database,

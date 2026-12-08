@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Infrastructure;
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Engine.Definition.Validation;
 
 namespace Statevia.Core.Application.Services;
@@ -8,6 +10,11 @@ namespace Statevia.Core.Application.Services;
 /// <remarks>
 /// <para>作成は <c>projectId</c> 必須。<c>default</c> へは落とさない。Publisher 以上を <see cref="IProjectAuthorizationService"/> で要求する。</para>
 /// <para>一覧の project 可視性は Repository の DB フィルタ（Reader）に委譲する。任意の <c>projectId</c> はその中でさらに絞る。取得と一覧は、所属のあと実行リソース許可でさらに絞る。空の許可は所属の範囲を狭めない。</para>
+/// <para>
+/// 作成と復元は、Project の認可のあと、テナントの論理削除していない定義の件数をテナント上限（ソフトリミット）の
+/// <c>tenant.definitions</c> と比べる。達していれば保存せず <see cref="TenantLimitExceededException"/> で拒否する。
+/// 作成は表示用 ID の採番より前、復元は削除済みの確認のあと slug の重複の確認より前に比べる。版の公開と削除は件数を見ない。
+/// </para>
 /// <para><see cref="ValidateAsync"/> は catalog へ保存せず、create / publish と同じコンパイル写像だけを使う。</para>
 /// <para>
 /// 作成・版の公開・削除・復元は、同じトランザクションで監査記録（<c>definition.created</c> /
@@ -31,6 +38,7 @@ internal sealed class DefinitionService : IDefinitionService
     private readonly IExecutionSummaryRepository _executionSummaries;
     private readonly IAuditContext _auditContext;
     private readonly IAuditRecordWriter _auditWriter;
+    private readonly TenantResourceLimitGuard _resourceLimits;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="displayIds">表示用 ID の解決と採番に使うサービス。<see cref="IDisplayIdWriteService"/> も実装していること。</param>
@@ -46,6 +54,7 @@ internal sealed class DefinitionService : IDefinitionService
     /// <param name="executionSummaries">一覧に付ける最後の実行の読み取り。</param>
     /// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
     /// <param name="auditWriter">監査記録を同じトランザクションに載せる。</param>
+    /// <param name="resourceLimits">作成件数とテナント上限の比較。</param>
     /// <exception cref="InvalidOperationException"><paramref name="displayIds"/> が <see cref="IDisplayIdWriteService"/> を実装していないとき。</exception>
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Major Code Smell",
@@ -64,7 +73,8 @@ internal sealed class DefinitionService : IDefinitionService
         PrincipalResourceGrantAuthorization resourceGrants,
         IExecutionSummaryRepository executionSummaries,
         IAuditContext auditContext,
-        IAuditRecordWriter auditWriter)
+        IAuditRecordWriter auditWriter,
+        TenantResourceLimitGuard resourceLimits)
     {
         _displayIds = displayIds;
         _displayIdWrites = displayIds as IDisplayIdWriteService
@@ -81,6 +91,7 @@ internal sealed class DefinitionService : IDefinitionService
         _executionSummaries = executionSummaries;
         _auditContext = auditContext;
         _auditWriter = auditWriter;
+        _resourceLimits = resourceLimits;
     }
 
     /// <inheritdoc />
@@ -107,6 +118,7 @@ internal sealed class DefinitionService : IDefinitionService
                 await _projectAuth
                     .EnsureCanPublishAsync(uow, tenantId, project.ProjectId, innerCt)
                     .ConfigureAwait(false);
+                await EnsureBelowDefinitionLimitAsync(uow, tenantId, innerCt).ConfigureAwait(false);
 
                 var displayId = await _displayIdWrites
                     .AllocateAsync(uow, DisplayIdResourceTypes.Definition, id, innerCt)
@@ -380,6 +392,7 @@ internal sealed class DefinitionService : IDefinitionService
 
                     var deleted = await RequireDeletedDefinitionAsync(uow, tenantId, uuid.Value, innerCt)
                         .ConfigureAwait(false);
+                    await EnsureBelowDefinitionLimitAsync(uow, tenantId, innerCt).ConfigureAwait(false);
 
                     if (await _definitions.ExistsActiveSlugInProjectAsync(
                             uow,
@@ -461,6 +474,14 @@ internal sealed class DefinitionService : IDefinitionService
 
         await _projectAuth.EnsureCanPublishAsync(uow, tenantId, projectId.Value, ct).ConfigureAwait(false);
         return projectId.Value;
+    }
+
+    /// <summary>テナントの論理削除していない定義の件数が、<c>tenant.definitions</c> の実効値より少ないことを要求する。</summary>
+    /// <exception cref="TenantLimitExceededException">件数が実効値以上のとき。</exception>
+    private async Task EnsureBelowDefinitionLimitAsync(ICoreUnitOfWork uow, Guid tenantId, CancellationToken ct)
+    {
+        var definitionCount = await _definitions.CountActiveInTenantAsync(uow, tenantId, ct).ConfigureAwait(false);
+        _resourceLimits.EnsureBelowLimit(tenantId, TenantLimitCatalog.TenantDefinitions, definitionCount);
     }
 
     /// <summary>定義を対象にした監査記録を同じトランザクションに載せる。</summary>

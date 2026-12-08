@@ -26,4 +26,13 @@ public sealed class TenantLimitCeilingOptions
 
     /// <summary>1 Principal の definition 許可件数の天井。未設定はコード絶対天井。</summary>
     public int? PrincipalGrantDefinitions { get; set; }
+
+    /// <summary>テナントの Project の件数の天井。未設定はコード絶対天井。既定（200）より下に設定すると、上書きの無いテナントの上限もこの値まで下がる。</summary>
+    public int? TenantProjects { get; set; }
+
+    /// <summary>テナントの定義の件数の天井。未設定はコード絶対天井。既定（2,000）より下に設定すると、上書きの無いテナントの上限もこの値まで下がる。</summary>
+    public int? TenantDefinitions { get; set; }
+
+    /// <summary>テナントの定期実行の件数の天井。未設定はコード絶対天井。既定（500）より下に設定すると、上書きの無いテナントの上限もこの値まで下がる。</summary>
+    public int? TenantSchedules { get; set; }
 }

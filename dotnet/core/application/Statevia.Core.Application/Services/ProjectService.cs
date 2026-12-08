@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
+using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Limits;
 
 namespace Statevia.Core.Application.Services;
 
@@ -7,6 +9,11 @@ namespace Statevia.Core.Application.Services;
 /// <remarks>
 /// <para>一覧・取得は呼び出し元 Principal のメンバー行に限定する。未所属は 404。</para>
 /// <para>作成は <c>projects.create</c>。作成者を <c>admin</c> で同一トランザクションに挿入する。</para>
+/// <para>
+/// 作成は、権限の確認のあと、slug の重複の確認より前に、テナントの Project の件数をテナント上限（ソフトリミット）の
+/// <c>tenant.projects</c> と比べる。達していれば保存せず <see cref="TenantLimitExceededException"/> で拒否する。
+/// 更新と所属の変更は件数を見ない。
+/// </para>
 /// <para>PATCH は <c>project.admin</c> のみ（tenant.admin は注入しない）。DELETE は提供しない。</para>
 /// <para>
 /// 作成・更新・所属の変更は、同じトランザクションで監査記録（<c>project.created</c> / <c>project.updated</c> /
@@ -23,6 +30,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="logger">メンバー変更のログ。</param>
 /// <param name="auditContext">監査記録のテナント・Actor・相関 ID。</param>
 /// <param name="auditWriter">監査記録を同じトランザクションに載せる。</param>
+/// <param name="resourceLimits">作成件数とテナント上限の比較。</param>
 [SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -37,7 +45,8 @@ internal sealed class ProjectService(
     ITenantAdminAuthorization tenantAdmin,
     ILogger<ProjectService> logger,
     IAuditContext auditContext,
-    IAuditRecordWriter auditWriter) : IProjectService
+    IAuditRecordWriter auditWriter,
+    TenantResourceLimitGuard resourceLimits) : IProjectService
 {
     /// <inheritdoc />
     public Task<IReadOnlyList<ProjectResponse>> ListAsync(CancellationToken ct)
@@ -103,6 +112,11 @@ internal sealed class ProjectService(
         return await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
+                var projectCount = await projects
+                    .CountInTenantAsync(uow, tenantId, innerCt)
+                    .ConfigureAwait(false);
+                resourceLimits.EnsureBelowLimit(tenantId, TenantLimitCatalog.TenantProjects, projectCount);
+
                 if (await projects
                         .ExistsSlugInTenantAsync(uow, tenantId, slug, excludingProjectId: null, innerCt)
                         .ConfigureAwait(false))

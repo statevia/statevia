@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Statevia.Core.Application.Contracts.Auditing;
+using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Tests.Infrastructure;
@@ -1012,7 +1014,8 @@ public sealed partial class ExecutionScheduleServiceTests
         TenantContextState? tenant = null,
         Guid? runAsTenantId = null,
         IExecutionScheduleDispatchService? dispatch = null,
-        IPrincipalResourceGrantStore? resourceGrants = null)
+        IPrincipalResourceGrantStore? resourceGrants = null,
+        ITenantLimitResolver? limits = null)
     {
         var tenantState = tenant ?? TestTenantIds.DefaultContext with { PrincipalId = callerPrincipalId };
         var accessor = new SettableTenantContextAccessor();
@@ -1053,7 +1056,8 @@ public sealed partial class ExecutionScheduleServiceTests
             accessor,
             new DefaultIdGenerator(),
             dispatch ?? new RecordingDispatchService(),
-            new FixedAuditContext());
+            new FixedAuditContext(),
+            new TenantResourceLimitGuard(limits ?? new FixedTenantLimitResolver()));
     }
 
     private sealed class GuidParsingDisplayIdService : IDisplayIdService

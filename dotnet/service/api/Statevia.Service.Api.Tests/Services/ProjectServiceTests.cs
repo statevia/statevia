@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Limits;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
@@ -491,7 +493,8 @@ public sealed partial class ProjectServiceTests
         bool denyProjectsCreate = false,
         ITenantContextAccessor? tenant = null,
         ITenantAdminAuthorization? tenantAdmin = null,
-        ILogger<ProjectService>? logger = null)
+        ILogger<ProjectService>? logger = null,
+        ITenantLimitResolver? limits = null)
     {
         var tenantAccessor = tenant ?? new FixedTenantContextAccessor(
             TestTenantIds.DefaultContext with { PrincipalId = principalId });
@@ -512,7 +515,8 @@ public sealed partial class ProjectServiceTests
             admin,
             logger ?? NullLogger<ProjectService>.Instance,
             new FixedAuditContext(),
-            new AuditRecordWriter(new DefaultIdGenerator()));
+            new AuditRecordWriter(new DefaultIdGenerator()),
+            new TenantResourceLimitGuard(limits ?? new FixedTenantLimitResolver()));
     }
 
     private static void AddServicePrincipal(

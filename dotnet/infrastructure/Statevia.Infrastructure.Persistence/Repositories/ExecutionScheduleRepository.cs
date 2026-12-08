@@ -73,6 +73,18 @@ internal sealed class ExecutionScheduleRepository(
     }
 
     /// <inheritdoc />
+    public async Task<int> CountTenantSchedulesAsync(Guid tenantId, CancellationToken cancellationToken)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.ExecutionSchedules
+            .AsNoTracking()
+            .CountAsync(
+                row => row.TenantId == tenantId && row.DeletedAt == null && row.JobKey == null,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task<bool> SystemJobExistsAsync(
         Guid tenantId,
         string jobKey,

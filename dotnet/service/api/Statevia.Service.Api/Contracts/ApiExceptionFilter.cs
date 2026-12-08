@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Runtime.Observability;
 using Statevia.Service.Api.Application.Actions.Versioning;
 using Statevia.Service.Api.Hosting;
@@ -18,7 +19,7 @@ public sealed class ApiExceptionFilter : IExceptionFilter
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="unexpectedExceptions">想定外 500 の任意送信先。</param>
-    /// <param name="tenantContext">解決済みテナント。未解決ならタグに載せない。</param>
+    /// <param name="tenantContext">解決済みテナントと Principal。未解決ならタグとログに載せない。</param>
     public ApiExceptionFilter(
         ILogger<ApiExceptionFilter> logger,
         IUnexpectedExceptionReporter unexpectedExceptions,
@@ -36,6 +37,7 @@ public sealed class ApiExceptionFilter : IExceptionFilter
     /// 例外の連鎖（<see cref="Exception.InnerException"/>）を外側からたどり、最初に契約エラーへ写せた例外で応答を決める。
     /// 原因を内側に残した <see cref="ApiValidationException"/>（例: Engine の <see cref="InvalidOperationException"/> を包んだもの）を
     /// 内側の型で判定して 500 にしないため。どれにも当てはまらなければ 500。
+    /// テナント上限（ソフトリミット）による作成の拒否（<see cref="TenantLimitExceededException"/>）は、応答に写したうえで Warning のログに残す。
     /// </remarks>
     /// <param name="context">例外コンテキスト。</param>
     public void OnException(ExceptionContext context)
@@ -43,12 +45,19 @@ public sealed class ApiExceptionFilter : IExceptionFilter
         ArgumentNullException.ThrowIfNull(context);
 
         var ex = context.Exception;
-        var result = EnumerateExceptionChain(ex)
-            .Select(TryMapToContractError)
-            .FirstOrDefault(mapped => mapped is not null)
-            ?? LogInternalError(context.HttpContext, ex);
+        var (source, mapped) = EnumerateExceptionChain(ex)
+            .Select(candidate => (Source: candidate, Result: TryMapToContractError(candidate)))
+            .FirstOrDefault(pair => pair.Result is not null);
+        if (source is TenantLimitExceededException limitExceeded)
+        {
+            _logger.TenantLimitReached(
+                _tenantContext.TenantId,
+                _tenantContext.PrincipalId,
+                limitExceeded.LimitKey,
+                limitExceeded.Limit);
+        }
 
-        context.Result = result;
+        context.Result = mapped ?? LogInternalError(context.HttpContext, ex);
         context.ExceptionHandled = true;
     }
 
@@ -75,6 +84,10 @@ public sealed class ApiExceptionFilter : IExceptionFilter
             ModuleVersionResolutionException versionResolution => ApiErrorResult.ValidationError(
                 ApiErrorCodes.ModuleVersionResolutionFailed,
                 versionResolution.Message),
+            TenantLimitExceededException limit => ApiErrorResult.ValidationError(
+                ApiErrorCodes.TenantLimitExceeded,
+                limit.Message,
+                new { limitKey = limit.LimitKey, limit = limit.Limit }),
             ArgumentException arg => ApiErrorResult.ValidationError(arg.Message),
             // [RequestSizeLimit] 超過時に Kestrel がボディ読み込み（モデルバインド）で投げる。想定内のため 500 にしない。
             BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } => ApiErrorResult.PayloadTooLarge(),

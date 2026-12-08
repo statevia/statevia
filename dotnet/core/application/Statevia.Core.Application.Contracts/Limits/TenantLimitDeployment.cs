@@ -8,7 +8,7 @@ public enum TenantLimitValueSource
     /// <summary>そのテナントの上書き行。</summary>
     Override,
 
-    /// <summary>デプロイ既定（appsettings、許可件数はコードの定数）。</summary>
+    /// <summary>デプロイ既定（appsettings、許可件数とテナント内の作成件数はコードの定数）。</summary>
     DeploymentDefault,
 
     /// <summary>上書きもデプロイ既定も無く、ランタイム既定のまま（値を渡さない）。メモリと CPU だけで起きる。</summary>
@@ -58,6 +58,7 @@ public sealed record TenantLimitResolution(
 /// <para>実効値は <c>clamp(上書き ?? デプロイ既定, コード下限, min(コード絶対天井, デプロイ天井))</c>。上書きもデプロイ既定も無いメモリと CPU は clamp せず、ランタイム既定のまま（値を渡さない）にする。</para>
 /// <para>メモリと CPU で既定キーが無く天井キーだけがあるときは、その天井を既定にする。天井を設定したのに上書きの無いテナントの Container が無制限で動かないようにするため（2026-12-06 決定）。</para>
 /// <para>デプロイ天井の推論: メモリと CPU は既定キーが設定されていればその値、無ければコード絶対天井。タイムアウトは <c>Sandbox:TimeoutSeconds</c> が設定されていればその値、無ければ 3600 で、Docker 既定秒は天井にしない。許可件数はコード絶対天井（32 / 128）。</para>
+/// <para>テナント内の作成件数（<c>tenant.projects</c> / <c>tenant.definitions</c> / <c>tenant.schedules</c>）は設定の既定キーを持たず、既定は <see cref="TenantLimitCatalog"/> の定数（200 / 2,000 / 500）、天井キーが無いときのデプロイ天井はコード絶対天井（1,000 / 10,000 / 2,000）。既定より下の天井キーを置くと、上書きの無いテナントの実効値もその天井まで下がる。</para>
 /// </remarks>
 public sealed class TenantLimitDeployment
 {
@@ -109,6 +110,21 @@ public sealed class TenantLimitDeployment
                 configuredDefault: sandboxTimeoutSeconds,
                 fallbackDefault: dockerDefaultTimeoutSeconds,
                 configuredCeiling: ceiling.TimeoutSeconds),
+            [TenantLimitCatalog.TenantProjects] = Build(
+                TenantLimitCatalog.TenantProjects,
+                configuredDefault: null,
+                fallbackDefault: TenantLimitCatalog.DefaultTenantProjects,
+                configuredCeiling: ceiling.TenantProjects),
+            [TenantLimitCatalog.TenantDefinitions] = Build(
+                TenantLimitCatalog.TenantDefinitions,
+                configuredDefault: null,
+                fallbackDefault: TenantLimitCatalog.DefaultTenantDefinitions,
+                configuredCeiling: ceiling.TenantDefinitions),
+            [TenantLimitCatalog.TenantSchedules] = Build(
+                TenantLimitCatalog.TenantSchedules,
+                configuredDefault: null,
+                fallbackDefault: TenantLimitCatalog.DefaultTenantSchedules,
+                configuredCeiling: ceiling.TenantSchedules),
         };
         return new TenantLimitDeployment(values);
     }
@@ -144,6 +160,9 @@ public sealed class TenantLimitDeployment
             sandboxTimeoutSeconds is { } timeoutSeconds
                 ? new(TenantLimitCatalog.SandboxTimeoutSeconds, nameof(ceiling.TimeoutSeconds), ceiling.TimeoutSeconds, "Sandbox:TimeoutSeconds", timeoutSeconds)
                 : new(TenantLimitCatalog.SandboxTimeoutSeconds, nameof(ceiling.TimeoutSeconds), ceiling.TimeoutSeconds, "Sandbox:Docker:DefaultTimeoutSeconds", dockerDefaultTimeoutSeconds),
+            new(TenantLimitCatalog.TenantProjects, nameof(ceiling.TenantProjects), ceiling.TenantProjects, null, null),
+            new(TenantLimitCatalog.TenantDefinitions, nameof(ceiling.TenantDefinitions), ceiling.TenantDefinitions, null, null),
+            new(TenantLimitCatalog.TenantSchedules, nameof(ceiling.TenantSchedules), ceiling.TenantSchedules, null, null),
         ];
         return [.. pairs.SelectMany(FindPairErrors)];
     }
@@ -206,10 +225,10 @@ public sealed class TenantLimitDeployment
     /// <summary>既定のキー（<c>Sandbox:*</c>）を置く設定セクション。</summary>
     private const string ExecutionPolicySectionPath = "Statevia:ExecutionPolicy";
 
-    /// <summary>起動時の検証で比べる 1 キーの天井キーと既定。既定キーの無い許可件数は既定を null にする。</summary>
+    /// <summary>起動時の検証で比べる 1 キーの天井キーと既定。既定キーの無い許可件数とテナント内の作成件数は既定を null にする。</summary>
     private sealed record ConfigurationPair(TenantLimitKey Key, string CeilingName, decimal? Ceiling, string? DefaultName, decimal? Default);
 
-    /// <summary>1 キーのデプロイ既定と天井を組む。許可件数は設定キーが無いので、既定はコード絶対天井（現行の定数）を渡す。天井は「天井キー → 設定済みの既定 → コード絶対天井」の順に決める。</summary>
+    /// <summary>1 キーのデプロイ既定と天井を組む。許可件数は設定キーが無いので、既定はコード絶対天井（現行の定数）を渡す。テナント内の作成件数も設定キーが無く、既定はカタログの既定の定数を渡す。天井は「天井キー → 設定済みの既定 → コード絶対天井」の順に決める。</summary>
     private static TenantLimitDeploymentValue Build(
         TenantLimitKey key,
         decimal? configuredDefault,

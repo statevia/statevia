@@ -28,6 +28,12 @@ internal sealed class StubDefinitionRepository : IDefinitionRepository
 
     public bool ExistsActiveSlugConflict { get; init; }
 
+    /// <summary><see cref="CountActiveInTenantAsync"/> が返す、論理削除していない定義の件数。</summary>
+    public int ActiveCountInTenant { get; init; }
+
+    /// <summary><see cref="CountActiveInTenantAsync"/> の呼び出し回数。</summary>
+    public int CountActiveInTenantCallCount { get; private set; }
+
     public Task<DefinitionDetail?> GetLatestForApiAsync(
         ICoreUnitOfWork uow,
         Guid tenantId,
@@ -248,6 +254,15 @@ internal sealed class StubDefinitionRepository : IDefinitionRepository
         _ = definitionId;
         _ = ct;
         return Task.FromResult(RestoreDetail);
+    }
+
+    public Task<int> CountActiveInTenantAsync(ICoreUnitOfWork uow, Guid tenantId, CancellationToken ct)
+    {
+        _ = uow;
+        _ = tenantId;
+        _ = ct;
+        CountActiveInTenantCallCount++;
+        return Task.FromResult(ActiveCountInTenant);
     }
 
     public Task<bool> ExistsActiveSlugInProjectAsync(

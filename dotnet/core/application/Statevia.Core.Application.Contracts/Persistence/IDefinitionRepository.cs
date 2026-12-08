@@ -171,6 +171,20 @@ public interface IDefinitionRepository
         Guid definitionId,
         CancellationToken ct);
 
+    /// <summary>テナント内の、論理削除していない定義の件数を返す（Project の所属では絞らない）。</summary>
+    /// <remarks>
+    /// 定義の作成と復元が、テナント上限（ソフトリミット）の <c>tenant.definitions</c> と比べるために呼ぶ。
+    /// 論理削除した定義と、ほかのテナントの定義は数えない。版の数ではなく定義の数を数える。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="tenantId">テナントの内部 ID（<c>tenants.tenant_id</c>）。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>論理削除していない定義の件数。</returns>
+    Task<int> CountActiveInTenantAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        CancellationToken ct);
+
     /// <summary>同一 project 内に active な slug 競合があるか。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="projectId">Project ID。</param>

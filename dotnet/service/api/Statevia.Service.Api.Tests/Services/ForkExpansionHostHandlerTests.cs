@@ -347,6 +347,9 @@ public sealed class ForkExpansionHostHandlerTests
             ICoreUnitOfWork uow, Guid tenantId, Guid definitionId, CancellationToken ct) =>
             throw new NotImplementedException();
 
+        public Task<int> CountActiveInTenantAsync(ICoreUnitOfWork uow, Guid tenantId, CancellationToken ct) =>
+            throw new NotImplementedException();
+
         public Task<bool> ExistsActiveSlugInProjectAsync(
             ICoreUnitOfWork uow, Guid projectId, string slug, Guid excludingDefinitionId, CancellationToken ct) =>
             throw new NotImplementedException();

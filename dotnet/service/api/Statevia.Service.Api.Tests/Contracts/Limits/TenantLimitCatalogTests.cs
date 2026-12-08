@@ -7,9 +7,9 @@ namespace Statevia.Service.Api.Tests.Contracts.Limits;
 /// <summary>テナント上限のカタログのキー、型の判定、コード窓を確かめる。</summary>
 public sealed class TenantLimitCatalogTests
 {
-    /// <summary>カタログは要件の 5 キーをこの順で持つ。</summary>
+    /// <summary>カタログは 8 キー（許可件数 2、Sandbox 3、テナント内の作成件数 3）をこの順で持つ。</summary>
     [Fact]
-    public void All_ContainsFiveKeysInListOrder()
+    public void All_ContainsEightKeysInListOrder()
     {
         // Arrange
         string[] expected =
@@ -19,6 +19,9 @@ public sealed class TenantLimitCatalogTests
             "sandbox.memoryMiB",
             "sandbox.cpu",
             "sandbox.timeoutSeconds",
+            "tenant.projects",
+            "tenant.definitions",
+            "tenant.schedules",
         ];
 
         // Act
@@ -75,6 +78,28 @@ public sealed class TenantLimitCatalogTests
         Assert.Equal((64m, 8192m), windows["sandbox.memoryMiB"]);
         Assert.Equal((0.25m, 8.0m), windows["sandbox.cpu"]);
         Assert.Equal((10m, 3600m), windows["sandbox.timeoutSeconds"]);
+        Assert.Equal((1m, 1000m), windows["tenant.projects"]);
+        Assert.Equal((1m, 10000m), windows["tenant.definitions"]);
+        Assert.Equal((1m, 2000m), windows["tenant.schedules"]);
+    }
+
+    /// <summary>テナント内の作成件数のキーは整数で、既定の定数はコード窓の内側にあり、コード絶対天井より小さい（上書きで上げる余地がある）。</summary>
+    [Fact]
+    public void TenantResourceKeys_AreIntegerAndDefaultsLeaveRoomBelowMaximum()
+    {
+        // Arrange
+        (TenantLimitKey Key, int Default)[] keys =
+        [
+            (TenantLimitCatalog.TenantProjects, TenantLimitCatalog.DefaultTenantProjects),
+            (TenantLimitCatalog.TenantDefinitions, TenantLimitCatalog.DefaultTenantDefinitions),
+            (TenantLimitCatalog.TenantSchedules, TenantLimitCatalog.DefaultTenantSchedules),
+        ];
+
+        // Act
+        var facts = keys.Select(pair => (pair.Key.Kind, WithinWindow: pair.Key.IsWithinCodeWindow(pair.Default), BelowMaximum: pair.Default < pair.Key.Maximum));
+
+        // Assert
+        Assert.All(facts, fact => Assert.Equal((TenantLimitValueKind.Integer, true, true), fact));
     }
 
     /// <summary>既存の上限の定数は、カタログのコード窓と同じ値を指す（正本が 1 つであることの固定）。</summary>
