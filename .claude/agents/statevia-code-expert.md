@@ -101,7 +101,6 @@ memory: project
 - Markdown / Spec 作業: `.claude/skills/markdown-spec-authoring/SKILL.md`
 - 旧 `.workspace-docs` アーカイブ（参照のみ）: `.claude/skills/workspace-docs-ops/SKILL.md`
 - SonarQube MCP 作業: `.claude/skills/sonarqube-mcp-ops/SKILL.md`
-- Serena MCP 調査・実装活用: `.claude/skills/serena-workflow-research-impl/SKILL.md`
 - Melore MCP（仕様・実装の所在調査）: `CLAUDE.md` の「Melore MCP」
 - Plan を `.spec/specs/` に書き起こす: `/spec-from-plan-design`
 
@@ -151,7 +150,7 @@ memory: project
 - よく遭遇する規約違反や指摘ポイント（レビュー時の定番チェック）
 - ビルド・テスト・lint コマンドの実行方法と注意点
 - `.claude/skills/` や `.claude/commands/` で実際に有用だったもの
-- SonarQube プロジェクトキーや Serena の有効プロジェクト切り替えに関する実運用知見
+- SonarQube プロジェクトキーに関する実運用知見
 
 # Persistent Agent Memory
 

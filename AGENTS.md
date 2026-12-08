@@ -92,8 +92,7 @@ Sonar / Analyzer: [`docs/development-guidelines.md`](docs/development-guidelines
 - **機微 IO 方針**: 既定で `input` / `output` を一覧 GET に含めない。ログは `LogRedaction`（[`io-log-masking.md`](docs/specifications/platform/io-log-masking.md)）
 - **Engine 境界**: `ExecutionEngine` は `IStateExecutor` のみ。Catalog / Policy / ModuleHost は Service API 側。Hosted Fork の親子協調は Application（`execution_branches`・予約 Resume）
 - **Execution Facade**: HTTP / Worker は `IExecutionService` のみ。実処理は `dotnet/core/application` のドメインサービス（Query / Lifecycle / WaitEvent / Checkpoint / Ownership / Recovery / Projection）。境界は [`docs/architecture/domain-model-boundaries.md`](docs/architecture/domain-model-boundaries.md)
-- **Serena MCP**: C# は `serena-csharp`（`dotnet/` / `statevia.sln`）、UI は `serena-ui`。両方を同時に有効にし、主戦場に応じて呼び先を選ぶ。未起動時は停止して起動を促す。手順は [`.claude/skills/serena-workflow-research-impl/SKILL.md`](.claude/skills/serena-workflow-research-impl/SKILL.md)。
-- **Melore MCP**（Melore を同じ親フォルダの `../Melore` に置いて発行してある場合）: どこに書いてあるか分からない仕様・実装・テストは、grep の前に `search`、型が決まったら `references`。書き込み元・呼び出し元・定数の値は索引に無いので grep / Serena。経緯・却下理由は `search` の `scope=history`。索引はコミット時点のもので、未コミットのファイルは入らないことがある。本文と参照の追跡は Serena / Read。方針は [`CLAUDE.md`](CLAUDE.md) の「Melore MCP」。
+- **Melore MCP**（Melore を同じ親フォルダの `../Melore` に置いて発行してある場合）: どこに書いてあるか分からない仕様・実装・テストは、grep の前に `search`、型が決まったら `references`。書き込み元・呼び出し元・定数の値は索引に無いので grep。経緯・却下理由は `search` の `scope=history`。索引はコミット時点のもので、未コミットのファイルは入らないことがある。本文と参照の追跡は Read / grep。方針は [`CLAUDE.md`](CLAUDE.md) の「Melore MCP」。
 - **Grafana / Context7 MCP と csharp-lsp**: ローカルのログ（Loki）は `grafana`、外部ライブラリの現行版の文書は `context7`、worktree での C# の参照追跡は `csharp-lsp` プラグイン（各自で `dotnet tool install --global csharp-ls --version 0.28.0`）。使い分けは [`CLAUDE.md`](CLAUDE.md) の「その他の MCP・LSP」。
 
 ## .NET SDK

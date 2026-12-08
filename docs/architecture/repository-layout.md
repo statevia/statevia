@@ -77,7 +77,6 @@ statevia/
 │  ├─ global.json                # C# の SDK を 10 系に限る（rollForward: latestFeature）
 │  ├─ .editorconfig              # C# の書式とアナライザーの設定
 │  ├─ .dockerignore              # C# イメージのビルドコンテキストから bin/obj 等を除く
-│  ├─ .serena/                   # Serena（serena-csharp）のプロジェクト設定
 │  │
 │  ├─ build/                     # MSBuild の共有設定（BannedGuidNewGuid.props・BannedSymbols.txt・SonarQube.ComponentScope.props）
 │  │
@@ -185,7 +184,7 @@ statevia/
 ### 2.1 ツールチェーンの境界
 
 - ルート直下のコードのフォルダは、それぞれ 1 つのツールチェーンの根にする。C# は `dotnet/`、Node（TS）は `nodejs/` に置く。
-- ルートには、言語ごとのビルド設定を置かない。C# の sln・`Directory.Build.*`・`Directory.Packages.props`・`global.json`・C# 用の `.editorconfig`・`.serena/` は `dotnet/` に、Node の `package.json`・ESLint・tsconfig 等は `nodejs/studio/` に置く。
+- ルートには、言語ごとのビルド設定を置かない。C# の sln・`Directory.Build.*`・`Directory.Packages.props`・`global.json`・C# 用の `.editorconfig` は `dotnet/` に、Node の `package.json`・ESLint・tsconfig 等は `nodejs/studio/` に置く。
 - SDK はカレントディレクトリから上をたどって `global.json` を探すため、`dotnet/global.json` は `dotnet/` の中で実行したコマンドにだけ効く。`dotnet` コマンドは `dotnet/` の下で実行する。
 - C# イメージのビルドコンテキストは `dotnet/` で、`dotnet/.dockerignore` がホストの `bin/` / `obj/` を除く。
 
