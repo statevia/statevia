@@ -17,6 +17,7 @@ namespace Statevia.Core.Application.Services;
 /// <para>HTTP Cancel 受理時に <c>cancelRequested</c> を立てる。未 Start（正当な runtime checkpoint 無し）の WORKER Cancel は hydrate せず Cancelled 終端する。</para>
 /// <para>HTTP Start は enqueue 前に Restore する。不能なら 422。queued Start の Restore 不能は投影 Failed にする。</para>
 /// <para>queued Start は Cancel / 終端に加え、非空 graph・正当な checkpoint・同一プロセスの Engine 載荷であれば <c>engine.Start</c> しない。</para>
+/// <para>そのうち、最初の待機より前でプロセスが止まった実行（非空 graph・checkpoint 無し・未載荷・完了済みの待機のノード無し）は、開始をやり直さずに Failed にし、途中だったノードに失敗理由 <c>execution.interrupted</c> を残す。</para>
 /// <para>載荷済み Resume の未分類上限は Failed にせず checkpoint を残し、観測印は既存 <c>restartLost</c> を付ける。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
@@ -520,7 +521,7 @@ internal sealed class ExecutionLifecycleCommandService(
 
     /// <summary>
     /// 受理済み実行の Start work item を同一プロセスで実行する（Worker 用）。
-    /// 載荷済み・Cancel・終端なら <c>engine.Start</c> せず現行投影を返す。
+    /// 載荷済み・Cancel・終端なら <c>engine.Start</c> せず現行投影を返す。最初の待機より前でプロセスが止まった実行は Failed にしてから返す。
     /// </summary>
     /// <param name="executionId">受理済み実行 ID。</param>
     /// <param name="request">開始時の入力（定義解決済み行と整合）。</param>
@@ -1024,7 +1025,25 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
+    /// 開始の work item を取り直したとき、最初の待機より前でプロセスが止まった（取り残された）実行かどうか。
+    /// </summary>
+    /// <remarks>
+    /// <para>Cancel 済み・終端は呼び出し側で先に除いている。ここでは、実行グラフが空でない（開始済み）、同じプロセスの Engine に載っていない、
+    /// 正当な runtime checkpoint が無い（待機に達していない）、完了済みの待機のノードが無い、のすべてを満たすときだけ中断とみなす。</para>
+    /// <para>完了済みの待機のノードを除くのは、HTTP のノード再開の後を Service API が所有なしで動かしている実行を失敗にしないためである。
+    /// ノードの再開は、待機のノードの完了と checkpoint の削除を同じトランザクションで書く。所有を取れた後にだけ呼ばれるので、ほかの Worker が動かしている実行も来ない。</para>
+    /// </remarks>
+    /// <param name="hydration">取り直したときに読んだ載荷状態。</param>
+    /// <returns>中断として Failed にするとき <see langword="true"/>。</returns>
+    private static bool IsInterruptedBeforeFirstWait(QueuedStartHydration hydration) =>
+        hydration.HasNonEmptyGraph
+        && !hydration.IsEngineHydrated
+        && !hydration.HasValidCheckpoint
+        && !hydration.HasCompletedWaitNode;
+
+    /// <summary>
     /// Queued Start を no-op するとき応答を返す。Cancel / 終端のほか、載荷済みも <c>engine.Start</c> しない。
+    /// 最初の待機より前でプロセスが止まった実行は、開始をやり直さずに Failed にしてから応答を返す。
     /// </summary>
     /// <param name="execution">最新の実行行。</param>
     /// <param name="definitionId">定義 ID（graph 表示 ID 解決用）。</param>
@@ -1051,8 +1070,106 @@ internal sealed class ExecutionLifecycleCommandService(
             return null;
         }
 
+        if (IsInterruptedBeforeFirstWait(hydration))
+        {
+            var (outcome, latest) = await TryFailInterruptedExecutionAsync(execution, ct).ConfigureAwait(false);
+            switch (outcome)
+            {
+                case InterruptedFailOutcome.Failed:
+                    return await CreateQueuedStartSkipResponseAsync(latest ?? execution, definitionId, ct).ConfigureAwait(false);
+                case InterruptedFailOutcome.CancelledOrTerminal:
+                    logger.QueuedStartSkippedAfterCancel(execution.ExecutionId, execution.TenantId);
+                    return await CreateQueuedStartSkipResponseAsync(latest ?? execution, definitionId, ct).ConfigureAwait(false);
+                case InterruptedFailOutcome.NoLongerInterrupted:
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unsupported interrupted outcome: {outcome}");
+            }
+        }
+
         logger.QueuedStartSkippedAlreadyHydrated(execution.ExecutionId, execution.TenantId);
         return await CreateQueuedStartSkipResponseAsync(execution, definitionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>取り残された実行を Failed にしようとした結果。</summary>
+    private enum InterruptedFailOutcome
+    {
+        /// <summary>Failed にした。</summary>
+        Failed,
+
+        /// <summary>トランザクションの中で、Cancel の受け付けか終端を見つけたので何もしなかった。</summary>
+        CancelledOrTerminal,
+
+        /// <summary>トランザクションの中で読み直すと、正当な checkpoint か完了済みの待機のノードがあったので何もしなかった。</summary>
+        NoLongerInterrupted
+    }
+
+    /// <summary>
+    /// 取り残された実行を、Engine に載せずに Failed にする。途中だったノードに失敗理由 <c>execution.interrupted</c> を残す。
+    /// </summary>
+    /// <remarks>
+    /// <para>実行の状態・実行グラフ・運用の投影・checkpoint の削除・（子なら）親への通知を 1 つのトランザクションで書く
+    /// （<see cref="ApplyUnstartedPermanentFailureAsync"/>）。work item の Complete は呼び出し元の Worker が後で行う。
+    /// Complete の前にプロセスが止まっても、次の取り直しでは終端なので何もしない（冪等）。</para>
+    /// <para>トランザクションの最初に、終端でなく Cancel も受け付けていない実行の行をロックする（<see cref="IExecutionRepository.TryLockActiveUncancelledAsync"/>）。
+    /// ロックできなければ何もしない。読んでから書くと、判定のあとにコミットした Cancel の受け付けを Failed の書き込みで消すためである。</para>
+    /// <para>ロックの後に checkpoint と実行グラフを読み直し、中断の条件をもう一度確かめる。HTTP のノード再開は、実行の行を更新してから
+    /// 待機のノードの完了と checkpoint の削除を同じトランザクションで書くので、ロックの後に読めば再開の途中の状態は見えない。</para>
+    /// </remarks>
+    /// <param name="execution">取り直したときの実行行。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>結果と、トランザクションの後に読み直した実行行。</returns>
+    private async Task<(InterruptedFailOutcome Outcome, ExecutionRow? Latest)> TryFailInterruptedExecutionAsync(
+        ExecutionRow execution,
+        CancellationToken ct)
+    {
+        var (outcome, closed) = await executor.ExecuteReadCommittedAsync(
+                async (uow, innerCt) =>
+                {
+                    if (!await executions.TryLockActiveUncancelledAsync(uow, execution.ExecutionId, innerCt)
+                            .ConfigureAwait(false))
+                    {
+                        return (InterruptedFailOutcome.CancelledOrTerminal, (InterruptedExecutionGraphResult?)null);
+                    }
+
+                    var current = await executions.GetByIdAsync(uow, execution.TenantId, execution.ExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    var state = await ReadQueuedStartPersistedStateAsync(uow, execution.ExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    if (current is null
+                        || !state.HasNonEmptyGraph
+                        || state.HasValidCheckpoint
+                        || state.HasCompletedWaitNode)
+                    {
+                        return (InterruptedFailOutcome.NoLongerInterrupted, null);
+                    }
+
+                    var result = InterruptedExecutionGraph.CloseOpenNodes(state.GraphJson, DateTime.UtcNow);
+                    await ApplyUnstartedPermanentFailureAsync(uow, current, result.GraphJson, innerCt)
+                        .ConfigureAwait(false);
+                    return (InterruptedFailOutcome.Failed, result);
+                },
+                ct)
+            .ConfigureAwait(false);
+
+        if (closed is not null)
+        {
+            logger.InterruptedExecutionMarkedFailed(
+                execution.ExecutionId,
+                execution.TenantId,
+                closed.ClosedNodes.Count,
+                closed.ClosedNodes.Select(node => node.NodeName).FirstOrDefault() ?? string.Empty,
+                NodeFailureCodes.ExecutionInterrupted,
+                closed.Parsed);
+        }
+
+        var latest = outcome == InterruptedFailOutcome.NoLongerInterrupted
+            ? null
+            : await executor.ExecuteReadOnlyAsync(
+                    (uow, innerCt) => executions.GetByIdAsync(uow, execution.TenantId, execution.ExecutionId, innerCt),
+                    ct)
+                .ConfigureAwait(false);
+        return (outcome, latest);
     }
 
     /// <summary>
@@ -1061,22 +1178,52 @@ internal sealed class ExecutionLifecycleCommandService(
     private async Task<QueuedStartHydration> LoadQueuedStartHydrationAsync(Guid executionId, CancellationToken ct)
     {
         var isEngineHydrated = engine.GetSnapshot(executionId.ToString()) is not null;
-        var (hasNonEmptyGraph, hasValidCheckpoint) = await executor.ExecuteReadOnlyAsync(
-                async (uow, innerCt) =>
-                {
-                    var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
-                        .ConfigureAwait(false);
-                    var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt)
-                        .ConfigureAwait(false);
-                    return (
-                        HasNonEmptyExecutionGraph(snapshot?.GraphJson),
-                        HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson));
-                },
+        var state = await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => ReadQueuedStartPersistedStateAsync(uow, executionId, innerCt),
                 ct)
             .ConfigureAwait(false);
 
-        return new QueuedStartHydration(hasNonEmptyGraph, hasValidCheckpoint, isEngineHydrated);
+        return new QueuedStartHydration(
+            state.HasNonEmptyGraph,
+            state.HasValidCheckpoint,
+            isEngineHydrated,
+            state.HasCompletedWaitNode);
     }
+
+    /// <summary>
+    /// 永続化した checkpoint と実行グラフから、開始の work item の判定に使う値を読む。checkpoint を先に、実行グラフを後に読む。
+    /// </summary>
+    /// <remarks>
+    /// HTTP のノード再開は、待機のノードの完了（実行グラフ）と checkpoint の削除を同じトランザクションで書く。
+    /// トランザクションを張らない読み取りでも、この順なら「checkpoint は消えたが待機は未完了」という組は見えない（checkpoint が消えて見えるなら、その後に読む実行グラフも再開後になる）。
+    /// 完了済みの待機のノードは、checkpoint が無く実行グラフが空でないときだけ調べる（JSON の解析を省く）。
+    /// </remarks>
+    private async Task<QueuedStartPersistedState> ReadQueuedStartPersistedStateAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        CancellationToken ct)
+    {
+        var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
+        var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
+        var graphJson = snapshot?.GraphJson;
+        var hasNonEmptyGraph = HasNonEmptyExecutionGraph(graphJson);
+        var hasValidCheckpoint = HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson);
+        var hasCompletedWaitNode = hasNonEmptyGraph
+            && !hasValidCheckpoint
+            && InterruptedExecutionGraph.HasCompletedWaitNode(graphJson);
+        return new QueuedStartPersistedState(graphJson, hasNonEmptyGraph, hasValidCheckpoint, hasCompletedWaitNode);
+    }
+
+    /// <summary>開始の work item の判定に使う、永続化した状態。</summary>
+    /// <param name="GraphJson">実行グラフ JSON。無ければ null。</param>
+    /// <param name="HasNonEmptyGraph">実行グラフが空でない。</param>
+    /// <param name="HasValidCheckpoint">正当な runtime checkpoint がある。</param>
+    /// <param name="HasCompletedWaitNode">完了済みの待機のノードがある（checkpoint が無く実行グラフが空でないときだけ調べる）。</param>
+    private readonly record struct QueuedStartPersistedState(
+        string? GraphJson,
+        bool HasNonEmptyGraph,
+        bool HasValidCheckpoint,
+        bool HasCompletedWaitNode);
 
     /// <summary>AcceptStart が書く空グラフ定数と欠落以外を載荷済みとみなす。</summary>
     private static bool HasNonEmptyExecutionGraph(string? graphJson) =>
@@ -1087,10 +1234,16 @@ internal sealed class ExecutionLifecycleCommandService(
     private static bool HasValidRuntimeCheckpoint(string? checkpointJson) =>
         ExecutionEngineSession.TryParseRuntimeCheckpoint(checkpointJson, out _, out _);
 
+    /// <summary>開始の work item を取り直したときに読んだ載荷状態。</summary>
+    /// <param name="HasNonEmptyGraph">実行グラフが空でない（開始済み）。</param>
+    /// <param name="HasValidCheckpoint">正当な runtime checkpoint がある（待機または物理の合流に達した）。</param>
+    /// <param name="IsEngineHydrated">同じプロセスの Engine に載っている。</param>
+    /// <param name="HasCompletedWaitNode">実行グラフに完了済みの待機のノードがある（待機から再開した後）。</param>
     private readonly record struct QueuedStartHydration(
         bool HasNonEmptyGraph,
         bool HasValidCheckpoint,
-        bool IsEngineHydrated);
+        bool IsEngineHydrated,
+        bool HasCompletedWaitNode);
 
     /// <summary>未分類上限の投影更新結果。</summary>
     private enum AttemptLimitOutcome
@@ -1270,7 +1423,7 @@ internal sealed class ExecutionLifecycleCommandService(
 
                 var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
                     .ConfigureAwait(false);
-                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot, innerCt)
+                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, innerCt)
                     .ConfigureAwait(false);
                 return true;
             },
@@ -1312,7 +1465,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     return AttemptLimitOutcome.RestartLost;
                 }
 
-                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot, innerCt)
+                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, innerCt)
                     .ConfigureAwait(false);
                 return AttemptLimitOutcome.Failed;
             },
@@ -1333,14 +1486,27 @@ internal sealed class ExecutionLifecycleCommandService(
         }
     }
 
-    /// <summary>未載荷の恒久／上限失敗として Failed にし checkpoint を削除する。</summary>
+    /// <summary>
+    /// 未載荷の恒久／上限失敗、またはプロセスの停止で中断した実行として Failed にし checkpoint を削除する。
+    /// 分岐の子なら、同じトランザクションで分岐を Failed にし、親へ <c>child.completed</c> の Resume を積む。
+    /// 物理分岐の親なら、同じトランザクションで未終端の子へ Cancel を積む。
+    /// </summary>
+    /// <remarks>
+    /// 開始できなかった子と中断した子は Engine の投影を通らないので、投影の更新の後に親へ知らせる経路（<see cref="ExecutionProjectionOrchestrator"/>）に乗らない。
+    /// ここで知らせないと、分岐が Running のまま残り、親の合流が待ち続ける。子は output・states・vars を持たないので null で知らせる。
+    /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まった親は、中断として Failed になる一方で子が動き続けるので、子へ Cancel を積む（子が無ければ何もしない）。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="execution">終端にする実行行。</param>
+    /// <param name="graphJson">書き込む実行グラフ JSON。null なら空のグラフ。</param>
+    /// <param name="innerCt">キャンセル。</param>
     private async Task ApplyUnstartedPermanentFailureAsync(
         ICoreUnitOfWork uow,
         ExecutionRow execution,
-        ExecutionGraphSnapshotRow? snapshot,
+        string? graphJson,
         CancellationToken innerCt)
     {
-        var graphJson = snapshot?.GraphJson ?? EmptyGraphJson;
+        graphJson ??= EmptyGraphJson;
         await executions
             .UpdateExecutionAndSnapshotAsync(
                 uow,
@@ -1360,6 +1526,23 @@ internal sealed class ExecutionLifecycleCommandService(
                 innerCt)
             .ConfigureAwait(false);
         await checkpointStore.DeleteAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
+
+        if (forkChildCoordinator is not null)
+        {
+            await forkChildCoordinator
+                .NotifyChildTerminalAsync(
+                    uow,
+                    execution.ExecutionId,
+                    ExecutionProjectionStatuses.Failed,
+                    outputJson: null,
+                    statesJson: null,
+                    varsJson: null,
+                    innerCt)
+                .ConfigureAwait(false);
+            await forkChildCoordinator
+                .CascadeCancelToRunningChildrenAsync(uow, execution.ExecutionId, innerCt)
+                .ConfigureAwait(false);
+        }
     }
 
     /// <summary>投影ステータスが終端（Succeeded / Failed / Cancelled 等）かどうか。</summary>

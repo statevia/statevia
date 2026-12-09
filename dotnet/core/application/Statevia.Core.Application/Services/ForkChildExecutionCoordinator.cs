@@ -106,69 +106,91 @@ public sealed class ForkChildExecutionCoordinator(
         if (!ExecutionProjectionStatuses.IsTerminal(status))
             throw new ArgumentException($"Status '{status}' is not terminal.", nameof(status));
 
-        var now = DateTime.UtcNow;
         return await executor.ExecuteReadCommittedAsync(
-                async (uow, innerCt) =>
+                (uow, innerCt) => NotifyChildTerminalAsync(
+                    uow,
+                    childExecutionId,
+                    status,
+                    outputJson,
+                    statesJson,
+                    varsJson,
+                    innerCt),
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> NotifyChildTerminalAsync(
+        ICoreUnitOfWork uow,
+        Guid childExecutionId,
+        string status,
+        string? outputJson,
+        string? statesJson,
+        string? varsJson,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(uow);
+        ArgumentException.ThrowIfNullOrWhiteSpace(status);
+        if (!ExecutionProjectionStatuses.IsTerminal(status))
+            throw new ArgumentException($"Status '{status}' is not terminal.", nameof(status));
+
+        var branch = await branches.GetByChildExecutionIdAsync(uow, childExecutionId, ct)
+            .ConfigureAwait(false);
+        if (branch is null)
+            return false;
+
+        var now = DateTime.UtcNow;
+        if (string.Equals(branch.Status, ExecutionBranchStatuses.Running, StringComparison.Ordinal))
+        {
+            var updated = await branches.TryUpdateStatusAsync(
+                    uow,
+                    branch.ParentExecutionId,
+                    branch.ForkNodeId,
+                    branch.BranchState,
+                    new ExecutionBranchStatusUpdate(
+                        status,
+                        now,
+                        outputJson,
+                        statesJson,
+                        varsJson),
+                    ct)
+                .ConfigureAwait(false);
+            if (!updated)
+                return false;
+        }
+        else if (!ExecutionProjectionStatuses.IsTerminal(branch.Status))
+        {
+            return false;
+        }
+
+        var resumePayload = JsonSerializer.Serialize(
+            new ExecutionResumeWorkItemPayload(
+                ExecutionResumeWorkItemModes.Event,
+                branch.ForkNodeId,
+                ExecutionWaitEventNames.ChildCompleted),
+            ExecutionWorkItemPayloadJson.Options);
+
+        await workQueue.EnqueueAsync(
+                uow,
+                new ExecutionWorkItemRow
                 {
-                    var branch = await branches.GetByChildExecutionIdAsync(uow, childExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (branch is null)
-                        return false;
-
-                    if (string.Equals(branch.Status, ExecutionBranchStatuses.Running, StringComparison.Ordinal))
-                    {
-                        var updated = await branches.TryUpdateStatusAsync(
-                                uow,
-                                branch.ParentExecutionId,
-                                branch.ForkNodeId,
-                                branch.BranchState,
-                                new ExecutionBranchStatusUpdate(
-                                    status,
-                                    now,
-                                    outputJson,
-                                    statesJson,
-                                    varsJson),
-                                innerCt)
-                            .ConfigureAwait(false);
-                        if (!updated)
-                            return false;
-                    }
-                    else if (!ExecutionProjectionStatuses.IsTerminal(branch.Status))
-                    {
-                        return false;
-                    }
-
-                    var resumePayload = JsonSerializer.Serialize(
-                        new ExecutionResumeWorkItemPayload(
-                            ExecutionResumeWorkItemModes.Event,
-                            branch.ForkNodeId,
-                            ExecutionWaitEventNames.ChildCompleted),
-                        ExecutionWorkItemPayloadJson.Options);
-
-                    await workQueue.EnqueueAsync(
-                            uow,
-                            new ExecutionWorkItemRow
-                            {
-                                WorkItemId = idGenerator.NewSequentialGuid(),
-                                ExecutionId = branch.ParentExecutionId,
-                                Kind = ExecutionWorkItemKinds.Resume,
-                                Payload = resumePayload,
-                                AvailableAt = now,
-                                Attempts = 0,
-                                CreatedAt = now
-                            },
-                            innerCt)
-                        .ConfigureAwait(false);
-
-                    logger.ForkChildTerminalSignaled(
-                        childExecutionId,
-                        branch.ParentExecutionId,
-                        branch.ForkNodeId,
-                        status);
-                    return true;
+                    WorkItemId = idGenerator.NewSequentialGuid(),
+                    ExecutionId = branch.ParentExecutionId,
+                    Kind = ExecutionWorkItemKinds.Resume,
+                    Payload = resumePayload,
+                    AvailableAt = now,
+                    Attempts = 0,
+                    CreatedAt = now
                 },
                 ct)
             .ConfigureAwait(false);
+
+        logger.ForkChildTerminalSignaled(
+            childExecutionId,
+            branch.ParentExecutionId,
+            branch.ForkNodeId,
+            status);
+        return true;
     }
 
     /// <inheritdoc />
@@ -258,14 +280,21 @@ public sealed class ForkChildExecutionCoordinator(
     public async Task CascadeCancelToRunningChildrenAsync(Guid parentExecutionId, CancellationToken ct)
     {
         await executor.ExecuteReadCommittedAsync(
-                async (uow, innerCt) =>
-                {
-                    var rows = await branches.ListByParentExecutionIdAsync(uow, parentExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    await EnqueueCancelForRunningBranchesAsync(uow, rows, DateTime.UtcNow, innerCt)
-                        .ConfigureAwait(false);
-                },
+                (uow, innerCt) => CascadeCancelToRunningChildrenAsync(uow, parentExecutionId, innerCt),
                 ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task CascadeCancelToRunningChildrenAsync(
+        ICoreUnitOfWork uow,
+        Guid parentExecutionId,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(uow);
+        var rows = await branches.ListByParentExecutionIdAsync(uow, parentExecutionId, ct)
+            .ConfigureAwait(false);
+        await EnqueueCancelForRunningBranchesAsync(uow, rows, DateTime.UtcNow, ct)
             .ConfigureAwait(false);
     }
 

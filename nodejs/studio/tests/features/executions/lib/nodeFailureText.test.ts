@@ -18,6 +18,7 @@ const fixedTextCodes = [
   ["action.timeout", "timeout"],
   ["action.not_found", "notFound"],
   ["action.sandbox.not_configured", "sandboxNotConfigured"],
+  ["execution.interrupted", "executionInterrupted"],
 ] as const;
 
 function failureOf(code: string, args: Record<string, string> = {}): NodeFailureDTO {

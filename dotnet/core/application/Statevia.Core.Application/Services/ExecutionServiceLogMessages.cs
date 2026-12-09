@@ -313,4 +313,28 @@ internal static partial class ExecutionServiceLogMessages
         Level = LogLevel.Warning,
         Message = "Kept checkpoint after unclassified attempt limit on a hydrated execution. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void HydratedAttemptLimitKeptCheckpoint(this ILogger logger, Guid executionId, Guid tenantId);
+
+    /// <summary>
+    /// 最初の待機より前でプロセスが止まった実行を、開始の work item を取り直したときに Failed にしたことを記録する。
+    /// </summary>
+    /// <remarks>input・output・例外の本文は出さない。閉じたノードが無いとき（ノードの完了と次の開始のあいだで止まった）は件数 0、状態名は空。実行グラフ JSON を読めなかったときは書き換えずに Failed にし、<c>GraphReadable=false</c> で区別する。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="interruptedNodeCount">失敗理由を残したノードの数。</param>
+    /// <param name="stateName">最初に閉じたノードの状態名。</param>
+    /// <param name="failureCode">ノードに残した公開コード。</param>
+    /// <param name="graphReadable">実行グラフ JSON を読めたか。</param>
+    [LoggerMessage(
+        EventId = 30027,
+        Level = LogLevel.Warning,
+        Message = "Marked execution as Failed because the process running it stopped before its first Wait. ExecutionId={executionId} TenantId={tenantId} InterruptedNodeCount={interruptedNodeCount} StateName={stateName} FailureCode={failureCode} GraphReadable={graphReadable}")]
+    public static partial void InterruptedExecutionMarkedFailed(
+        this ILogger logger,
+        Guid executionId,
+        Guid tenantId,
+        int interruptedNodeCount,
+        string stateName,
+        string failureCode,
+        bool graphReadable);
 }

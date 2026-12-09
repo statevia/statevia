@@ -14,6 +14,7 @@ using Statevia.Service.Api.Hosting;
 using Statevia.Service.Api.Tests.Infrastructure;
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Statevia.Service.Api.Tests.Services;
 
@@ -575,6 +576,23 @@ public sealed class ExecutionServiceTests
                 ByIdResult.RestartLost = true;
 
             return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 設定すると <see cref="TryLockActiveUncancelledAsync"/> の直前に呼ぶ（判定のあとに Cancel が届いた場面を作る）。
+        /// </summary>
+        public Action<ExecutionRow>? BeforeLock { get; set; }
+
+        public Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+        {
+            _ = uow;
+            _ = ct;
+            if (ByIdResult is null || ByIdResult.ExecutionId != executionId)
+                return Task.FromResult(false);
+
+            BeforeLock?.Invoke(ByIdResult);
+            return Task.FromResult(
+                !ByIdResult.CancelRequested && !ExecutionProjectionStatuses.IsTerminal(ByIdResult.Status));
         }
     }
 
@@ -5575,6 +5593,22 @@ public sealed class ExecutionServiceTests
             return Task.FromResult(true);
         }
 
+        /// <summary>参加中のトランザクションで呼ばれた <see cref="NotifyChildTerminalAsync(ICoreUnitOfWork, Guid, string, string?, string?, string?, CancellationToken)"/> の引数（呼び出し順）。</summary>
+        public List<(Guid ChildExecutionId, string Status)> InTransactionChildTerminalNotifications { get; } = [];
+
+        public Task<bool> NotifyChildTerminalAsync(
+            ICoreUnitOfWork uow,
+            Guid childExecutionId,
+            string status,
+            string? outputJson,
+            string? statesJson,
+            string? varsJson,
+            CancellationToken ct)
+        {
+            InTransactionChildTerminalNotifications.Add((childExecutionId, status));
+            return Task.FromResult(true);
+        }
+
         public Task<ForkJoinEvaluation> EvaluateJoinAsync(
             Guid parentExecutionId,
             string forkNodeId,
@@ -5593,6 +5627,15 @@ public sealed class ExecutionServiceTests
         public Task CascadeCancelToRunningChildrenAsync(Guid parentExecutionId, CancellationToken ct)
         {
             CascadeCancelParentIds.Add(parentExecutionId);
+            return Task.CompletedTask;
+        }
+
+        /// <summary>参加中のトランザクションで呼ばれた <see cref="CascadeCancelToRunningChildrenAsync(ICoreUnitOfWork, Guid, CancellationToken)"/> の親 execution ID（呼び出し順）。</summary>
+        public List<Guid> InTransactionCascadeCancelParentIds { get; } = [];
+
+        public Task CascadeCancelToRunningChildrenAsync(ICoreUnitOfWork uow, Guid parentExecutionId, CancellationToken ct)
+        {
+            InTransactionCascadeCancelParentIds.Add(parentExecutionId);
             return Task.CompletedTask;
         }
 
@@ -7019,6 +7062,23 @@ public sealed class ExecutionServiceTests
             update => update.Status == ExecutionProjectionStatuses.Failed && update.ExecutionId == executionId);
     }
 
+    /// <summary>開始できなかった子の恒久失敗は、同じトランザクションで親へ Failed を知らせる（分岐が Running のまま残らない）。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_WhenForkChild_NotifiesParentInTransaction()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+
+        // Act
+        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
+            scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
     /// <summary>載荷済み（非空 graph）の未分類上限は Failed にせず restartLost を付ける。</summary>
     [Fact]
     public async Task MarkUnclassifiedAttemptLimitAsync_WhenHydratedGraph_KeepsRunningAndSetsRestartLost()
@@ -7726,16 +7786,40 @@ public sealed class ExecutionServiceTests
         Assert.True(response.CancelRequested);
     }
 
-    /// <summary>非空 graph の queued Start は engine.Start しない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenGraphIsNonEmpty_DoesNotStartEngine()
+    /// <summary>最初の待機より前で途中になったノードを持つ実行グラフ（Start は完了、Task は未完了）。</summary>
+    private const string InterruptedBeforeFirstWaitGraphJson =
+        """{"nodes":[{"nodeId":"n1","nodeName":"flow.start","nodeType":"Start","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:01Z","fact":"Completed"},{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:01Z","completedAt":null,"fact":null}],"edges":[]}""";
+
+    /// <summary>待機から再開した後で途中になったノードを持つ実行グラフ（Wait は完了、Task は未完了）。</summary>
+    private const string ResumedAfterWaitGraphJson =
+        """{"nodes":[{"nodeId":"n1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:05Z","fact":"Completed"},{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:05Z","completedAt":null,"fact":null}],"edges":[]}""";
+
+    /// <summary>取り直した開始の work item の判定を通すための <see cref="ExecutionService"/> と記録用の偽物。</summary>
+    private sealed record InterruptedQueuedStartScenario(
+        ExecutionService Sut,
+        FakeExecutionEngine Engine,
+        FakeExecutionRepository Executions,
+        FakeExecutionCheckpointStore Checkpoints,
+        FakeForkChildCoordinator Coordinator,
+        Guid ExecutionId,
+        StartExecutionRequest Request);
+
+    /// <summary>Running の実行と指定の実行グラフで、開始の work item を取り直す場面を組み立てる。</summary>
+    /// <param name="sqlite">テスト用 DB。</param>
+    /// <param name="graphJson">保存済みの実行グラフ JSON。</param>
+    /// <param name="engine">Engine（同じプロセスに載っている場面では snapshot を返すもの）。</param>
+    /// <param name="checkpoint">保存済みの runtime checkpoint。無ければ null。</param>
+    private static InterruptedQueuedStartScenario BuildInterruptedQueuedStartScenario(
+        SqliteTestDatabase sqlite,
+        string graphJson,
+        FakeExecutionEngine? engine = null,
+        ExecutionCheckpointDocument? checkpoint = null)
     {
-        // Arrange
         var defUuid = Guid.Parse("16161616-1616-1616-1616-161616161616");
         var versionId = Guid.Parse("17171717-1717-1717-1717-171717171717");
         var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
         var now = DateTime.UtcNow;
-        var engine = new FakeExecutionEngine();
+        var fakeEngine = engine ?? new FakeExecutionEngine();
         var executionRepo = new FakeExecutionRepository
         {
             ByIdResult = new ExecutionRow
@@ -7751,17 +7835,17 @@ public sealed class ExecutionServiceTests
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
                 ExecutionId = executionId,
-                GraphJson = """{"nodes":[{"id":"n1"}],"edges":[]}""",
+                GraphJson = graphJson,
                 UpdatedAt = now
             }
         };
-
-        using var sqlite = new SqliteTestDatabase();
+        var checkpointStore = new FakeExecutionCheckpointStore { DocumentById = checkpoint };
+        var coordinator = new FakeForkChildCoordinator();
         var sut = BuildExecutionService(
             sqlite,
             new ExecutionServiceTestDeps
             {
-                Engine = engine,
+                Engine = fakeEngine,
                 DisplayIds = new FakeDisplayIdService { AllocateResultWorkflow = "WF-QS-G", GetDisplayIdResult = "def-disp" },
                 Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
                 IdGenerator = new FixedIdGenerator(executionId),
@@ -7771,18 +7855,265 @@ public sealed class ExecutionServiceTests
                 Dedup = new FakeCommandDedupRepository(),
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                CheckpointStore = checkpointStore,
+                ForkChildCoordinator = coordinator,
             });
 
         using var inputDoc = JsonDocument.Parse("{}");
-        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
+        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement.Clone() };
+        return new InterruptedQueuedStartScenario(sut, fakeEngine, executionRepo, checkpointStore, coordinator, executionId, request);
+    }
+
+    /// <summary>
+    /// 最初の待機より前で途中になった実行（非空 graph・checkpoint 無し・未載荷・完了済みの待機無し）は、開始をやり直さずに Failed にし、
+    /// 途中だったノードに execution.interrupted を残して checkpoint を消す。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenInterruptedBeforeFirstWait_MarksFailedWithoutStartingEngine()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
 
         // Act
-        var response = await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
 
         // Assert
-        Assert.False(engine.StartCalled);
-        Assert.Equal(executionId, response.ResourceId);
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(ExecutionContractStatuses.Failed, response.Status);
+        var update = Assert.Single(scenario.Executions.Updates);
+        Assert.Equal(ExecutionProjectionStatuses.Failed, update.Status);
+        var node = JsonNode.Parse(update.GraphJson)!["nodes"]![1]!;
+        Assert.Equal("Failed", node["fact"]!.GetValue<string>());
+        Assert.Equal(NodeFailureCodes.ExecutionInterrupted, node["failure"]!["code"]!.GetValue<string>());
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>中断で Failed にした実行は、分岐の子なら同じトランザクションで親へ Failed を知らせる。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenInterruptedBeforeFirstWait_NotifiesParentInTransaction()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
+
+        // Act
+        await scenario.Sut.ExecuteQueuedStartAsync(scenario.ExecutionId, scenario.Request, forkBranch: null, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
+            scenario.Coordinator.InTransactionChildTerminalNotifications);
+        Assert.Empty(scenario.Coordinator.ChildTerminalNotifications);
+    }
+
+    /// <summary>中断で Failed にした実行は、Fork を展開済みの親なら、同じトランザクションで走っている子へ Cancel を積む。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenInterruptedBeforeFirstWait_CascadesCancelToChildrenInTransaction()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
+
+        // Act
+        await scenario.Sut.ExecuteQueuedStartAsync(scenario.ExecutionId, scenario.Request, forkBranch: null, CancellationToken.None);
+
+        // Assert
+        Assert.Equal([scenario.ExecutionId], scenario.Coordinator.InTransactionCascadeCancelParentIds);
+        Assert.Empty(scenario.Coordinator.CascadeCancelParentIds);
+    }
+
+    /// <summary>中断で Failed にした後にもう一度取り直しても、終端なので何も書かない（冪等）。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenCalledAgainAfterInterrupted_DoesNotWriteAgain()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
+        await scenario.Sut.ExecuteQueuedStartAsync(scenario.ExecutionId, scenario.Request, forkBranch: null, CancellationToken.None);
+
+        // Act
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
+
+        // Assert
+        Assert.Single(scenario.Executions.Updates);
+        Assert.Single(scenario.Coordinator.InTransactionChildTerminalNotifications);
+        Assert.Equal(ExecutionContractStatuses.Failed, response.Status);
+    }
+
+    /// <summary>判定のあとにトランザクションの外で Cancel を受け付けた実行は、Failed にせず、Cancel の受け付けを消さない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenCancelAcceptedAfterJudgement_DoesNotMarkFailed()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
+        scenario.Executions.BeforeLock = row => row.CancelRequested = true;
+
+        // Act
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.True(response.CancelRequested);
         Assert.Equal(ExecutionContractStatuses.Active, response.Status);
+    }
+
+    /// <summary>判定のあと、ロックを取るまでに正当な checkpoint が書かれた実行は、ロックの後の読み直しで Failed にしない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenCheckpointWrittenBeforeLock_DoesNotMarkFailed()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
+        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString("D")),
+            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        scenario.Executions.BeforeLock = _ => scenario.Checkpoints.DocumentById = new ExecutionCheckpointDocument
+        {
+            ExecutionId = scenario.ExecutionId,
+            CheckpointJson = checkpointJson,
+            SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        // Act
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.Empty(scenario.Coordinator.InTransactionCascadeCancelParentIds);
+        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
+    }
+
+    /// <summary>開始できなかった子が試行の上限に達したときも、同じトランザクションで親へ Failed を知らせる。</summary>
+    [Fact]
+    public async Task MarkUnclassifiedAttemptLimitAsync_WhenUnloadedForkChild_NotifiesParentInTransaction()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+
+        // Act
+        await scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
+            scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>
+    /// 完了済みの待機のノードがある実行は、checkpoint が無くても Failed にしない
+    /// （HTTP のノード再開の後を Service API が動かしている途中かもしれない）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenGraphHasCompletedWaitNode_DoesNotMarkFailed()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, ResumedAfterWaitGraphJson);
+
+        // Act
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.Empty(scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>非空 graph でも正当な checkpoint がある実行（待機に達した後）は Failed にしない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenGraphIsNonEmptyAndCheckpointIsValid_DoesNotMarkFailed()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
+        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
+            CreateMinimalCheckpoint(executionId.ToString("D")),
+            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        var scenario = BuildInterruptedQueuedStartScenario(
+            sqlite,
+            InterruptedBeforeFirstWaitGraphJson,
+            checkpoint: new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = checkpointJson,
+                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+        // Act
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>非空 graph でも同じプロセスの Engine に載っている実行は Failed にしない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenGraphIsNonEmptyAndEngineHydrated_DoesNotMarkFailed()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = "18181818-1818-1818-1818-181818181818",
+                WorkflowName = "def",
+                ActiveStates = ["flow.work"],
+                IsCompleted = false,
+                IsCancelled = false,
+                IsFailed = false
+            }
+        };
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, engine);
+
+        // Act
+        var response = await scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None);
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
+        Assert.Empty(scenario.Executions.Updates);
     }
 
     /// <summary>空グラフの queued Start は engine.Start する。</summary>

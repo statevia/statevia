@@ -64,15 +64,6 @@ internal sealed class ExecutionWaitEventService(
     /// <summary>HTTP 204 No Content。</summary>
     private const int HttpStatus204NoContent = 204;
 
-    private static class ExecutionGraphJsonProperties
-    {
-        internal const string Nodes = "nodes";
-        internal const string CompletedAt = "completedAt";
-        internal const string NodeId = "nodeId";
-        internal const string NodeType = "nodeType";
-    }
-
-
     /// <summary>
     /// 名前付きイベントを Engine へ発行し、投影・Wait clear・delivery / dedup を永続化する。
     /// </summary>

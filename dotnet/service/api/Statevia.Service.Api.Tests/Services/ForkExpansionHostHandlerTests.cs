@@ -268,6 +268,9 @@ public sealed class ForkExpansionHostHandlerTests
             string graphJson,
             CancellationToken ct) =>
             throw new NotImplementedException();
+
+        public Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
+            throw new NotImplementedException();
     }
 
     private sealed class StubDefinitionRepository(DefinitionVersionRow? version) : IDefinitionRepository
@@ -400,6 +403,16 @@ public sealed class ForkExpansionHostHandlerTests
             CancellationToken ct) =>
             Task.FromResult(false);
 
+        public Task<bool> NotifyChildTerminalAsync(
+            ICoreUnitOfWork uow,
+            Guid childExecutionId,
+            string status,
+            string? outputJson,
+            string? statesJson,
+            string? varsJson,
+            CancellationToken ct) =>
+            Task.FromResult(false);
+
         public Task<ForkJoinEvaluation> EvaluateJoinAsync(
             Guid parentExecutionId,
             string forkNodeId,
@@ -410,6 +423,9 @@ public sealed class ForkExpansionHostHandlerTests
             Task.FromResult(false);
 
         public Task CascadeCancelToRunningChildrenAsync(Guid parentExecutionId, CancellationToken ct) =>
+            Task.CompletedTask;
+
+        public Task CascadeCancelToRunningChildrenAsync(ICoreUnitOfWork uow, Guid parentExecutionId, CancellationToken ct) =>
             Task.CompletedTask;
 
         public Task<ForkWaitDeliveryTarget?> TryResolveChildWaitDeliveryAsync(

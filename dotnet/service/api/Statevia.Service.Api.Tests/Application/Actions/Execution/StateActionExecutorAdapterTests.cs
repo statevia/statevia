@@ -77,7 +77,7 @@ public sealed class StateActionExecutorAdapterTests
             () => sut.ExecuteAsync(ctx, null, CancellationToken.None));
 
         // Assert
-        Assert.Equal(ActionFailureMapper.TimeoutCode, ex.Failure.Code);
+        Assert.Equal(NodeFailureCodes.ActionTimeout, ex.Failure.Code);
         Assert.DoesNotContain(internalMessage, ex.Message, StringComparison.Ordinal);
         Assert.Null(ex.InnerException);
     }

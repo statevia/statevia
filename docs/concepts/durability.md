@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.5.8 |
-| 更新日 | 2026-09-18 |
+| Version | 1.6.0 |
+| 更新日 | 2026-12-09 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.6.0（2026-12-09）**: 最初の待機より前でプロセスが止まった実行は、開始の work item を取り直したときに `Failed` にし、途中だったノードに失敗理由 `execution.interrupted` を残す。プロセスが止まったときの扱いを経路ごとに書いた。
 
 **Version 1.5.8（2026-09-18）**: 未完了 work item が無い Claim は書き込みトランザクションを開かない。
 
@@ -32,9 +34,23 @@ in-process の `GetSnapshot` はデバッグやコールバック経路向けで
 
 ## 開始とミューテーション
 
-**Start** は ReadCommitted の 1 トランザクションで executions・スナップショット・カーソル・wait・event_store（と必要なら command_dedup）をまとめて commit します。HTTP が受理したあと Worker が queued Start を処理します。再 claim 時に非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しません（Complete のみ）。空グラフかつ checkpoint なしなら Start します。
+**Start** は ReadCommitted の 1 トランザクションで executions・スナップショット・カーソル・wait・event_store（と必要なら command_dedup）をまとめて commit します。HTTP が受理したあと Worker が queued Start を処理します。再 claim 時に非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しません（開始をやり直すと、最初の待機までの Action がもう一度動くため）。空グラフかつ checkpoint なしなら Start します。非空 graph で、正当な checkpoint が無く、同一プロセスにも載っておらず、完了済みの待機のノードも無い実行は、最初の待機より前でプロセスが止まった実行として `Failed` にします（次節）。それ以外は Complete のみです。
 
 **Cancel / Publish** 等は受信記録（tx1）と Serializable リトライ付きの投影更新（tx2）に分かれる経路があります。詳細な順序とフィールドは Specification を参照してください。
+
+## プロセスが止まったとき
+
+Engine はインメモリで動くので、実行を動かしているプロセス（Worker または Service API）が止まると、途中だった Action も止まります。止まった後の扱いは、実行がどこまで進んでいたかと、どのプロセスが動かしていたかで決まります。
+
+| 止まった時点 | 動かしていたプロセス | 止まった後 |
+| --- | --- | --- |
+| 開始から最初の待機（Wait）まで | Worker | 開始の work item の lease が切れた後（最大 1 分）に取り直した Worker が、開始をやり直さずに実行を `Failed` にする。途中だったノードは `fact` が `Failed` になり、失敗理由 `execution.interrupted` が付く。分岐の子なら、同じトランザクションで親へ知らせ、親は子の失敗と同じく未終端の兄弟をキャンセルして `Failed` になる（[fork-join.md](../specifications/execution/fork-join.md)）。Fork を展開した直後に止まった親なら、同じトランザクションで走っている子へ Cancel を積む |
+| 待機から work item で再開した後（`POST /v1/events` の配送、Delay の期限、子の終端） | Worker | 所有の lease が切れた後に `Resume mode=recovery` で別の Worker が引き継ぎ、最後の待機から進め直す。待機の後で途中だった Action はもう一度動く |
+| 待機から HTTP で再開した後（`POST …/events`、`POST …/nodes/{nodeId}/resume`） | Service API（所有なし） | **既知の制約。** 引き継ぐ仕組みが無く、実行は Running のまま残る。キャンセル（`POST …/cancel`）で終端にできる |
+
+最初の待機より前の実行は runtime checkpoint の本体を持たないので、続きから再開できません。開始をやり直すと、止まる前に終わっていた Action まで二度動くので、`Failed` にして利用者に判断を委ねます。もう一度開始してよいかは、Action の副作用によります。
+
+待機の後で途中だった Action がもう一度動く経路があるので、外部に副作用を残す Action は冪等に作るか、適用済みかを確かめてから処理してください（[Action と Module の「Action が 2 回動く場合」](actions.md#action-が-2-回動く場合)）。
 
 ## Wait と cursor
 

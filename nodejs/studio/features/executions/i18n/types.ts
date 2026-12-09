@@ -145,6 +145,8 @@ export type ExecutionsFeatureUiText = {
       notFound: string;
       /** `action.sandbox.not_configured`。 */
       sandboxNotConfigured: string;
+      /** `execution.interrupted`。実行を動かしていたプロセスが止まり、途中の状態から続けて動かせなかった。 */
+      executionInterrupted: string;
     };
     trace: {
       startedAt: (formattedInstant: string) => string;

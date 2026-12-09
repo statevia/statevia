@@ -32,6 +32,8 @@ export function describeNodeFailure(failure: NodeFailureDTO, text: NodeFailureUi
       return text.notFound;
     case "action.sandbox.not_configured":
       return text.sandboxNotConfigured;
+    case "execution.interrupted":
+      return text.executionInterrupted;
     default:
       return text.unknown;
   }

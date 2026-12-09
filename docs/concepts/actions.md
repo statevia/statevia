@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.0 |
-| 更新日 | 2026-07-07 |
-| 関連 | [../specifications/actions/](../specifications/actions/) |
+| Version | 1.1 |
+| 更新日 | 2026-12-09 |
+| 関連 | [../specifications/actions/](../specifications/actions/), [durability.md](durability.md) |
 
 ---
+
+**Version 1.1（2026-12-09）**: Action がもう一度動く場合と、冪等にする必要を「Action が 2 回動く場合」に書いた。
 
 **Action** はワークフロー状態に紐づく実行可能な単位です。**Module** は Action を束ねた配布単位で、zip として配置・署名・信頼レベル付与の対象になります。
 
@@ -26,6 +28,15 @@ Engine は `IStateExecutor` のみを知り、Catalog や ModuleHost には依�
 署名の有無・検証結果により Module の TrustLevel が決まります。Policy は base 下限とテナント等の階層下限を合成し、**緩和はできません**。Community Module を本番で OutOfProcess にするなど、運用意図を設定で表現します。
 
 OutOfProcess 実行には **Action Host**（gRPC）が必要です。未設定時は安全側に失敗します。
+
+## Action が 2 回動く場合
+
+Engine はインメモリで動くので、実行を動かしているプロセスが Action の途中で止まると、Action も途中で止まります。止まった Action が外部にどこまで副作用を残したかは、Statevia には分かりません。
+
+- **待機（Wait）から work item で再開した後**に止まると、別の Worker が最後の待機から進め直し、途中だった Action を最初からもう一度動かします。止まる前に副作用を残していれば、副作用は 2 回になります。
+- **開始から最初の待機まで**に止まると、開始をやり直さずに実行を `FAILED` にし、途中だったノードに失敗理由 `execution.interrupted` を残します。もう一度開始すると、最初の待機までの Action がすべてもう一度動きます。
+
+外部に副作用を残す Action（決済、メールの送信、外部 API の作成など）は、同じ入力で 2 回動いても結果が 1 回分になるように作ってください。外部のサービスの冪等キーに、実行 ID とノードの名前から作った値を渡すか、適用済みかを確かめてから処理します。経路ごとの扱いは [durability.md の「プロセスが止まったとき」](durability.md#プロセスが止まったとき) にあります。
 
 ## 次に読むもの
 
