@@ -38,16 +38,6 @@ internal sealed class ExecutionForkJoinCoordinator(
     ILogger<ExecutionForkJoinCoordinator> logger,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
-    /// <summary>実行グラフ JSON のプロパティ名（Join 冪等判定用）。</summary>
-    private static class ExecutionGraphJsonProperties
-    {
-        internal const string Nodes = "nodes";
-        internal const string CompletedAt = "completedAt";
-        internal const string NodeId = "nodeId";
-        internal const string Fact = "fact";
-        internal const string Status = "status";
-    }
-
     /// <summary>
     /// 物理子終端の予約 Resume を受け、親の Join を再評価する。Join 待ち中の親は Unload する。
     /// </summary>

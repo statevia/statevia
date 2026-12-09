@@ -93,6 +93,20 @@ public interface IExecutionRepository
         string graphJson,
         CancellationToken ct);
 
+    /// <summary>
+    /// 終端でなく Cancel も受け付けていない実行の行を、参加中のトランザクションでロックする（値を変えない条件つき UPDATE）。
+    /// </summary>
+    /// <remarks>
+    /// 読んでから書く判定にすると、READ COMMITTED では判定のあとにコミットした Cancel の受け付け（<c>cancel_requested=true</c>）や終端を、
+    /// 後の書き込みが上書きする。条件を UPDATE に含めると、PostgreSQL は行ロックを待ったあと最新の行で条件を評価し直し、
+    /// 以降はコミットまで同じ行への書き込みを待たせる。プロセスの停止で中断した実行を Failed にする前に使う。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>ロックできた（終端でなく Cancel も受け付けていない）とき <see langword="true"/>。</returns>
+    Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
+
     /// <summary>載荷済み試行上限の観測印として <c>restart_lost</c> を立てる。status は変えない。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>

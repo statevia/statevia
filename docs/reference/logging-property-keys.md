@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.5 |
-| 更新日 | 2026-12-08 |
+| Version | 1.6 |
+| 更新日 | 2026-12-09 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.6（2026-12-09）**: プロセスの停止で中断した実行を `Failed` にしたログ（`30027`、Warning）と、キー `InterruptedNodeCount` / `GraphReadable` を足す。`StateName` と `FailureCode` をこのログでも使う。
 
 **Version 1.5（2026-12-08）**: テナント上限による作成の拒否のログ（`10102`、Warning）と、キー `LimitKey` / `Limit` を足す。`ActorPrincipalId` をこのログでも使う。
 
@@ -128,7 +130,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ワークフロー ID | `ExecutionId` | API enrich / 実行系 / Engine | route `{id}` 由来（display ID の場合あり） |
 | 親ワークフロー ID | `ParentExecutionId` | Fork 展開 | 物理子展開時の親 |
 | Fork ノード ID | `ForkNodeId` | Fork 展開 | 親実行グラフ上の Fork 到達インスタンス |
-| 状態名 | `StateName` | Engine | State 実行ログ・Warning |
+| 状態名 | `StateName` | Engine / Application | State 実行ログ・Warning。プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）では、最初に閉じたノードの状態名 |
 | 定義名 | `DefinitionName` | Engine | 実行開始・完了・実行終端 Cancel・Cancel 次遷移抑制 |
 | 状態事実 | `Fact` | Engine | 状態完了・実行終端 Cancel・Cancel 次遷移抑制 |
 | 定義 ID | `DefinitionId` | API enrich | route `{id}` 由来（display ID の場合あり） |
@@ -146,7 +148,9 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |
 | 内側の例外型 | `InnerErrorTypes` | Engine | 状態失敗。`InnerException` をたどった完全修飾名をカンマ区切り。無ければ空 |
 | スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
-| ノード失敗コード | `FailureCode` | Engine | 状態失敗。Node に残した公開コード（`action.*`）。HTTP の `error.code` とは別 |
+| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`）。HTTP の `error.code` とは別 |
+| 中断したノード数 | `InterruptedNodeCount` | Application（Worker） | プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）。失敗理由を残したノードの数。ノードの完了と次の開始のあいだで止まったときは 0 |
+| 実行グラフを読めたか | `GraphReadable` | Application（Worker） | 同じログ（`30027`）。`false` のときは実行グラフを書き換えずに `Failed` にした（ノードに失敗理由は付かない） |
 | 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更、テナント上限による作成の拒否 | 監査。平文・ハッシュは出さない |
 | 操作対象ユーザー | `TargetUserId` | 管理者パスワード更新 | `users.user_id` |
 | 操作対象 Principal | `TargetPrincipalId` | Project メンバー変更 | `principals.principal_id`。シークレットは出さない |

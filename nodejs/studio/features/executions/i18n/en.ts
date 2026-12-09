@@ -147,6 +147,8 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
       timeout: "The action timed out.",
       notFound: "The action was not found or is not available to this tenant.",
       sandboxNotConfigured: "No sandbox is configured to run the action in isolation.",
+      executionInterrupted:
+        "The process running this execution stopped, so it was interrupted and cannot continue from where it was. If the action leaves side effects outside Statevia, check their results before starting a new execution.",
     },
     trace: {
       startedAt: (formattedInstant: string) => `Started: ${formattedInstant}`,

@@ -1,3 +1,4 @@
+using Statevia.Core.Application.Contracts.Persistence;
 using Statevia.Core.Engine.Abstractions;
 
 namespace Statevia.Core.Application.Contracts.Services;
@@ -144,6 +145,32 @@ public interface IForkChildExecutionCoordinator
         CancellationToken ct);
 
     /// <summary>
+    /// 子 execution 終端を、呼び出し側のトランザクションの中で <c>execution_branches</c> へ反映し、親へ予約 Resume を enqueue する。
+    /// </summary>
+    /// <remarks>
+    /// <para>子の状態の書き込みと同じトランザクションで親へ知らせたいときに使う（開始できなかった子や、プロセスの停止で中断した子の <c>Failed</c>）。
+    /// 状態の書き込みが巻き戻れば通知も巻き戻るので、子だけが終端で親が待ち続ける状態を作らない。</para>
+    /// <para>分岐が Running のときだけ状態を書く。すでに終端なら状態は変えずに Resume だけを積む。子でない execution では何もしない。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。コミットは呼び出し側が行う。</param>
+    /// <param name="childExecutionId">終端した子 execution。</param>
+    /// <param name="status">子の投影 status（Completed / Failed / Cancelled）。</param>
+    /// <param name="outputJson">子終端 output の JSON（任意）。</param>
+    /// <param name="statesJson">子が完了した <c>states</c> の JSON（任意）。</param>
+    /// <param name="varsJson">子が書いた <c>vars</c> のパスと値の JSON 配列（任意）。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>分岐行があり信号を処理したとき true。非子のとき false。</returns>
+    /// <exception cref="ArgumentException"><paramref name="status"/> が終端でないとき。</exception>
+    Task<bool> NotifyChildTerminalAsync(
+        ICoreUnitOfWork uow,
+        Guid childExecutionId,
+        string status,
+        string? outputJson,
+        string? statesJson,
+        string? varsJson,
+        CancellationToken ct);
+
+    /// <summary>
     /// 親の指定 Fork 到達について <c>execution_branches</c> から Join を再評価する。
     /// </summary>
     /// <param name="parentExecutionId">親 execution。</param>
@@ -176,6 +203,19 @@ public interface IForkChildExecutionCoordinator
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>enqueue が終わると完了するタスク。</returns>
     Task CascadeCancelToRunningChildrenAsync(Guid parentExecutionId, CancellationToken ct);
+
+    /// <summary>
+    /// 呼び出し側のトランザクションの中で、未終端（Running）の子へ Cancel work item を enqueue する。
+    /// </summary>
+    /// <remarks>
+    /// 親を Engine に載せずに終端にするとき（プロセスの停止で中断した親を Failed にするなど）に、親の状態の書き込みと同じトランザクションで使う。
+    /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まると、親は中断として Failed になる一方で子は動き続けるので、ここで止める。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。コミットは呼び出し側が行う。</param>
+    /// <param name="parentExecutionId">親（または中間親）execution。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>enqueue が終わると完了するタスク。</returns>
+    Task CascadeCancelToRunningChildrenAsync(ICoreUnitOfWork uow, Guid parentExecutionId, CancellationToken ct);
 
     /// <summary>
     /// 親 ID へ届いた Wait Resume / PublishEvent を、子の <c>execution_waits</c> へ解決する。

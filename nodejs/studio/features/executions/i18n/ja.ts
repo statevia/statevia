@@ -141,6 +141,8 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
       timeout: "アクションの実行が時間切れになりました。",
       notFound: "アクションが見つからないか、このテナントでは使えません。",
       sandboxNotConfigured: "アクションを隔離して動かす環境が設定されていません。",
+      executionInterrupted:
+        "実行を動かしていたプロセスが止まったため中断しました。途中の状態から続けて動かすことはできません。アクションが外部に副作用を残す場合は、その結果を確かめてから新しい実行を開始してください。",
     },
     trace: {
       startedAt: (formattedInstant: string) => `開始: ${formattedInstant}`,

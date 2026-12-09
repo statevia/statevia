@@ -66,7 +66,7 @@ public sealed class ActionFailureMapperTests
         var failure = ActionFailureMapper.Map(result);
 
         // Assert
-        Assert.Equal(ActionFailureMapper.BindingUnavailableCode, failure.Code);
+        Assert.Equal(NodeFailureCodes.ActionBindingUnavailable, failure.Code);
         Assert.Equal(2, failure.Arguments.Count);
         Assert.Equal("pageSize", failure.Arguments["slot"]);
         Assert.Equal("order-page-size", failure.Arguments["bindingName"]);
@@ -89,7 +89,7 @@ public sealed class ActionFailureMapperTests
         var failure = ActionFailureMapper.Map(result);
 
         // Assert
-        Assert.Equal(ActionFailureMapper.BindingUnavailableCode, failure.Code);
+        Assert.Equal(NodeFailureCodes.ActionBindingUnavailable, failure.Code);
         Assert.Empty(failure.Arguments);
     }
 
@@ -104,7 +104,7 @@ public sealed class ActionFailureMapperTests
         var failure = ActionFailureMapper.Map(result);
 
         // Assert
-        Assert.Equal(ActionFailureMapper.HostBusyCode, failure.Code);
+        Assert.Equal(NodeFailureCodes.ActionHostBusy, failure.Code);
         Assert.Empty(failure.Arguments);
     }
 

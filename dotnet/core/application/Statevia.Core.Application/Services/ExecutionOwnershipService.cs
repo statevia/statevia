@@ -36,15 +36,6 @@ internal sealed class ExecutionOwnershipService(
     /// <summary>Worker が 1 Load を待つときのポーリング間隔。</summary>
     private static readonly TimeSpan LocalExecutionLoadPollInterval = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>実行グラフ JSON のプロパティ名（AwaitLocal の実行中ノード判定用）。</summary>
-    private static class ExecutionGraphJsonProperties
-    {
-        internal const string Nodes = "nodes";
-        internal const string CompletedAt = "completedAt";
-        internal const string StartedAt = "startedAt";
-        internal const string NodeType = "nodeType";
-    }
-
     /// <summary>
     /// Worker セッションの所有を獲得しトラッカーへ登録する。
     /// </summary>
@@ -255,11 +246,8 @@ internal sealed class ExecutionOwnershipService(
                 var nodeType = node.TryGetProperty(ExecutionGraphJsonProperties.NodeType, out var typeEl)
                     ? typeEl.GetString()
                     : null;
-                if (string.Equals(nodeType, "Wait", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(nodeType, "EventWait", StringComparison.OrdinalIgnoreCase))
-                {
+                if (ExecutionGraphJsonProperties.IsWaitNodeType(nodeType))
                     return false;
-                }
 
                 if (node.TryGetProperty(ExecutionGraphJsonProperties.CompletedAt, out var completedAt)
                     && completedAt.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
