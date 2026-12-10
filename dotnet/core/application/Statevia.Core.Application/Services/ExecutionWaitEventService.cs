@@ -247,7 +247,7 @@ internal sealed class ExecutionWaitEventService(
             var match = WaitDeliveryMatcher.MatchResume(activeWaits, nodeId, eventName);
             if (!match.IsMatched)
             {
-                logger.ResumeSkippedWaitNoLongerActive(uuid.Value, tenantId, nodeId, eventName, match.Outcome.ToString());
+                logger.ResumeSkippedWaitNoLongerActive(uuid.Value, tenantId, nodeId, eventName, match.Outcome);
                 return;
             }
         }

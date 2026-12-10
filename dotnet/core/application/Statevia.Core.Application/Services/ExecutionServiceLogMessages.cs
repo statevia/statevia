@@ -571,5 +571,5 @@ internal static partial class ExecutionServiceLogMessages
         Guid tenantId,
         string nodeId,
         string eventName,
-        string skipReason);
+        WaitDeliveryOutcome skipReason);
 }
