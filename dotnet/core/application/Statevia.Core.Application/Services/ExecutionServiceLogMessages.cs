@@ -8,6 +8,11 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 internal static partial class ExecutionServiceLogMessages
 {
+    /// <summary>
+    /// 投影キューの更新用に Engine から投影を組もうとしたが、実行が Engine に載っていなかったので更新を飛ばしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
         EventId = 30001,
         Level = LogLevel.Debug,
@@ -31,6 +36,19 @@ internal static partial class ExecutionServiceLogMessages
             details.DelayMs,
             details.FailureMessage);
 
+    /// <summary>
+    /// Serializable 永続化の衝突で再試行することを記録する実体。
+    /// </summary>
+    /// <remarks>呼び出しは公開の <c>SerializablePersistRetry</c>（<see cref="SerializablePersistRetryDetails"/> を受け取る版）から行う。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="traceId">相関に使うトレース ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="clientEventId">クライアントイベント ID。</param>
+    /// <param name="attempt">何回目の試行か。</param>
+    /// <param name="maxAttempts">試行の上限回数。</param>
+    /// <param name="delayMs">次の試行までの待機時間（ミリ秒）。</param>
+    /// <param name="failureMessage">失敗した例外のメッセージ。</param>
     [LoggerMessage(
         EventId = 30002,
         Level = LogLevel.Information,
@@ -69,6 +87,19 @@ internal static partial class ExecutionServiceLogMessages
             details.ElapsedMs,
             details.ErrorCode);
 
+    /// <summary>
+    /// イベント配送の冪等キー（<c>event_delivery_dedup</c>）の判定を Information で記録する実体。
+    /// </summary>
+    /// <remarks>呼び出しは公開の <c>EventDeliveryDecisionInformation</c>（<see cref="EventDeliveryDecisionDetails"/> を受け取る版）から行う。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="traceId">相関に使うトレース ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="clientEventId">クライアントイベント ID。</param>
+    /// <param name="decision">冪等キーの判定結果。</param>
+    /// <param name="attempt">何回目の試行か。</param>
+    /// <param name="elapsedMs">判定までにかかった時間（ミリ秒）。</param>
+    /// <param name="errorCode">エラーコード。</param>
     [LoggerMessage(
         EventId = 30003,
         Level = LogLevel.Information,
@@ -110,6 +141,20 @@ internal static partial class ExecutionServiceLogMessages
             details.ElapsedMs,
             details.ErrorCode);
 
+    /// <summary>
+    /// イベント配送の冪等キー（<c>event_delivery_dedup</c>）の判定を Warning で記録する実体。
+    /// </summary>
+    /// <remarks>呼び出しは公開の <c>EventDeliveryDecisionWarning</c>（<see cref="EventDeliveryDecisionDetails"/> を受け取る版）から行う。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="ex">記録する例外。</param>
+    /// <param name="traceId">相関に使うトレース ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="clientEventId">クライアントイベント ID。</param>
+    /// <param name="decision">冪等キーの判定結果。</param>
+    /// <param name="attempt">何回目の試行か。</param>
+    /// <param name="elapsedMs">判定までにかかった時間（ミリ秒）。</param>
+    /// <param name="errorCode">エラーコード。</param>
     [LoggerMessage(
         EventId = 30004,
         Level = LogLevel.Warning,
@@ -152,6 +197,20 @@ internal static partial class ExecutionServiceLogMessages
             details.ElapsedMs,
             details.ErrorCode);
 
+    /// <summary>
+    /// イベント配送の冪等キー（<c>event_delivery_dedup</c>）の判定を Error で記録する実体。
+    /// </summary>
+    /// <remarks>呼び出しは公開の <c>EventDeliveryDecisionError</c>（<see cref="EventDeliveryDecisionDetails"/> を受け取る版）から行う。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="ex">記録する例外。</param>
+    /// <param name="traceId">相関に使うトレース ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="clientEventId">クライアントイベント ID。</param>
+    /// <param name="decision">冪等キーの判定結果。</param>
+    /// <param name="attempt">何回目の試行か。</param>
+    /// <param name="elapsedMs">判定までにかかった時間（ミリ秒）。</param>
+    /// <param name="errorCode">エラーコード。</param>
     [LoggerMessage(
         EventId = 30005,
         Level = LogLevel.Error,
@@ -172,60 +231,125 @@ internal static partial class ExecutionServiceLogMessages
         long elapsedMs,
         string errorCode);
 
+    /// <summary>
+    /// 開始の同期処理で永続化される待機に達した実行の checkpoint を保存し、Engine から外した（Unload）ことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30006,
         Level = LogLevel.Information,
         Message = "Persisted runtime checkpoint and unloaded execution after start-sync. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void CheckpointUnloadedAfterStartSync(this ILogger logger, Guid executionId, Guid tenantId);
 
+    /// <summary>
+    /// 永続化される待機があるのに Engine の checkpoint の書き出しが null を返し、checkpoint を保存できなかったことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
     [LoggerMessage(
         EventId = 30007,
         Level = LogLevel.Warning,
         Message = "ExportCheckpoint returned null while durable waits were present. ExecutionId={executionId}")]
     public static partial void ExportCheckpointNullWithDurableWaits(this ILogger logger, string executionId);
 
+    /// <summary>
+    /// Engine に載せたまま checkpoint を保存しようとしたが、Engine の実行 ID が Guid でなかったので保存を飛ばしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="engineExecutionId">Engine に渡した実行 ID（辞書キー）。</param>
     [LoggerMessage(
         EventId = 30008,
         Level = LogLevel.Warning,
         Message = "Skip keep-loaded checkpoint because engine execution id is not a Guid. EngineExecutionId={engineExecutionId}")]
     public static partial void SkipKeepLoadedCheckpointInvalidExecutionId(this ILogger logger, string engineExecutionId);
 
+    /// <summary>
+    /// Engine に載せたままの checkpoint の保存が、所有の世代（<c>owner_generation</c>）の不一致で拒まれたことを記録する。
+    /// </summary>
+    /// <remarks>別の Worker が所有を引き継いだときに起きる。書き込みはしない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
         EventId = 30009,
         Level = LogLevel.Warning,
         Message = "Keep-loaded checkpoint rejected by fencing. ExecutionId={executionId}")]
     public static partial void KeepLoadedCheckpointRejectedByFencing(this ILogger logger, Guid executionId);
 
+    /// <summary>
+    /// 所有を手放すときの Engine からの Unload が例外で失敗したことを記録する。
+    /// </summary>
+    /// <remarks>手放しはベストエフォートで、失敗しても Worker は止めない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">Unload が投げた例外。</param>
+    /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
         EventId = 30010,
         Level = LogLevel.Debug,
         Message = "Unload during abandon. ExecutionId={executionId}")]
     public static partial void UnloadDuringAbandon(this ILogger logger, Exception exception, Guid executionId);
 
+    /// <summary>
+    /// 待機の再開後、待機のノードが完了するのを待ったが時間内に完了しなかったことを記録する。
+    /// </summary>
+    /// <remarks>待つのをやめて処理を続ける。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="nodeId">待機のノード ID。</param>
+    /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
     [LoggerMessage(
         EventId = 30011,
         Level = LogLevel.Warning,
         Message = "Timed out waiting for Wait node to complete. NodeId={nodeId} ExecutionId={executionId}")]
     public static partial void WaitNodeCompletionTimedOut(this ILogger logger, string nodeId, string executionId);
 
+    /// <summary>
+    /// 待機の再開後または物理 Join の完了後に、実行が落ち着くのを待ったが時間内に落ち着かなかったことを記録する。
+    /// </summary>
+    /// <remarks>呼び出しは <c>ExecutionWaitEventService.WaitForEngineQuiescedAfterWaitAsync</c>（待機の再開後）と <c>ExecutionForkJoinCoordinator.WaitForPhysicalJoinSettlementAsync</c>（物理 Join の完了後）の 2 か所。どちらも 10 ミリ秒間隔で最大 200 回待ったあと、待つのをやめて処理を続ける。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
     [LoggerMessage(
         EventId = 30012,
         Level = LogLevel.Warning,
         Message = "Timed out waiting for execution to quiesce after Wait resume. ExecutionId={executionId}")]
     public static partial void WaitResumeQuiesceTimedOut(this ILogger logger, string executionId);
 
+    /// <summary>
+    /// checkpoint を保存して Unload しようとしたが、Engine の実行 ID が Guid でなかったので保存を飛ばしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="engineExecutionId">Engine に渡した実行 ID（辞書キー）。</param>
     [LoggerMessage(
         EventId = 30013,
         Level = LogLevel.Warning,
         Message = "Skip checkpoint persist because engine execution id is not a Guid. EngineExecutionId={engineExecutionId}")]
     public static partial void SkipCheckpointPersistInvalidExecutionId(this ILogger logger, string engineExecutionId);
 
+    /// <summary>
+    /// Engine の checkpoint の書き出しが null を返したので、Unload を飛ばしたことを記録する。
+    /// </summary>
+    /// <remarks>実行が既に Engine から外れているときに起きる。保存の前（何も書かない）と、保存の後の再確認（checkpoint は書き終わっていて、スナップショットが取れたときは投影も書き終わっている。Unload だけ飛ばす）の 2 か所から出る。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
+    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
     [LoggerMessage(
         EventId = 30014,
         Level = LogLevel.Warning,
         Message = "ExportCheckpoint returned null; skip unload. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void ExportCheckpointNullSkipUnload(this ILogger logger, string executionId, string nodeId);
 
+    /// <summary>
+    /// 保存しようとした checkpoint が保存済みのものより古いので、上書きせずに保存と Unload を飛ばしたことを記録する。
+    /// </summary>
+    /// <remarks>古いとみなすのは、保存しようとした checkpoint が終端でなく、ノードが少ないか、保存済みにあった待機が消えて実行中の状態も無いとき。古い断面で新しい待機の状態を消さないための防御。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="storedPendingWaits">保存済みの checkpoint の待機の数。</param>
+    /// <param name="incomingPendingWaits">保存しようとした checkpoint の待機の数。</param>
+    /// <param name="storedNodes">保存済みの checkpoint のノードの数。</param>
+    /// <param name="incomingNodes">保存しようとした checkpoint のノードの数。</param>
     [LoggerMessage(
         EventId = 30015,
         Level = LogLevel.Warning,
@@ -239,6 +363,15 @@ internal static partial class ExecutionServiceLogMessages
         int storedNodes,
         int incomingNodes);
 
+    /// <summary>
+    /// Fork の展開から遅れて届いた保存と Unload の要求のうち、実行が既に Fork の先へ進んでいたので Unload を飛ばしたことを記録する。
+    /// </summary>
+    /// <remarks>遅れた Unload で、待機の登録の前後にある判定を潰さないための防御。保存の前（何も書かない）と、保存の後の再確認（checkpoint は書き終わっていて、スナップショットが取れたときは投影も書き終わっている。Unload だけ飛ばす）の 2 か所から出る。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="forkNodeId">保存を要求した Fork の元ノード ID（種別は Fork に限らず、Start や Wait のこともある）。</param>
+    /// <param name="activeStates">実行中の状態の数。</param>
+    /// <param name="pendingWaits">解消されていない待機の数。</param>
     [LoggerMessage(
         EventId = 30016,
         Level = LogLevel.Information,
@@ -250,6 +383,13 @@ internal static partial class ExecutionServiceLogMessages
         int activeStates,
         int pendingWaits);
 
+    /// <summary>
+    /// Join の後に Unload した実行の checkpoint から、実行グラフのスナップショットと運用の投影を同期したことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="pendingWaits">checkpoint の解消されていない待機の数。</param>
+    /// <param name="checkpointNodes">checkpoint のノードの数。</param>
     [LoggerMessage(
         EventId = 30017,
         Level = LogLevel.Information,
@@ -260,54 +400,111 @@ internal static partial class ExecutionServiceLogMessages
         int pendingWaits,
         int checkpointNodes);
 
+    /// <summary>
+    /// 待機に達した後、または Fork の展開の後の checkpoint の保存で所有の世代の不一致（fencing の喪失）が起き、checkpoint を保存せずに（投影は書いたうえで）Engine から外したことを記録する。
+    /// </summary>
+    /// <remarks>DB の所有の列は変えず、このプロセスの所有と Engine だけを破棄する。別の Worker が正本を持つ。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
         EventId = 30018,
         Level = LogLevel.Warning,
         Message = "Unload after Wait because ownership fencing was lost. NodeId={nodeId} ExecutionId={executionId}")]
     public static partial void UnloadAfterWaitFencingLost(this ILogger logger, string nodeId, Guid executionId);
 
+    /// <summary>
+    /// 待機に達した実行、または Fork を展開した実行の checkpoint を保存し、Engine から外した（Unload）ことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
     [LoggerMessage(
         EventId = 30019,
         Level = LogLevel.Information,
         Message = "Persisted runtime checkpoint and unloaded execution after Wait. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void CheckpointUnloadedAfterWait(this ILogger logger, Guid executionId, string nodeId);
 
+    /// <summary>
+    /// 投影の同期の後で、実行を Engine から外した（Unload）ことを記録する。
+    /// </summary>
+    /// <remarks>書いた投影のステータスが終端なら checkpoint を削除してから外す。<c>Running</c> なら checkpoint を保存してから、所有していないときだけ外す。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
         EventId = 30020,
         Level = LogLevel.Information,
         Message = "Persisted runtime checkpoint and unloaded execution after projection-sync. ExecutionId={executionId}")]
     public static partial void CheckpointUnloadedAfterProjectionSync(this ILogger logger, Guid executionId);
 
+    /// <summary>
+    /// 進まない実行の見張り（no-progress watchdog）が、時間切れの実行を Engine から外したことを記録する。
+    /// </summary>
+    /// <remarks>外す前の checkpoint の保存は、待機か未完了の物理 Join があるときだけ行う。待機があるときは見張りの前に別の経路で保存して外すので、ここで保存するのはほぼ未完了の物理 Join があるときに限られる。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="elapsedMs">進まなかった時間（ミリ秒）。</param>
     [LoggerMessage(
         EventId = 30021,
         Level = LogLevel.Error,
         Message = "No-progress watchdog unloaded execution. ExecutionId={executionId} ElapsedMs={elapsedMs}")]
     public static partial void NoProgressWatchdogUnloaded(this ILogger logger, Guid executionId, long elapsedMs);
 
+    /// <summary>
+    /// Engine に載せる前の実行を、載せずに Cancelled で終えたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30022,
         Level = LogLevel.Information,
         Message = "Terminated unstarted execution as Cancelled without hydrate. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void UnstartedCancelTerminated(this ILogger logger, Guid executionId, Guid tenantId);
 
+    /// <summary>
+    /// キューの開始の work item を、キャンセルを受け付け済みか実行が終端なので何もせずに終えたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30023,
         Level = LogLevel.Information,
         Message = "Skipped queued Start because cancel was already accepted or execution is terminal. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void QueuedStartSkippedAfterCancel(this ILogger logger, Guid executionId, Guid tenantId);
 
+    /// <summary>
+    /// キューの開始の work item を、実行が既に Engine に載ったことがある（実行グラフか checkpoint がある）ので何もせずに終えたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30024,
         Level = LogLevel.Information,
         Message = "Skipped queued Start because execution is already hydrated. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void QueuedStartSkippedAlreadyHydrated(this ILogger logger, Guid executionId, Guid tenantId);
 
+    /// <summary>
+    /// Engine に載せる前の実行を、work item の恒久的な失敗で Failed にしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30025,
         Level = LogLevel.Error,
         Message = "Marked unstarted execution as Failed after a permanent work item failure. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void UnstartedPermanentFailureMarked(this ILogger logger, Guid executionId, Guid tenantId);
 
+    /// <summary>
+    /// 未分類の例外で試行の上限に達したが、実行が既に Engine に載ったことがあるので Failed にせず checkpoint を残したことを記録する。
+    /// </summary>
+    /// <remarks>実行には <c>restartLost</c> を付ける。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30026,
         Level = LogLevel.Warning,
