@@ -249,6 +249,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         var sessionStarted = false;
         var registered = false;
         Guid? tenantId = null;
+        TenantContextState? tenantState = null;
         try
         {
             try
@@ -263,13 +264,14 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 }
 
                 tenantId = tenant.TenantId;
-                var accessor = scopedServices.GetRequiredService<ITenantContextAccessor>();
-                using (accessor.SetContext(new TenantContextState(
+                tenantState = new TenantContextState(
                     tenant.TenantId,
                     tenant.TenantKey,
                     PrincipalId: null,
                     tenant.Lifecycle,
-                    WorkerPermissions)))
+                    WorkerPermissions);
+                var accessor = scopedServices.GetRequiredService<ITenantContextAccessor>();
+                using (accessor.SetContext(tenantState))
                 using (logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = tenant.TenantId }))
                 {
                     executions = scopedServices.GetRequiredService<IExecutionService>();
@@ -328,24 +330,36 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                sessionStarted = await HandleProcessInterruptedAsync(
-                        item,
-                        queue,
-                        executions,
-                        tenantId,
-                        ct)
-                    .ConfigureAwait(false);
+                // テナントの文脈はこの catch に来る前に外れている。割り込んだ Cancel の適用は文脈を要るので、設定し直す。
+                using (tenantState is null
+                           ? null
+                           : scopedServices.GetRequiredService<ITenantContextAccessor>().SetContext(tenantState))
+                {
+                    sessionStarted = await HandleProcessInterruptedAsync(
+                            item,
+                            queue,
+                            executions,
+                            tenantId,
+                            ct)
+                        .ConfigureAwait(false);
+                }
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                await HandleProcessFailureAsync(
-                        item,
-                        queue,
-                        executions,
-                        exception,
-                        tenantId,
-                        ct)
-                    .ConfigureAwait(false);
+                // テナントの文脈はこの catch に来る前に外れている。上限・恒久の失敗の処理は文脈を要るので、設定し直す。
+                using (tenantState is null
+                           ? null
+                           : scopedServices.GetRequiredService<ITenantContextAccessor>().SetContext(tenantState))
+                {
+                    await HandleProcessFailureAsync(
+                            item,
+                            queue,
+                            executions,
+                            exception,
+                            tenantId,
+                            ct)
+                        .ConfigureAwait(false);
+                }
             }
         }
         finally
@@ -467,6 +481,10 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     /// <summary>
     /// 恒久失敗または試行上限なら Complete（Start / Resume は Failed）。それ以外は Release。
     /// </summary>
+    /// <remarks>
+    /// 上限・恒久の失敗の印（<c>MarkUnclassifiedAttemptLimitAsync</c> / <c>MarkUnstartedPermanentFailureAsync</c>）はテナントの文脈を要るので、
+    /// 呼び出し側が文脈を設定してから呼ぶ。文脈が無いと印の処理が例外になり、Complete まで届かず、lease が切れるたびに取り直され続ける。
+    /// </remarks>
     private async Task HandleProcessFailureAsync(
         ExecutionWorkItemRow item,
         IExecutionWorkQueue queue,

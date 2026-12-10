@@ -287,6 +287,45 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(1, executions.MarkUnclassifiedAttemptLimitCalls);
     }
 
+    /// <summary>試行の上限の印は、テナントの文脈を設定し直してから付ける（文脈が無いと印の処理が失敗し、Complete に届かない）。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenAttemptLimitReached_MarksWithinTenantContext()
+    {
+        // Arrange
+        var item = new ExecutionWorkItemRow
+        {
+            WorkItemId = Guid.Parse("b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2"),
+            ExecutionId = Guid.Parse("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"),
+            Kind = ExecutionWorkItemKinds.Resume,
+            Payload = JsonSerializer.Serialize(
+                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Recovery),
+                ExecutionWorkItemPayloadJson.Options),
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 20,
+            CreatedAt = DateTime.UtcNow
+        };
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var tenantContext = new SettableTenantContextAccessor();
+        var executions = new RecordingExecutionService
+        {
+            BeginGenerationToReturn = 1,
+            RecoverException = new InvalidOperationException("transient host error"),
+            TenantContext = tenantContext
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess(), tenantContext);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(() => queue.CompleteCallCount > 0, TimeSpan.FromSeconds(1.5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal([TestTenantIds.T1TenantId], executions.MarkTenantIds.ToArray());
+        Assert.Null(tenantContext.TenantId);
+    }
+
     /// <summary>Resume の恒久 Restore 失敗は載荷済みでも Failed にする。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenResumePermanentRestoreFails_MarksFailed()
@@ -1304,12 +1343,13 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
     private static ServiceProvider BuildProvider(
         IExecutionWorkQueue queue,
         IExecutionService executions,
-        IPlatformDataAccess platform)
+        IPlatformDataAccess platform,
+        ITenantContextAccessor? tenantContext = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(queue);
         services.AddSingleton(platform);
-        services.AddSingleton<ITenantContextAccessor>(new SettableTenantContextAccessor());
+        services.AddSingleton(tenantContext ?? new SettableTenantContextAccessor());
         services.AddSingleton(executions);
         return services.BuildServiceProvider();
     }
@@ -1574,6 +1614,12 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public int AbandonCalls => Volatile.Read(ref _abandonCalls);
         public int MarkUnstartedPermanentFailureCalls => Volatile.Read(ref _markUnstartedPermanentFailureCalls);
         public int MarkUnclassifiedAttemptLimitCalls => Volatile.Read(ref _markUnclassifiedAttemptLimitCalls);
+
+        /// <summary>設定すると、上限・恒久の失敗の印を付けたときのテナント ID を <see cref="MarkTenantIds"/> に残す。</summary>
+        public ITenantContextAccessor? TenantContext { get; set; }
+
+        /// <summary>上限・恒久の失敗の印を付けたときに見えたテナント ID（文脈が無ければ null）。</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<Guid?> MarkTenantIds { get; } = new();
         public Exception? CancelException { get; set; }
         public Exception? ExecuteQueuedStartException { get; set; }
         public bool ExecuteQueuedStartFailOnce { get; set; }
@@ -1680,6 +1726,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             _ = executionId;
             _ = ct;
             Interlocked.Increment(ref _markUnstartedPermanentFailureCalls);
+            if (TenantContext is not null)
+                MarkTenantIds.Enqueue(TenantContext.TenantId);
             return Task.CompletedTask;
         }
 
@@ -1688,6 +1736,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             _ = executionId;
             _ = ct;
             Interlocked.Increment(ref _markUnclassifiedAttemptLimitCalls);
+            if (TenantContext is not null)
+                MarkTenantIds.Enqueue(TenantContext.TenantId);
             return Task.CompletedTask;
         }
 
