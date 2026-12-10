@@ -465,9 +465,14 @@ public sealed class ExecutionServiceTests
             return NextConflictingRow;
         }
 
+        /// <summary>非 null のとき <see cref="SaveAsync"/> がこの例外を投げる（同じキーの同時の要求で一意制約に当たった場面）。</summary>
+        public Exception? SaveException { get; set; }
+
         public async Task SaveAsync(ICoreUnitOfWork uow, CommandDedupRow row, CancellationToken ct)
         {
             _ = uow;
+            if (SaveException is not null)
+                throw SaveException;
             SavedRows.Add(row);
             await Task.Yield(); // async boundary for coverage
         }
@@ -3005,62 +3010,6 @@ public sealed class ExecutionServiceTests
         Assert.Empty(dedupRepo.SavedRows);
     }
 
-    /// <summary>イベント公開でドレインが失敗したとき、エンジン変異へ進まず例外を返す。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenDrainFails_ThrowsAndSkipsEngineMutation()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString("D"),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            GraphJsonToReturn = "{\"nodes\":[]}"
-        };
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = Guid.NewGuid(),
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-        var projectionQueue = new FakeProjectionUpdateQueue
-        {
-            DrainException = new InvalidOperationException("drain failed")
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: new FakeCommandDedupRepository(),
-            engine: engine,
-            display: display,
-            executionRepo: executionRepo,
-            eventStore: new FakeEventStoreRepository(),
-            options: new MakeSutOptions { ProjectionQueue = projectionQueue });
-
-        // Act & Assert
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            sut.PublishEventAsync(idOrUuid: "X", eventName: "Approve", idempotencyKey: null, new CommandRequestContext("POST", "/v1/executions/events"), CancellationToken.None));
-        Assert.Equal(1, projectionQueue.DrainCalls);
-        Assert.Equal(executionId, projectionQueue.LastDrainExecutionId);
-        Assert.Null(engine.PublishEventLastExecutionId);
-    }
-
     /// <summary>解決後に実行行がないとき未検出例外を投げる。</summary>
     [Fact]
     public async Task PublishEventAsync_WhenExecutionMissingAfterResolve_ThrowsNotFoundException()
@@ -3089,71 +3038,6 @@ public sealed class ExecutionServiceTests
         Assert.Null(engine.PublishEventLastName);
     }
 
-    /// <summary>PublishEvent シム条件外の InvalidOperationException は 422（ApiValidationException）に写像する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenEngineRejectsShim_ThrowsApiValidationException()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        const string engineMessage =
-            "PublishEvent requires the active Wait state 'flow.approve.wait' to have exactly one event.";
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = ["flow.approve.wait"],
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            GraphJsonToReturn =
-                """
-                {"nodes":[
-                  {"nodeId":"wait-1","nodeName":"flow.approve.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["approve","reject"]}
-                ]}
-                """,
-            PublishEventExceptionToThrow = new InvalidOperationException(engineMessage)
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: new FakeCommandDedupRepository { NextFindValid = null },
-            engine: engine,
-            display: new FakeDisplayIdService { ResolveResultExecution = executionId },
-            executionRepo: new FakeExecutionRepository
-            {
-                ByIdResult = new ExecutionRow
-                {
-                    ExecutionId = executionId,
-                    TenantId = TestTenantIds.T1TenantId,
-                    DefinitionId = defId,
-                    Status = "Running",
-                    StartedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow,
-                    CancelRequested = false,
-                    RestartLost = false
-                }
-            },
-            eventStore: new FakeEventStoreRepository(),
-            options: new MakeSutOptions { WaitRepo = new FakeExecutionWaitRepository() });
-
-        // Act
-        var ex = await Assert.ThrowsAsync<ApiValidationException>(() =>
-            sut.PublishEventAsync(
-                idOrUuid: "X",
-                eventName: "approve",
-                idempotencyKey: null,
-                new CommandRequestContext("POST", "/v1/executions/events"),
-                CancellationToken.None));
-
-        // Assert
-        Assert.Equal(engineMessage, ex.Message);
-        Assert.IsType<InvalidOperationException>(ex.InnerException);
-    }
-
     /// <summary>ResumeWaitNode の InvalidOperationException は 422（ApiValidationException）に写像する。</summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenEngineRejects_ThrowsApiValidationException()
@@ -3176,7 +3060,7 @@ public sealed class ExecutionServiceTests
             GraphJsonToReturn =
                 """
                 {"nodes":[
-                  {"nodeId":"wait-1","nodeName":"flow.approve.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["approve"]}
+                  {"nodeId":"wait-1","nodeName":"flow.approve.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["approve","reject"]}
                 ]}
                 """,
             ResumeWaitNodeExceptionToThrow = new InvalidOperationException(engineMessage)
@@ -3202,6 +3086,7 @@ public sealed class ExecutionServiceTests
                 }
             },
             eventStore: new FakeEventStoreRepository(),
+            // 実行グラフの待機は reject を許すが、Engine が拒む（照合を通った後の Engine の拒否を 422 に写す）。
             options: new MakeSutOptions { WaitRepo = new FakeExecutionWaitRepository() });
 
         // Act
@@ -3211,350 +3096,12 @@ public sealed class ExecutionServiceTests
                 nodeId: "wait-1",
                 resumeKey: "reject",
                 idempotencyKey: null,
-                new CommandRequestContext("POST", "/v1/executions/X/nodes/wait-1/resume"),
+                new CommandRequestContext("WORKER", "/internal"),
                 CancellationToken.None));
 
         // Assert
         Assert.Equal(engineMessage, ex.Message);
         Assert.IsType<InvalidOperationException>(ex.InnerException);
-    }
-
-    /// <summary>PublishEvent 成功時、発行前の唯一アクティブ Wait nodeId で wait 行を先行削除する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenProceeding_ClearsSoleActiveWaitNodeId()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var waitRepo = new FakeExecutionWaitRepository();
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = ["Ask"],
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            GraphJsonToReturn =
-                """
-                {"nodes":[
-                  {"nodeId":"wait-1","nodeName":"Ask","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","waitKey":"Approve"}
-                ]}
-                """
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: new FakeCommandDedupRepository { NextFindValid = null },
-            engine: engine,
-            display: new FakeDisplayIdService { ResolveResultExecution = executionId },
-            executionRepo: new FakeExecutionRepository
-            {
-                ByIdResult = new ExecutionRow
-                {
-                    ExecutionId = executionId,
-                    TenantId = TestTenantIds.T1TenantId,
-                    DefinitionId = defId,
-                    Status = "Running",
-                    StartedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow,
-                    CancelRequested = false,
-                    RestartLost = false
-                }
-            },
-            eventStore: new FakeEventStoreRepository(),
-            options: new MakeSutOptions { WaitRepo = waitRepo });
-
-        // Act
-        await sut.PublishEventAsync(
-            idOrUuid: "X",
-            eventName: "Approve",
-            idempotencyKey: null,
-            new CommandRequestContext("POST", "/v1/executions/events"),
-            CancellationToken.None);
-
-        // Assert
-        Assert.Single(waitRepo.DeletedByNodeId);
-        Assert.Equal(executionId, waitRepo.DeletedByNodeId[0].ExecutionId);
-        Assert.Equal("wait-1", waitRepo.DeletedByNodeId[0].NodeId);
-    }
-
-    /// <summary>
-    /// 発行前グラフから nodeId を解決できないとき、永続化済みの唯一 wait 行を削除対象にする。
-    /// </summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenGraphResolveFails_ClearsSolePersistedWaitNodeId()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var waitRepo = new FakeExecutionWaitRepository
-        {
-            ListByExecutionIdResult =
-            [
-                new ExecutionWaitRow
-                {
-                    ExecutionId = executionId,
-                    NodeId = "persisted-wait",
-                    WaitKind = ExecutionWaitKind.EventWait,
-                    AllowedEvents = ["Approve"],
-                    CreatedAt = DateTime.UtcNow
-                }
-            ]
-        };
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = ["Ask"],
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            // nodes 欠落で TryResolveSoleActiveWaitNodeId が null になる
-            GraphJsonToReturn = """{"notNodes":[]}"""
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: new FakeCommandDedupRepository { NextFindValid = null },
-            engine: engine,
-            display: new FakeDisplayIdService { ResolveResultExecution = executionId },
-            executionRepo: new FakeExecutionRepository
-            {
-                ByIdResult = new ExecutionRow
-                {
-                    ExecutionId = executionId,
-                    TenantId = TestTenantIds.T1TenantId,
-                    DefinitionId = defId,
-                    Status = "Running",
-                    StartedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow,
-                    CancelRequested = false,
-                    RestartLost = false
-                }
-            },
-            eventStore: new FakeEventStoreRepository(),
-            options: new MakeSutOptions { WaitRepo = waitRepo });
-
-        // Act
-        await sut.PublishEventAsync(
-            idOrUuid: "X",
-            eventName: "Approve",
-            idempotencyKey: null,
-            new CommandRequestContext("POST", "/v1/executions/events"),
-            CancellationToken.None);
-
-        // Assert
-        Assert.Single(waitRepo.DeletedByNodeId);
-        Assert.Equal(executionId, waitRepo.DeletedByNodeId[0].ExecutionId);
-        Assert.Equal("persisted-wait", waitRepo.DeletedByNodeId[0].NodeId);
-    }
-
-    /// <summary>
-    /// 複数 wait 行から削除対象を決めるとき、eventName の前後空白を Trim して照合する。
-    /// </summary>
-    [Fact]
-    public void TryResolveWaitNodeIdToClearFromPersisted_MatchesAllowedEvent_WhenEventNameHasWhitespace()
-    {
-        // Arrange
-        var waits = new List<ExecutionWaitRow>
-        {
-            new()
-            {
-                ExecutionId = Guid.NewGuid(),
-                NodeId = "wait-a",
-                WaitKind = ExecutionWaitKind.EventWait,
-                AllowedEvents = ["approve"],
-                CreatedAt = DateTime.UtcNow
-            },
-            new()
-            {
-                ExecutionId = Guid.NewGuid(),
-                NodeId = "wait-b",
-                WaitKind = ExecutionWaitKind.EventWait,
-                AllowedEvents = ["reject"],
-                CreatedAt = DateTime.UtcNow
-            }
-        };
-
-        // Act
-        var nodeId = ExecutionWaitEventService.TryResolveWaitNodeIdToClearFromPersisted(waits, "  approve  ");
-
-        // Assert
-        Assert.Equal("wait-a", nodeId);
-    }
-
-    /// <summary>イベント公開が通ると通知と投影更新と追記保存まで実施する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenProceeding_UpdatesExecutionAndSnapshot_AppendsEventPublished_AndSavesDedupRow()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var dedupKey = new CommandDedupKey
-        {
-            DedupKey = "k1",
-            Endpoint = "POST /v1/executions/events",
-            IdempotencyKey = "idem"
-        };
-
-        var dedupRepo = new FakeCommandDedupRepository { NextFindValid = null };
-
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = true
-            },
-            GraphJsonToReturn = "{\"nodes\":[]}"
-        };
-
-        var display = new FakeDisplayIdService
-        {
-            ResolveResultExecution = executionId
-        };
-
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository();
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(dedupKey),
-            dedupRepo: dedupRepo,
-            engine: engine,
-            display: display,
-            executionRepo: executionRepo,
-            eventStore: eventStore);
-
-        const string eventName = "Approve";
-
-        // Act
-        await sut.PublishEventAsync(idOrUuid: "X", eventName: eventName, idempotencyKey: "idem", new CommandRequestContext("POST", "/v1/executions/events"), CancellationToken.None);
-
-        // Assert
-        Assert.Equal(executionId.ToString(), engine.PublishEventLastExecutionId);
-        Assert.Equal(eventName, engine.PublishEventLastName);
-        var expectedClientEventId = ClientEventIdResolver.FromIdempotencyKey("idem", new FixedIdGenerator(Guid.NewGuid()));
-        Assert.Equal(expectedClientEventId, engine.PublishEventLastClientEventId);
-
-        Assert.Single(executionRepo.Updates);
-        Assert.Equal(executionId, executionRepo.Updates[0].ExecutionId);
-        Assert.Equal("Failed", executionRepo.Updates[0].Status);
-        Assert.False(executionRepo.Updates[0].CancelRequested);
-        Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
-
-        Assert.Single(eventStore.Appended);
-        Assert.Equal(EventStoreEventType.EventPublished, eventStore.Appended[0].Type);
-        Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
-        Assert.Equal(FixedAuditContext.DefaultOrigin, eventStore.Appended[0].Origin);
-
-        var payload = eventStore.Appended[0].Payload;
-        Assert.NotNull(payload);
-        using var payloadDoc = JsonDocument.Parse(payload);
-        Assert.Equal(TestTenantIds.T1TenantId.ToString("D"), payloadDoc.RootElement.GetProperty("tenantId").GetString());
-        Assert.Equal(eventName, payloadDoc.RootElement.GetProperty("name").GetString());
-
-        Assert.Single(dedupRepo.SavedRows);
-        Assert.Null(dedupRepo.SavedRows[0].RequestHash);
-        Assert.Equal(StatusCodes.Status204NoContent, dedupRepo.SavedRows[0].StatusCode);
-        Assert.Null(dedupRepo.SavedRows[0].ResponseBody);
-        Assert.Equal(dedupKey.DedupKey, dedupRepo.SavedRows[0].DedupKey);
-        Assert.Equal(dedupKey.Endpoint, dedupRepo.SavedRows[0].Endpoint);
-        Assert.Equal(dedupKey.IdempotencyKey, dedupRepo.SavedRows[0].IdempotencyKey);
-    }
-
-    /// <summary>Engine が AlreadyApplied のときも projection を更新し、冪等 event_store 追記が 1 回だけ行われる。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenEngineAlreadyApplied_UpdatesProjection_AndSingleDedupAppend()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var dedupKey = new CommandDedupKey
-        {
-            DedupKey = "k1",
-            Endpoint = "POST /v1/executions/events",
-            IdempotencyKey = "idem"
-        };
-
-        var expectedClientEventId = ClientEventIdResolver.FromIdempotencyKey("idem", new FixedIdGenerator(Guid.NewGuid()));
-
-        var engine = new FakeExecutionEngine
-        {
-            PublishAlreadyAppliedWhenClientEventIdEquals = expectedClientEventId,
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            GraphJsonToReturn = "{\"nodes\":[]}"
-        };
-
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository();
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(dedupKey),
-            dedupRepo: new FakeCommandDedupRepository { NextFindValid = null },
-            engine: engine,
-            display: display,
-            executionRepo: executionRepo,
-            eventStore: eventStore);
-
-        const string eventName = "Approve";
-
-        // Act
-        await sut.PublishEventAsync(idOrUuid: "X", eventName: eventName, idempotencyKey: "idem", new CommandRequestContext("POST", "/v1/executions/events"), CancellationToken.None);
-
-        // Assert
-        Assert.Equal(expectedClientEventId, engine.PublishEventLastClientEventId);
-        Assert.Single(executionRepo.Updates);
-        Assert.Single(eventStore.Appended);
-        Assert.Equal(EventStoreEventType.EventPublished, eventStore.Appended[0].Type);
-        Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
     }
 
     /// <summary>取消で Engine が AlreadyApplied のときも投影更新し、冪等 event_store 追記が 1 回だけ行われる。</summary>
@@ -3623,147 +3170,6 @@ public sealed class ExecutionServiceTests
         Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.WorkflowCancelled, eventStore.Appended[0].Type);
         Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
-    }
-
-    /// <summary>イベント公開時の追記失敗で巻き戻して例外を再送出する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenEventStoreAppendThrows_RollsBackAndRethrows()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var dedupRepo = new FakeCommandDedupRepository { NextFindValid = null };
-
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            GraphJsonToReturn = "{\"nodes\":[]}"
-        };
-
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository
-        {
-            ThrowFromAppendWithDb = new InvalidOperationException("append failed")
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: dedupRepo,
-            engine: engine,
-            display: display,
-            executionRepo: executionRepo,
-            eventStore: eventStore);
-
-        const string eventName = "Approve";
-
-        // Act
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            sut.PublishEventAsync(idOrUuid: "X", eventName: eventName, idempotencyKey: null, new CommandRequestContext("POST", "/v1/executions/events"), CancellationToken.None));
-
-        // Assert
-        Assert.Equal("append failed", ex.Message);
-        Assert.Equal(executionId.ToString(), engine.PublishEventLastExecutionId);
-        Assert.Equal(eventName, engine.PublishEventLastName);
-        Assert.NotNull(engine.PublishEventLastClientEventId);
-        Assert.Empty(eventStore.Appended);
-        Assert.Empty(dedupRepo.SavedRows);
-    }
-
-    /// <summary>event_delivery_dedup が既に APPLIED のとき Engine を呼ばずに終了する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenEventDeliveryAlreadyApplied_SkipsEngine()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var clientEventId = Guid.Parse("550e8400-e29b-41d4-a716-446655440000");
-
-        var eventDedup = new FakeEventDeliveryDedupRepository();
-        var now = DateTime.UtcNow;
-        eventDedup.SeedRow(new EventDeliveryDedupRow
-        {
-            TenantId = TestTenantIds.T1TenantId,
-            ExecutionId = executionId,
-            ClientEventId = clientEventId,
-            BatchId = null,
-            Status = EventDeliveryDedupStatuses.Applied,
-            AcceptedAt = now,
-            AppliedAt = now,
-            ErrorCode = null,
-            UpdatedAt = now
-        });
-
-        var engine = new FakeExecutionEngine();
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = now,
-                UpdatedAt = now,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        using var sqlite = new SqliteTestDatabase();
-        var eventStore = new FakeEventStoreRepository();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = eventStore,
-                EventDeliveryDedup = eventDedup,
-            });
-
-        // Act
-        await sut.PublishEventAsync(idOrUuid: "X",
-            eventName: "Approve",
-            idempotencyKey: clientEventId.ToString(),
-            requestContext: new CommandRequestContext("POST", "/v1/executions/events"),
-            CancellationToken.None);
-
-        // Assert
-        Assert.Null(engine.PublishEventLastName);
-        Assert.Empty(executionRepo.Updates);
-        Assert.Empty(eventStore.Appended);
     }
 
     /// <summary>応答取得で実行識別子を解決できないとき未検出例外を投げる。</summary>
@@ -4103,7 +3509,8 @@ public sealed class ExecutionServiceTests
                 IsCancelled = true,
                 IsFailed = false
             },
-            GraphJsonToReturn = "{\"nodes\":[]}"
+            // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
+            GraphJsonToReturn = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}"""
         };
 
         var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
@@ -4142,7 +3549,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext("POST", "/v1/executions"), CancellationToken.None);
+        await sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext("WORKER", "/internal"), CancellationToken.None);
 
         // Assert
         Assert.Equal(executionId.ToString(), engine.ResumeWaitNodeLastExecutionId);
@@ -4193,7 +3600,8 @@ public sealed class ExecutionServiceTests
                 IsCancelled = true,
                 IsFailed = false
             },
-            GraphJsonToReturn = "{\"nodes\":[]}"
+            // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
+            GraphJsonToReturn = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}"""
         };
 
         var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
@@ -4348,7 +3756,7 @@ public sealed class ExecutionServiceTests
             nodeId: "node-1",
             resumeKey: "go",
             idempotencyKey: null,
-            new CommandRequestContext("POST", "/v1/executions"),
+            new CommandRequestContext("WORKER", "/internal"),
             CancellationToken.None);
 
         Assert.Null(engine.ResumeWaitNodeLastExecutionId);
@@ -4878,269 +4286,6 @@ public sealed class ExecutionServiceTests
         await Assert.ThrowsAsync<NotFoundException>(() => sut.GetExecutionViewAsync(idOrUuid: "X", CancellationToken.None));
     }
 
-    /// <summary>RECEIVED 先行 INSERT が一時障害で失敗したあと再試行で成功する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenInsertReceivedTransientlyFails_RetriesThenSucceeds()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var dedupKey = new CommandDedupKey
-        {
-            DedupKey = "k-retry",
-            Endpoint = "POST /v1/executions/events",
-            IdempotencyKey = "550e8400-e29b-41d4-a716-446655440099"
-        };
-
-        var dedupRepo = new FakeCommandDedupRepository { NextFindValid = null };
-
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            GraphJsonToReturn = "{\"nodes\":[]}"
-        };
-
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository();
-        var flakyEventDelivery = new FlakyThenSuccessEventDeliveryDedupRepository(2, new IOException("transient db"));
-
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(dedupKey),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = dedupRepo,
-                EventStore = eventStore,
-                EventDeliveryDedup = flakyEventDelivery,
-            });
-
-        // Act
-        await sut.PublishEventAsync(idOrUuid: "X",
-            eventName: "Approve",
-            idempotencyKey: dedupKey.IdempotencyKey,
-            requestContext: new CommandRequestContext("POST", "/v1/executions/events"),
-            CancellationToken.None);
-
-        // Assert
-        Assert.Equal(3, flakyEventDelivery.InsertReceivedCallCount);
-        Assert.Single(eventStore.Appended);
-        Assert.Equal(EventStoreEventType.EventPublished, eventStore.Appended[0].Type);
-    }
-
-    /// <summary>RECEIVED 先行 INSERT がキャンセルで失敗したとき再試行しない。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenInsertReceivedCanceled_DoesNotRetry()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var dedupKey = new CommandDedupKey
-        {
-            DedupKey = "k-cancel",
-            Endpoint = "POST /v1/executions/events",
-            IdempotencyKey = "550e8400-e29b-41d4-a716-446655440088"
-        };
-
-        var dedupRepo = new FakeCommandDedupRepository { NextFindValid = null };
-        var engine = new FakeExecutionEngine();
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var flakyEventDelivery = new FlakyThenSuccessEventDeliveryDedupRepository(5, new TaskCanceledException("canceled"));
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(dedupKey),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = dedupRepo,
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = flakyEventDelivery,
-            });
-
-        // Act & Assert
-        await Assert.ThrowsAsync<TaskCanceledException>(() => sut.PublishEventAsync(idOrUuid: "X",
-            eventName: "Approve",
-            idempotencyKey: dedupKey.IdempotencyKey,
-            requestContext: new CommandRequestContext("POST", "/v1/executions/events"),
-            CancellationToken.None));
-
-        Assert.Equal(1, flakyEventDelivery.InsertReceivedCallCount);
-    }
-
-    /// <summary>一時障害が続き最大試行回数に達したとき例外を伝播する。</summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenInsertReceivedTransientExceedsMaxAttempts_Throws()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var dedupKey = new CommandDedupKey
-        {
-            DedupKey = "k-max",
-            Endpoint = "POST /v1/executions/events",
-            IdempotencyKey = "550e8400-e29b-41d4-a716-446655440077"
-        };
-
-        var dedupRepo = new FakeCommandDedupRepository { NextFindValid = null };
-        var engine = new FakeExecutionEngine();
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var flakyEventDelivery = new FlakyThenSuccessEventDeliveryDedupRepository(10, new IOException("always"));
-        var strictRetryOptions = Microsoft.Extensions.Options.Options.Create(
-            new EventDeliveryRetryOptions
-            {
-                MaxAttempts = 3,
-                BaseDelayMs = 0,
-                MaxDelayMs = 1,
-                Jitter = false,
-                MaxTotalBackoffMs = 10_000
-            });
-
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(dedupKey),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = dedupRepo,
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = flakyEventDelivery,
-                EventDeliveryRetryOptions = strictRetryOptions,
-            });
-
-        // Act & Assert
-        await Assert.ThrowsAsync<IOException>(() => sut.PublishEventAsync(
-            idOrUuid: "X",
-            eventName: "Approve",
-            idempotencyKey: dedupKey.IdempotencyKey,
-            requestContext: new CommandRequestContext("POST", "/v1/executions/events"),
-            CancellationToken.None));
-
-        Assert.Equal(3, flakyEventDelivery.InsertReceivedCallCount);
-    }
-
-    /// <summary>
-    /// エンジンにインスタンスが無く投影が Running のとき、API 再起動喪失として引数例外（HTTP 422）を投げる。
-    /// </summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenEngineRuntimeMissing_AndExecutionRunning_ThrowsArgumentException()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var engine = new FakeExecutionEngine();
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: new FakeCommandDedupRepository(),
-            engine: engine,
-            display: display,
-            executionRepo: executionRepo,
-            eventStore: new FakeEventStoreRepository());
-
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
-            sut.PublishEventAsync(
-                idOrUuid: "X",
-                eventName: "Approve",
-                idempotencyKey: null,
-                requestContext: new CommandRequestContext("POST", "/v1/executions/events"),
-                CancellationToken.None));
-
-        Assert.Contains("not loaded in this API process", ex.Message, StringComparison.Ordinal);
-        Assert.Null(engine.PublishEventLastExecutionId);
-    }
-
     /// <summary>
     /// エンジン未載荷かつ checkpoint が seed `{}` の Running は、未 Start として hydrate せず Cancelled 終端する。
     /// </summary>
@@ -5235,54 +4380,6 @@ public sealed class ExecutionServiceTests
         Assert.Contains(eventStore.Appended, e => e.Type == EventStoreEventType.WorkflowCancelled);
         Assert.Contains(executionId, workQueue.CompletedStartExecutionIds);
         Assert.DoesNotContain(workQueue.Items, item => item.Kind == ExecutionWorkItemKinds.Start);
-    }
-
-    /// <summary>
-    /// エンジンにインスタンスが無く投影が終了済みのとき、終了後コマンド拒否として引数例外（HTTP 422）を投げる。
-    /// </summary>
-    [Fact]
-    public async Task PublishEventAsync_WhenEngineRuntimeMissing_AndExecutionCompleted_ThrowsArgumentException()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-
-        var engine = new FakeExecutionEngine();
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Completed",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var sut = MakeSut(
-            dedupService: new FakeCommandDedupService(null),
-            dedupRepo: new FakeCommandDedupRepository(),
-            engine: engine,
-            display: display,
-            executionRepo: executionRepo,
-            eventStore: new FakeEventStoreRepository());
-
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
-            sut.PublishEventAsync(
-                idOrUuid: "X",
-                eventName: "Approve",
-                idempotencyKey: null,
-                requestContext: new CommandRequestContext("POST", "/v1/executions/events"),
-                CancellationToken.None));
-
-        Assert.Contains("terminal state", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Null(engine.PublishEventLastExecutionId);
     }
 
     /// <summary>定義 ID は解決できるが行が無いとき未検出例外を投げる。</summary>
@@ -5856,7 +4953,8 @@ public sealed class ExecutionServiceTests
             checkpointService,
             forkJoin,
             auditContext,
-            forkChildCoordinator);
+            forkChildCoordinator,
+            workQueue ?? new CapturingWorkQueue());
         var ownershipSessions = new ExecutionOwnershipService(
             engine,
             checkpointStoreResolved,
@@ -6499,6 +5597,313 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Equal(1, engine.ImportCheckpointCalls);
         Assert.NotEmpty(executionRepo.Updates);
+    }
+
+    /// <summary>HTTP の再開・イベント送信の受け付けを確かめる場面（実行 1 つ、待機の行、work queue、command_dedup）。</summary>
+    private sealed record WaitAcceptScenario(
+        IExecutionService Sut,
+        Guid ExecutionId,
+        FakeExecutionEngine Engine,
+        CapturingWorkQueue WorkQueue,
+        FakeCommandDedupRepository Dedup,
+        FakeEventStoreRepository EventStore);
+
+    /// <summary>受け付けの場面を組み立てる。</summary>
+    private static WaitAcceptScenario BuildWaitAcceptScenario(
+        SqliteTestDatabase sqlite,
+        IReadOnlyList<ExecutionWaitRow> waits,
+        string status = ExecutionProjectionStatuses.Running,
+        CommandDedupKey? dedupKey = null,
+        Action<ExecutionRow, int>? onGetById = null)
+    {
+        var executionId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var engine = new FakeExecutionEngine();
+        var workQueue = new CapturingWorkQueue();
+        var dedupRepo = new FakeCommandDedupRepository();
+        var eventStore = new FakeEventStoreRepository();
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = new FakeDisplayIdService { ResolveResultExecution = executionId },
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.Parse("33333333-3333-3333-3333-333333333333")),
+                DedupService = new FakeCommandDedupService(dedupKey),
+                Executions = new FakeExecutionRepository
+                {
+                    ByIdResult = new ExecutionRow
+                    {
+                        ExecutionId = executionId,
+                        TenantId = TestTenantIds.T1TenantId,
+                        DefinitionId = Guid.NewGuid(),
+                        DefinitionVersionId = Guid.NewGuid(),
+                        Status = status,
+                        StartedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    },
+                    OnGetById = onGetById
+                },
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
+                Dedup = dedupRepo,
+                EventStore = eventStore,
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                WorkQueue = workQueue,
+                WaitRepo = new FakeExecutionWaitRepository { ListByExecutionIdResult = waits }
+            });
+        return new WaitAcceptScenario(sut, executionId, engine, workQueue, dedupRepo, eventStore);
+    }
+
+    /// <summary>受け付けの場面で使う待機の行。</summary>
+    private static ExecutionWaitRow AcceptWait(string nodeId, params string[] allowedEvents) => new()
+    {
+        ExecutionId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+        NodeId = nodeId,
+        WaitKind = ExecutionWaitKind.EventWait,
+        AllowedEvents = allowedEvents
+    };
+
+    /// <summary>積んだ Resume の work item の payload を読む。</summary>
+    private static ExecutionResumeWorkItemPayload ReadResumePayload(ExecutionWorkItemRow item) =>
+        JsonSerializer.Deserialize<ExecutionResumeWorkItemPayload>(item.Payload, ExecutionWorkItemPayloadJson.Options)!;
+
+    /// <summary>HTTP の再開は、Engine を載せずに Resume の work item を積み、受け付けた Actor を写す。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenHttpAndWaitMatches_EnqueuesResumeWithoutEngine()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-1", "Approve")]);
+
+        // Act
+        await scenario.Sut.ResumeNodeAsync(
+            "X",
+            "wait-1",
+            "approve",
+            idempotencyKey: "idem-1",
+            new CommandRequestContext("POST", "/v1/executions/X/nodes/wait-1/resume"),
+            CancellationToken.None);
+
+        // Assert
+        var item = Assert.Single(scenario.WorkQueue.Items);
+        Assert.Equal(ExecutionWorkItemKinds.Resume, item.Kind);
+        Assert.Equal(scenario.ExecutionId, item.ExecutionId);
+        Assert.Equal(
+            new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, "wait-1", "Approve"),
+            ReadResumePayload(item));
+        Assert.Equal(FixedAuditContext.DefaultOrigin.Actor.Id, item.ActorId);
+        Assert.Equal(FixedAuditContext.DefaultOrigin.CorrelationId, item.CorrelationId);
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
+    /// <summary>HTTP の再開で待機が無いときは 422 にし、積まず、冪等キーも記録しない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenHttpAndWaitIsMissing_ThrowsValidationWithoutEnqueue()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedupKey = new CommandDedupKey { DedupKey = "k", Endpoint = "POST /resume", IdempotencyKey = "idem" };
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-2", "Approve")], dedupKey: dedupKey);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<ApiValidationException>(() => scenario.Sut.ResumeNodeAsync(
+            "X",
+            "wait-1",
+            "Approve",
+            idempotencyKey: "idem",
+            new CommandRequestContext("POST", "/v1/executions/X/nodes/wait-1/resume"),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Contains("wait-1", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(scenario.WorkQueue.Items);
+        Assert.Empty(scenario.Dedup.SavedRows);
+    }
+
+    /// <summary>終端の確認の後、照合までのあいだに実行が終端して待機が消えたら、遅い再開と同じく例外にせず、積まない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenHttpAndExecutionBecomesTerminalBeforeMatch_ReturnsWithoutEnqueue()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildWaitAcceptScenario(
+            sqlite,
+            [],
+            onGetById: (row, calls) =>
+            {
+                if (calls >= 2)
+                    row.Status = ExecutionProjectionStatuses.Completed;
+            });
+
+        // Act
+        await scenario.Sut.ResumeNodeAsync(
+            "X",
+            "wait-1",
+            "Approve",
+            idempotencyKey: null,
+            new CommandRequestContext("POST", "/v1/executions/X/nodes/wait-1/resume"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.WorkQueue.Items);
+    }
+
+    /// <summary>同じ冪等キーの要求が同時に届き、command_dedup の一意制約に当たったら、受け付け済みとして例外にしない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenHttpDedupInsertConflicts_ReturnsAsAccepted()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedupKey = new CommandDedupKey { DedupKey = "k", Endpoint = "POST /resume", IdempotencyKey = "idem" };
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-1", "Approve")], dedupKey: dedupKey);
+        scenario.Dedup.SaveException = new DbUpdateException(
+            "dup",
+            new Npgsql.PostgresException(
+                messageText: "duplicate key",
+                severity: "ERROR",
+                invariantSeverity: "ERROR",
+                sqlState: "23505"));
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => scenario.Sut.ResumeNodeAsync(
+            "X",
+            "wait-1",
+            "Approve",
+            idempotencyKey: "idem",
+            new CommandRequestContext("POST", "/v1/executions/X/nodes/wait-1/resume"),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Empty(scenario.WorkQueue.Items);
+    }
+
+    /// <summary>HTTP の再開で冪等キーがあれば、work item と同じトランザクションで command_dedup を記録する。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenHttpWithIdempotencyKey_SavesDedupAndEnqueues()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedupKey = new CommandDedupKey { DedupKey = "k", Endpoint = "POST /resume", IdempotencyKey = "idem" };
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-1", "Approve")], dedupKey: dedupKey);
+
+        // Act
+        await scenario.Sut.ResumeNodeAsync(
+            "X",
+            "wait-1",
+            "Approve",
+            idempotencyKey: "idem",
+            new CommandRequestContext("POST", "/v1/executions/X/nodes/wait-1/resume"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Single(scenario.WorkQueue.Items);
+        var saved = Assert.Single(scenario.Dedup.SavedRows);
+        Assert.Equal("k", saved.DedupKey);
+    }
+
+    /// <summary>HTTP のイベント送信は、唯一の待機と許可イベントに照合して Resume の work item を積む。</summary>
+    [Fact]
+    public async Task PublishEventAsync_WhenHttpAndSoleWaitMatches_EnqueuesResumeForThatWait()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-1", "Go")]);
+
+        // Act
+        await scenario.Sut.PublishEventAsync(
+            "X",
+            " go ",
+            idempotencyKey: null,
+            new CommandRequestContext("POST", "/v1/executions/X/events"),
+            CancellationToken.None);
+
+        // Assert
+        var item = Assert.Single(scenario.WorkQueue.Items);
+        Assert.Equal(
+            new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, "wait-1", "Go"),
+            ReadResumePayload(item));
+        Assert.Null(scenario.Engine.PublishEventLastName);
+    }
+
+    /// <summary>HTTP のイベント送信で待機が複数あるときは、互換の条件の外として 422 にし、積まない。</summary>
+    [Fact]
+    public async Task PublishEventAsync_WhenHttpAndMultipleWaits_ThrowsValidationWithoutEnqueue()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-1", "Go"), AcceptWait("wait-2", "Go")]);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<ApiValidationException>(() => scenario.Sut.PublishEventAsync(
+            "X",
+            "Go",
+            idempotencyKey: null,
+            new CommandRequestContext("POST", "/v1/executions/X/events"),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Contains("exactly one active Wait node", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(scenario.WorkQueue.Items);
+    }
+
+    /// <summary>HTTP のイベント送信で実行がすでに終端なら、再開とそろえて 204 で何もしない。</summary>
+    [Fact]
+    public async Task PublishEventAsync_WhenHttpAndExecutionTerminal_ReturnsWithoutEnqueue()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildWaitAcceptScenario(sqlite, [], status: ExecutionProjectionStatuses.Completed);
+
+        // Act
+        await scenario.Sut.PublishEventAsync(
+            "X",
+            "Go",
+            idempotencyKey: null,
+            new CommandRequestContext("POST", "/v1/executions/X/events"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.WorkQueue.Items);
+        Assert.Null(scenario.Engine.PublishEventLastName);
+    }
+
+    /// <summary>Worker が Resume を適用する直前に、載せた実行の実行グラフで待機がもう解消済みなら、再開せず、記録も残さず、例外にせずに終える。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenWorkerAndWaitNoLongerActive_SkipsWithoutResumeOrRecords()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildWaitAcceptScenario(sqlite, [AcceptWait("wait-1", "Approve")]);
+        // 待機の行は残っているが、載せた Engine の実行グラフでは wait-1 はもう解消済み（wait-2 で止まっている）。
+        scenario.Engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = scenario.ExecutionId.ToString(),
+            WorkflowName = "wf",
+            ActiveStates = ["flow.wait2"],
+            IsCompleted = false,
+            IsCancelled = false,
+            IsFailed = false
+        };
+        scenario.Engine.GraphJsonToReturn =
+            """{"nodes":[{"nodeId":"wait-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","completedAt":"2026-05-26T00:00:01Z","allowedEvents":["Approve"]},{"nodeId":"wait-2","nodeName":"flow.wait2","nodeType":"Wait","startedAt":"2026-05-26T00:00:01Z","allowedEvents":["Approve"]}]}""";
+
+        // Act
+        await scenario.Sut.ResumeNodeAsync(
+            "X",
+            "wait-1",
+            "Approve",
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Empty(scenario.EventStore.Appended);
+        Assert.Empty(scenario.WorkQueue.Items);
     }
 
     /// <summary>HTTP Cancel + 冪等キーで Cancel enqueue 時に dedup を保存する。</summary>

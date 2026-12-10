@@ -126,6 +126,16 @@ internal static class ExecutionOperationalProjectionSync
         ExtractDurableWaits(Guid.Empty, graphJson, DateTime.UtcNow, PresenceCheckIdGenerator.Instance).Count > 0;
 
     /// <summary>
+    /// グラフ JSON の未完了の durable Wait（許可イベント付き）を、待機の行の形で返す（永続化しない）。
+    /// </summary>
+    /// <remarks>Worker が <c>Resume</c> を適用する直前に、checkpoint から載せた Engine の実行グラフで待機を照合するのに使う。</remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="graphJson">実行グラフ JSON。</param>
+    /// <returns>未完了の durable Wait。グラフを読めなければ空。</returns>
+    internal static IReadOnlyList<ExecutionWaitRow> ListActiveDurableWaits(Guid executionId, string graphJson) =>
+        ExtractDurableWaits(executionId, graphJson, DateTime.UtcNow, PresenceCheckIdGenerator.Instance);
+
+    /// <summary>
     /// 未完了 Wait ノードから durable wait 行を構築する。
     /// </summary>
     /// <remarks>
