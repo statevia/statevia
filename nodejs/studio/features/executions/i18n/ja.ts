@@ -57,8 +57,8 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
     },
     toasts: {
       cancelAccepted: "キャンセルを受け付けました。",
-      publishAccepted: "イベントを送信しました。",
-      resumeAccepted: "再開を受け付けました。",
+      publishAccepted: "イベントの送信を受け付けました。反映まで少しかかることがあります。",
+      resumeAccepted: "再開を受け付けました。反映まで少しかかることがあります。",
     },
     replayDisabledReason: "リプレイ表示中は実行できません",
 

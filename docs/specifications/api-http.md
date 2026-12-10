@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.53 |
-| 更新日 | 2026-12-08 |
+| Version | 1.54 |
+| 更新日 | 2026-12-10 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.54（2026-12-10）**: §3.9 イベント送信と §3.10 ノード再開の 204 を「受け付け」に変えた。永続化した待機と照合して Worker へ積み、Engine での適用は Worker が行う。終端済みの実行へのイベント送信は 422 から 204 に変わった。Engine 未ロードかつ checkpoint 無しの 422 は HTTP では返らない。
 
 **Version 1.53（2026-12-08）**: `POST /v1/projects`、`POST /v1/definitions`、`POST /v1/definitions/{definitionId}/restore`、`POST /v1/schedules` は、テナント内の件数がテナント上限に達していると **422**（`TENANT_LIMIT_EXCEEDED`）を返す。上書きの無いテナントの上限は Project 200 件、定義 2000 件、定期実行 500 件。
 
@@ -592,11 +594,12 @@ Request:
 - **用途**: Wait 再開の **互換シム**（正本は §3.10）。アクティブ Wait が **1 ノード**かつ許可イベントが **1 件**で、`name` がそのイベントと一致するときのみ成功。それ以外は **422**（[execution/wait-cancel.md](execution/wait-cancel.md)）。
 - 並列分岐の子 execution に待機があるときは、`name` に当てはまる子の待機が **1 件**だけならその子へ振り替える。当てはまる待機が **0 件**（親にも子にも無い）または子で **複数**のときは **422**（`VALIDATION_ERROR`）。`message` は原因の説明（例: `PublishEvent requires exactly one active Wait node (found 0).`、`Ambiguous Wait delivery …`）。
 - 振り替え先の解決は、指定した実行への認可（下記の mutation 認可、Project の所属、実行リソース許可）の **後** に行う。認可を通らない呼び出し元には、子の待機の件数によらず 404 / 403 を返し、上の 422 は返さない。振り替えた先の子でも同じ認可を行う。
-- **X-Idempotency-Key**: 任意だが推奨。再送・重複排除の扱いはキャンセルと同様（`command_dedup` + `event_delivery_dedup` / `client_event_id`）。
-- Response: 204 No Content。
+- **X-Idempotency-Key**: 任意だが推奨。同じキーの再送は `command_dedup` で受け付け済みとして 204 を返し、もう一度積まない。
+- 実行がすでに終端なら **204**（何もしない。§3.10 の遅い Resume と同じ）。
+- Response: 204 No Content。204 は **受け付けた** ことを表す。照合を通った待機への再開を Worker へ積み、Engine での適用は Worker が行う。応答の直後には待機がまだ残って見えることがある。
 - mutation 認可のあと、実行の定義が属する Project に Live で executor 以上の所属を要求する。未所属は **404**、Reader は **403**（`PROJECT_ACCESS_DENIED`）。Owner でも開始時の所属では決めない。
 - User と ServiceAccount は、所属のあと Live の実行リソース許可を見る（§3.10 の再開と同じ）。外れていれば **403**（`RESOURCE_GRANT_DENIED`）。Snapshot の許可キーでは決めない。
-- HTTP が同期で Engine へ適用するため、非終端なのに Engine 未ロードかつ runtime checkpoint が無い場合は **422**（`ArgumentException`。データ連携契約のセクション7）。Cancel は受理のみなので、この 422 は起きない（§3.8）。
+- 照合は永続化した待機で行い、Engine を載せない。Worker は適用の直前に照合し直し、待機がもう無ければ何もせずに終える（[execution/wait-cancel.md](execution/wait-cancel.md)）。
 
 ### 3.10 ノード再開（Wait 正本）
 
@@ -612,14 +615,13 @@ Request（JSON）:
 
 - **`resumeKey`**: 必須。Wait の **許可イベント名**（`allowedEvents` / `WaitEventRouteTable` のキー）。ASCII 識別子（1〜64）。空白のみ・非 ASCII は 422。
 - **`nodeId`**: パス上の実行グラフノード ID（待機中 Wait）。
-- Engine `ResumeWaitNode` を呼び、許可外・非アクティブ・不明ノードは **422**。
+- 永続化した待機と照合し、許可外・非アクティブ・不明ノードは **422**。照合を通れば Worker へ積み、Engine の `ResumeWaitNode` は Worker が呼ぶ。
 - mutation 認可のあと、実行の定義が属する Project に Live で executor 以上の所属を要求する。未所属は **404**、Reader は **403**（`PROJECT_ACCESS_DENIED`）。Owner でも開始時の所属では決めない。
 - User と ServiceAccount は、所属のあと Live の実行リソース許可を見る。外れていれば **403**（`RESOURCE_GRANT_DENIED`）。終端より先に判定する。Snapshot の許可キーでは決めない。
 - 並列分岐の子 execution の待機への振り替え（§3.9 と同じ）は、ここまでの認可の **後** に行う。振り替えた先の子でも同じ認可を行う。
 - 実行がすでに終端（HTTP の `COMPLETED` / `FAILED` / `CANCELED`。投影の `Completed` / `Failed` / `Cancelled`）なら **204**（遅い Resume。hydrate しない）。
-- 非終端なのに Engine 未ロードかつ runtime checkpoint が無い場合は **422**（従来どおり）。
-- **X-Idempotency-Key**: 任意だが推奨（キャンセル・イベント発行と同様の冪等・配送抑止）。
-- Response: 204 No Content。404 は実行未存在。詳細は `docs/specifications/data-integration.md` §7。
+- **X-Idempotency-Key**: 任意だが推奨（§3.9 と同じく、同じキーの再送はもう一度積まない）。
+- Response: 204 No Content。204 は **受け付けた** ことを表す（§3.9 と同じ）。404 は実行未存在。詳細は `docs/specifications/data-integration.md` §7。
 
 ### 3.11 集合配送（Subscribe）
 

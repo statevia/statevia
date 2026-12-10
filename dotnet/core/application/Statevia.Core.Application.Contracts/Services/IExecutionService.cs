@@ -143,7 +143,11 @@ public interface IExecutionService
     /// <returns>タイムラインのイベントを返すタスク。</returns>
     Task<ExecutionEventsResponseDto> ListEventsAsync(string idOrUuid, long afterSeq, int limit, CancellationToken ct);
 
-    /// <summary>Wait ノードを <paramref name="resumeKey"/> で再開する（内部でイベント発行）。</summary>
+    /// <summary>Wait ノードを <paramref name="resumeKey"/> で再開する。</summary>
+    /// <remarks>
+    /// HTTP の文脈では受け付けだけを行う: 永続化した待機と照合し、<c>Resume</c>（<c>mode=event</c>）の work item を積んで戻る。照合できなければ 422。
+    /// Worker の文脈では Engine に適用する。適用の直前に待機がもう無ければ、何もせずに戻る。
+    /// </remarks>
     /// <param name="idOrUuid">表示用 ID または UUID の文字列。</param>
     /// <param name="nodeId">ノード ID。</param>
     /// <param name="resumeKey">再開に使うイベント名。null ならノードの待機から決める。</param>
@@ -183,7 +187,11 @@ public interface IExecutionService
         CommandRequestContext requestContext,
         CancellationToken ct);
 
-    /// <summary>名前付きイベントをエンジンへ発行する。</summary>
+    /// <summary>イベント送信（非推奨の互換の経路）を受け付ける。</summary>
+    /// <remarks>
+    /// アクティブな待機がちょうど 1 つで、許可イベントがちょうど 1 つで、名前が一致するときだけ、その待機への <c>Resume</c> の work item を積む。
+    /// それ以外は 422。終端済みの実行には何もしない。Engine は載せない（適用は Worker）。
+    /// </remarks>
     /// <param name="idOrUuid">表示用 ID または UUID の文字列。</param>
     /// <param name="eventName">発行するイベント名。</param>
     /// <param name="idempotencyKey">冪等キー。null なら冪等にしない。</param>

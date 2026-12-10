@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.6 |
-| 更新日 | 2026-12-09 |
+| Version | 1.7 |
+| 更新日 | 2026-12-10 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.7（2026-12-10）**: HTTP の再開・イベント送信を受け付けたログ（`30028`）と、Worker が照合の外れた `Resume` を何もせずに終えたログ（`30029`）を足す。キー `NodeId` / `EventName` / `SkipReason` を足す。
 
 **Version 1.6（2026-12-09）**: プロセスの停止で中断した実行を `Failed` にしたログ（`30027`、Warning）と、キー `InterruptedNodeCount` / `GraphReadable` を足す。`StateName` と `FailureCode` をこのログでも使う。
 
@@ -150,6 +152,9 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
 | ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`）。HTTP の `error.code` とは別 |
 | 中断したノード数 | `InterruptedNodeCount` | Application（Worker） | プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）。失敗理由を残したノードの数。ノードの完了と次の開始のあいだで止まったときは 0 |
+| 待機のノード ID | `NodeId` | Application | 再開を受け付けたログ（`30028`）と、照合の外れた `Resume` を終えたログ（`30029`）。work item が指した待機のノード |
+| イベント名 | `EventName` | Application | 同じログ（`30028` / `30029`）。再開のイベント名。利用者が定義した名前で、値は機密ではない |
+| 照合が外れた理由 | `SkipReason` | Application（Worker） | 照合の外れた `Resume` を終えたログ（`30029`）。`WaitNotActive`（待機が無い・解消済み）/ `EventNotAllowed` |
 | 実行グラフを読めたか | `GraphReadable` | Application（Worker） | 同じログ（`30027`）。`false` のときは実行グラフを書き換えずに `Failed` にした（ノードに失敗理由は付かない） |
 | 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更、テナント上限による作成の拒否 | 監査。平文・ハッシュは出さない |
 | 操作対象ユーザー | `TargetUserId` | 管理者パスワード更新 | `users.user_id` |

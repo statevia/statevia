@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.13 |
-| 更新日 | 2026-12-09 |
+| Version | 1.6.0 |
+| 更新日 | 2026-12-10 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [fork-join.md](fork-join.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
 
 ---
@@ -21,6 +21,8 @@
 - **禁止**: 利用者向け文書に `exit` 語彙を出さない。
 
 ---
+
+**Version 1.6.0（2026-12-10）**: HTTP の再開（`POST …/nodes/{nodeId}/resume`）とイベント送信（`POST …/events`）を「受け付け」に変えた。永続化した待機と照合して `Resume`（`mode=event`）の work item を積み、204 を返す。Engine での適用は Worker が行い、Service API が止まっても実行は残らない。Worker は適用の直前に照合をやり直し、待機がもう無ければ何もせずに終える。終端済みの実行へのイベント送信は 422 から 204 に変わった。
 
 **Version 1.5.13（2026-12-09）**: HTTP の再開（`POST …/nodes/{nodeId}/resume`・`POST …/events`）の後は Service API のプロセスが所有なしで実行を動かすこと、Service API が止まると実行が Running のまま残ること（既知の制約）を書いた。
 
@@ -41,11 +43,11 @@ Wait は定義の許可イベントのいずれかが発生するまで状態実
 - 各 Wait は一度だけ再開できます。
 - **定義**: `wait.events`（states）または nodes の `events`。コンパイル結果は **`WaitEventRouteTable`**。
 - **再開正本**: Engine `ResumeWaitNode(executionId, nodeId, eventName)`。`EventProvider` はノード単位の `WaitForEventAsync` / `Resume`。
-- **耐久配送**: `execution_work_items` の `Resume`（`mode=event`）は worker が checkpoint を hydrate した上でこの再開正本を呼び出す。HTTP Resume（`POST …/nodes/{nodeId}/resume`）と互換シム（`POST …/events`）は当面、同じ正本を Service API のプロセスで同期呼び出しし、その後の状態も Service API が checkpoint の所有なしで動かす。**既知の制約**: その途中で Service API のプロセスが止まると、引き継ぐ仕組みが無く、実行は Running のまま残る（キャンセルで終端にできる）。work item（集合配送 `POST /v1/events`・DelayWait・子の終端）で再開した実行は、所有の lease が切れた後に recovery で引き継がれる（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Worker は Start / Resume をプロセス内 `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで同時に claim し、Cancel は独立ループで処理する。未完了 item が無い Claim は EXISTS のみ（空 UPDATE なし）。poll 間隔は 1 秒。処理中は work item / checkpoint 所有の lease を heartbeat 延長する。非 Wait Running が無い無進捗が `NoProgressTimeout`（既定 10 分）を超えたら Unload して work item を Complete する（長い Action は対象外）。プロセス死亡時は heartbeat 停止後に checkpoint `lease_until` 切れを Scheduler が検知し、`Resume mode=recovery` で再割当する。投影キューはグローバル直列のままなので、Worker 並列でも投影は遅延し得る。
+- **耐久配送**: `execution_work_items` の `Resume`（`mode=event`）は worker が checkpoint を hydrate した上でこの再開正本を呼び出す。HTTP Resume（`POST …/nodes/{nodeId}/resume`）と互換シム（`POST …/events`）も、受け付けの時点で永続化した待機（`execution_waits`）と照合し、同じ `Resume`（`mode=event`）の work item を積んで 204 を返す（Engine は載せない）。204 は「受け付けた」を表し、応答の直後には待機がまだ残って見えることがある（Worker の poll 間隔の範囲で反映される）。冪等キー（`X-Idempotency-Key`）の記録と work item の追加は 1 つのトランザクションで行う。冪等キーは work item に写さない（Action の途中で Worker が止まった後に取り直した同じ work item を、適用済みとして終えないため）。受け付けた Actor と相関 ID は work item に写し、Worker が `EventPublished` に残す。Worker は適用の直前に、checkpoint から載せた実行グラフで待機を照合し直し、指す待機がもう無い（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）ときは、`EventPublished` も残さずに work item を終える（再試行しない、実行を失敗にしない）。照合を checkpoint で行うのは、待機の行が適用した時点で消える一方、Action の途中で Worker が止まると checkpoint は待機の位置のままで、取り直した同じ work item で待機から再開し直すためである。どの入口で再開しても、その後の実行は Worker が所有つきで動かし、Worker が止まれば所有の lease が切れた後に recovery で引き継がれる（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Worker は Start / Resume をプロセス内 `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで同時に claim し、Cancel は独立ループで処理する。未完了 item が無い Claim は EXISTS のみ（空 UPDATE なし）。poll 間隔は 1 秒。処理中は work item / checkpoint 所有の lease を heartbeat 延長する。非 Wait Running が無い無進捗が `NoProgressTimeout`（既定 10 分）を超えたら Unload して work item を Complete する（長い Action は対象外）。プロセス死亡時は heartbeat 停止後に checkpoint `lease_until` 切れを Scheduler が検知し、`Resume mode=recovery` で再割当する。投影キューはグローバル直列のままなので、Worker 並列でも投影は遅延し得る。
 - **checkpoint**: ステップ完了ごとに runtime checkpoint を更新する。durable Wait 到達時は waits 投影・checkpoint 保存のうえ Engine から Unload し所有を解放する（suspend 通知でも同処理）。Unload は進行中 Wait を `ExecutionUnloadException` で打ち切り、ノードは未完了のまま残す。`ExportCheckpoint` が null でも、既に Persist した waits / subscriptions を空や `Cancelled` 終端で消してはならない。終端では不要な checkpoint を破棄する。
 - **DelayWait**: 期限到達時は `Resume mode=event` を enqueue し、`eventName` は固定の `statevia.event.delay.completed`（`ExecutionWaitEventNames.DelayCompleted`）。`allowed_events` の先頭要素は使わない。
-- **許可外イベント・非アクティブ Wait・不明 nodeId**: 422（`InvalidOperationException` → API `ApiValidationException`）。
-- **遅い Resume**: 投影がすでに終端（Completed / Failed / Cancelled）なら 204（hydrate しない）。非終端で Engine 未ロードかつ checkpoint なしは 422。
+- **許可外イベント・非アクティブ Wait・不明 nodeId**: 422（`ApiValidationException`）。HTTP では受け付けの時点で、永続化した待機と照合して返す（Engine の判定と同じ条件: ノード ID は大文字・小文字を区別せず、イベント名は前後の空白を落として大文字・小文字を区別しない）。
+- **遅い Resume**: 投影がすでに終端（Completed / Failed / Cancelled）なら 204（hydrate しない、積まない）。イベント送信も同じく 204。HTTP は checkpoint を見ないので、checkpoint が無い不整合は Worker の適用の失敗になる（試行の上限の後に `restartLost`）。
 - **FSM の事実**: 待機解消後に状態実行が正常終了すると、JoinTracker 等へ渡す事実は **`Completed`**。次状態の解決は **イベント名 + route table**（[fsm.md](fsm.md)）。
 - **遷移先**: Engine は `EventProvider` で再開したイベント名をノードごとに記録し、Wait の完了時にそのイベント名で route table を引く。Engine 単体で Wait の状態を自前の `IState` で書く場合も、`ctx.Events.WaitForEventAsync(ctx.NodeId, …)` で待てば、output は業務の値でよい（`{ event }` を返す必要はない）。checkpoint の復元で、完了済みの Wait の遷移をやり直すときは、記録済み output の `event` を引く。
 - **遷移先が決まらないとき**: 再開イベントが分からない（状態がイベントを待たずに完了した）、またはイベントが route table に無いときは、実行を Failed にしてログ（EventId 50021）を残す。
@@ -53,11 +55,11 @@ Wait は定義の許可イベントのいずれかが発生するまで状態実
 
 ### PublishEvent 互換シム
 
-`POST /v1/executions/{id}/events`（Engine `PublishEvent`）は **非推奨の互換経路**である。
+`POST /v1/executions/{id}/events` は **非推奨の互換経路**である。条件を満たせば、その待機への再開（`nodeId` + 唯一の許可イベント）として受け付ける。
 
 | 条件 | 結果 |
 | --- | --- |
-| アクティブ Wait がちょうど 1 ノード、かつ許可イベントがちょうど 1 件、かつ `name` がそのイベントと一致 | `ResumeWaitNode` 相当で再開 |
+| アクティブ Wait がちょうど 1 ノード、かつ許可イベントがちょうど 1 件、かつ `name` がそのイベントと一致 | その待機への `Resume` の work item を積んで 204（適用は Worker の `ResumeWaitNode` 相当） |
 | 上記以外（複数 Wait / 複数 events / イベント不一致 等） | **422** |
 
 Fork 並列 Wait や複数イベント Wait では必ず Resume（nodeId + eventName）を使う。

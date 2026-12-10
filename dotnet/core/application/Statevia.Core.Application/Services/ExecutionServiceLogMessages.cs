@@ -534,4 +534,42 @@ internal static partial class ExecutionServiceLogMessages
         string stateName,
         string failureCode,
         bool graphReadable);
+
+    /// <summary>HTTP の再開・イベント送信を受け付け、<c>Resume</c> の work item を積んだことを記録する。</summary>
+    /// <remarks>適用（Engine で待機を解消すること）は Worker が後で行う。イベント送信では、照合した待機のノード ID と許可イベントの表記を出す。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="nodeId">再開する待機のノード ID。</param>
+    /// <param name="eventName">再開のイベント名。</param>
+    [LoggerMessage(
+        EventId = 30028,
+        Level = LogLevel.Information,
+        Message = "Accepted wait resume and enqueued a Resume work item. ExecutionId={executionId} TenantId={tenantId} NodeId={nodeId} EventName={eventName}")]
+    public static partial void WaitMutationAccepted(
+        this ILogger logger,
+        Guid executionId,
+        Guid tenantId,
+        string nodeId,
+        string eventName);
+
+    /// <summary>Worker が <c>Resume</c> の work item を適用する直前に、checkpoint から載せた実行に指す待機がもう無かったので何もせずに終えたことを記録する。</summary>
+    /// <remarks>受け付けてから適用するまでに待機が解消された（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。再試行せず、実行を失敗にせず、<c>EventPublished</c> も残さない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="nodeId">work item が指した待機のノード ID。</param>
+    /// <param name="eventName">work item のイベント名。</param>
+    /// <param name="skipReason">照合が外れた理由（<c>WaitNotActive</c> / <c>EventNotAllowed</c>）。</param>
+    [LoggerMessage(
+        EventId = 30029,
+        Level = LogLevel.Information,
+        Message = "Skipped Resume because it no longer matches an active wait. ExecutionId={executionId} TenantId={tenantId} NodeId={nodeId} EventName={eventName} SkipReason={skipReason}")]
+    public static partial void ResumeSkippedWaitNoLongerActive(
+        this ILogger logger,
+        Guid executionId,
+        Guid tenantId,
+        string nodeId,
+        string eventName,
+        WaitDeliveryOutcome skipReason);
 }

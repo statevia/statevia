@@ -242,7 +242,8 @@ public class ExecutionsController : ControllerBase
         return NoContent();
     }
 
-    /// <summary>POST /v1/executions/{executionId}/nodes/{nodeId}/resume — body: { "resumeKey": "..." }。PublishEvent と同様。X-Idempotency-Key で冪等。</summary>
+    /// <summary>POST /v1/executions/{executionId}/nodes/{nodeId}/resume — body: { "resumeKey": "..." }。再開を受け付け、Worker が適用する。X-Idempotency-Key で冪等。</summary>
+    /// <remarks>204 は「受け付けた」で、応答の直後には待機がまだ残って見えることがある。待機と照合できなければ 422。</remarks>
     /// <param name="executionId">Execution の表示用 ID または UUID の文字列。</param>
     /// <param name="nodeId">Wait ノード ID。</param>
     /// <param name="body">要求の本文。</param>
@@ -275,7 +276,8 @@ public class ExecutionsController : ControllerBase
         return NoContent();
     }
 
-    /// <summary>POST /v1/executions/{executionId}/events — body: { "name": "Approve" }。Engine.PublishEvent(executionId, eventName)。X-Idempotency-Key で冪等。X-Tenant-Id でスコープ。</summary>
+    /// <summary>POST /v1/executions/{executionId}/events — body: { "name": "Approve" }。唯一の待機への再開として受け付け、Worker が適用する。X-Idempotency-Key で冪等。X-Tenant-Id でスコープ。</summary>
+    /// <remarks>204 は「受け付けた」。互換の条件の外（待機が複数、許可イベントが複数、名前の不一致）は 422。終端済みの実行には 204。</remarks>
     /// <param name="executionId">Execution の表示用 ID または UUID の文字列。</param>
     /// <param name="body">要求の本文。</param>
     /// <param name="idempotencyKey"><c>X-Idempotency-Key</c> の値。無ければ冪等にしない。</param>

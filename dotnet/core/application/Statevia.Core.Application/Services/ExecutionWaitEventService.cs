@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
@@ -10,6 +11,9 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para><see cref="ExecutionService"/> Facade から委譲される。投影がすでに終端の遅い Resume は 204（hydrate しない）。</para>
+/// <para>HTTP の再開・イベント送信は「受け付け」だけを行う: 認可・子の待機への振り替え・永続化した待機（<c>execution_waits</c>）との照合のあと、
+/// <c>Resume</c>（<c>mode=event</c>）の work item を積んで戻る（Engine を載せない）。Engine で待機を解消する「適用」は、Worker がその work item を取って行う。
+/// 受け付けで照合できなければ、今と同じ 422 を返す。Service API が止まっても、適用の後の実行は Worker が所有つきで動かすので引き継がれる。</para>
 /// <para>物理子終端 <c>child.completed</c> の Join 再評価は <see cref="ExecutionForkJoinCoordinator"/> へ委譲する。</para>
 /// <para>checkpoint 寿命の破棄判定は <see cref="ExecutionCheckpointService"/> を利用する。</para>
 /// </remarks>
@@ -34,6 +38,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="forkJoin">親 Physical Join 再評価。</param>
 /// <param name="auditContext">EventPublished に残す Actor と相関 ID の決定。</param>
 /// <param name="forkChildCoordinator">Fork 子 Wait 配送（任意）。</param>
+/// <param name="workQueue">HTTP の再開・イベント送信を受け付けて積む work queue。HTTP の文脈では必須。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -59,14 +64,19 @@ internal sealed class ExecutionWaitEventService(
     ExecutionCheckpointService checkpoints,
     ExecutionForkJoinCoordinator forkJoin,
     IAuditContext auditContext,
-    IForkChildExecutionCoordinator? forkChildCoordinator = null)
+    IForkChildExecutionCoordinator? forkChildCoordinator = null,
+    IExecutionWorkQueue? workQueue = null)
 {
     /// <summary>HTTP 204 No Content。</summary>
     private const int HttpStatus204NoContent = 204;
 
+    /// <summary>Worker が Engine 操作に付ける要求の文脈のメソッド名（<c>ExecutionWorkItemWorkerHostedService</c> と同じ）。</summary>
+    private const string WorkerCommandMethod = "WORKER";
+
     /// <summary>
-    /// 名前付きイベントを Engine へ発行し、投影・Wait clear・delivery / dedup を永続化する。
+    /// イベント送信（<c>POST …/events</c>、非推奨の互換の経路）を受け付ける。永続化した待機と互換の条件で照合し、<c>Resume</c> の work item を積む。
     /// </summary>
+    /// <remarks>Engine は載せない。適用は Worker が <see cref="ResumeNodeAsync"/> で行う。終端済みの実行へは 204（積まない）。Worker からは呼ばない。</remarks>
     /// <param name="idOrUuid">表示 ID または UUID。</param>
     /// <param name="eventName">イベント名。</param>
     /// <param name="idempotencyKey">冪等キー（任意）。</param>
@@ -120,181 +130,24 @@ internal sealed class ExecutionWaitEventService(
             return;
         }
 
-        await projection.DrainAsync(uuid.Value, ct).ConfigureAwait(false);
-
-        var clientEventId = ClientEventIdResolver.FromIdempotencyKey(idempotencyKey, idGenerator);
-
-        if (await idempotency.TryBeginEventDeliveryOrAbortIfAlreadyAppliedAsync(uuid.Value, clientEventId, ct).ConfigureAwait(false))
+        // 終端済みへの遅いイベント送信は、再開とそろえて 204（積まない）。
+        if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
 
-        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
-
-        // PublishEvent 復帰時点ではグラフ上の Wait 完了が未反映になり得るため、発行前の nodeId で先行削除する。
-        // グラフ解析失敗時は永続化済み wait 行からフォールバック解決する（Applied 時のみ）。
-        var engineId = uuid.Value.ToString();
-        var prePublishGraphJson = engine.ExportExecutionGraph(engineId);
-
-        // PublishEvent シム条件外（複数 Wait / 複数 events 等）は設計どおり 422。
-        var publishApply = InvokeEngineWaitMutation(
-            () => engine.PublishEvent(engineId, eventName, clientEventId));
-        var skipEventAppend = publishApply.IsAlreadyApplied;
-        var nodeIdToClearFromGraph = publishApply.IsApplied
-            ? TryResolveSoleActiveWaitNodeId(prePublishGraphJson)
-            : null;
-        await AwaitEngineReadyAfterWaitClearAsync(
-                engineId,
-                publishApply.IsApplied ? nodeIdToClearFromGraph : null,
+        await AcceptWaitMutationAsync(
+                execution,
+                nodeId: null,
+                eventName,
+                dedupKey,
+                auditOrigin,
                 ct)
             .ConfigureAwait(false);
-
-        var (pubStatus, pubCancel, pubGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
-        var publishedPayload = JsonSerializer.Serialize(
-            new { tenantId, name = eventName },
-            JsonSerializerProfiles.CamelCase);
-
-        await mutationPersistence.ExecuteSerializableWithRetryAsync(
-            tenantId,
-            uuid.Value,
-            clientEventId,
-            async (uow, ctInner) =>
-            {
-                var nodeIdToClear = await ResolvePublishNodeIdToClearAsync(
-                        uow,
-                        uuid.Value,
-                        publishApply.IsApplied,
-                        nodeIdToClearFromGraph,
-                        eventName,
-                        ctInner)
-                    .ConfigureAwait(false);
-
-                await executions
-                    .UpdateExecutionAndSnapshotAsync(uow, uuid.Value, pubStatus, pubCancel, pubGraphJson, ctInner)
-                    .ConfigureAwait(false);
-                await projection.SyncOperationalProjectionAsync(
-                        uow,
-                        uuid.Value,
-                        tenantId,
-                        pubStatus,
-                        pubGraphJson,
-                        nodeIdToClear,
-                        ctInner)
-                    .ConfigureAwait(false);
-                await AppendEventPublishedAsync(
-                        uow,
-                        uuid.Value,
-                        clientEventId,
-                        publishedPayload,
-                        skipEventAppend,
-                        auditOrigin,
-                        ctInner)
-                    .ConfigureAwait(false);
-
-                if (dedupKey is { } saveKey)
-                {
-                    var now = DateTime.UtcNow;
-                    await dedup.SaveAsync(
-                        uow,
-                        new CommandDedupRow
-                        {
-                            DedupKey = saveKey.DedupKey,
-                            Endpoint = saveKey.Endpoint,
-                            IdempotencyKey = saveKey.IdempotencyKey,
-                            RequestHash = null,
-                            StatusCode = HttpStatus204NoContent,
-                            ResponseBody = null,
-                            CreatedAt = now,
-                            ExpiresAt = now.AddHours(24)
-                        },
-                        ctInner).ConfigureAwait(false);
-                }
-
-                var nowUtc = DateTime.UtcNow;
-                await eventDeliveryDedup.TryUpdateStatusAsync(
-                    uow,
-                    tenantId,
-                    uuid.Value,
-                    clientEventId,
-                    new EventDeliveryDedupStatusUpdate(
-                        EventDeliveryDedupStatuses.Applied,
-                        nowUtc,
-                        AppliedAt: nowUtc,
-                        ErrorCode: null),
-                    ctInner).ConfigureAwait(false);
-            },
-            ct).ConfigureAwait(false);
-
-        // 永続化中に進んだ Engine 完了を取りこぼさない（中間 RUNNING 上書きの保険）。
-        if (publishApply.IsApplied)
-            await projection.EnqueueAsync(uuid.Value, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Publish / Resume で Wait を消したあと、完了と後続 quiesce を待つ。
-    /// </summary>
-    private async Task AwaitEngineReadyAfterWaitClearAsync(
-        string engineId,
-        string? nodeIdToClear,
-        CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(nodeIdToClear))
-            return;
-
-        await WaitForEngineWaitNodeCompletedAsync(engineId, nodeIdToClear, ct).ConfigureAwait(false);
-        // Wait 完了直後の中間グラフ（次 Task RUNNING）を永続化すると完了投影を上書きし固着する。
-        await WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// グラフ解決できなかった場合に永続 wait 行から削除対象 nodeId を補完する。
-    /// </summary>
-    private async Task<string?> ResolvePublishNodeIdToClearAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        bool publishApplied,
-        string? nodeIdFromGraph,
-        string eventName,
-        CancellationToken ct)
-    {
-        if (!publishApplied || !string.IsNullOrWhiteSpace(nodeIdFromGraph))
-            return nodeIdFromGraph;
-
-        var persistedWaits = await executionWaits
-            .ListByExecutionIdAsync(uow, executionId, ct)
-            .ConfigureAwait(false);
-        return TryResolveWaitNodeIdToClearFromPersisted(persistedWaits, eventName);
-    }
-
-    /// <summary>EventPublished を通常 append または clientEvent 冪等 append する。</summary>
-    private async Task AppendEventPublishedAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        Guid clientEventId,
-        string publishedPayload,
-        bool skipEventAppend,
-        AuditOrigin auditOrigin,
-        CancellationToken ct)
-    {
-        if (!skipEventAppend)
-        {
-            await eventStore
-                .AppendAsync(uow, executionId, EventStoreEventType.EventPublished, publishedPayload, auditOrigin, ct)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        await eventStore.TryAppendIfAbsentByClientEventAsync(
-            uow,
-            executionId,
-            clientEventId,
-            EventStoreEventType.EventPublished,
-            publishedPayload,
-            auditOrigin,
-            ct).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Wait ノードを Resume する。子 Wait リダイレクトと <c>child.completed</c> Join コールバックを含む。
     /// </summary>
+    /// <remarks>HTTP の文脈では受け付けだけを行い（<c>Resume</c> の work item を積む）、Worker の文脈で Engine に適用する。</remarks>
     /// <param name="idOrUuid">表示 ID または UUID。</param>
     /// <param name="nodeId">Wait ノード ID。</param>
     /// <param name="resumeKey">Resume イベント名。</param>
@@ -357,6 +210,19 @@ internal sealed class ExecutionWaitEventService(
         if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
 
+        if (IsHttpRequest(requestContext))
+        {
+            await AcceptWaitMutationAsync(
+                    execution,
+                    nodeId,
+                    eventName,
+                    dedupKey,
+                    auditOrigin,
+                    ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
         await projection.DrainAsync(uuid.Value, ct).ConfigureAwait(false);
 
         execution = await executor.ExecuteReadOnlyAsync(
@@ -366,6 +232,25 @@ internal sealed class ExecutionWaitEventService(
             throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
         if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
+
+        // 受け付けてから適用するまでに待機が解消されることがある（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。
+        // 照合が外れたら、配送の判定も EventPublished も残さずに終える（例外にすると再試行され、上限まで Worker の枠をふさぐ）。
+        // 照合は、checkpoint から載せた Engine の実行グラフ（止まった後に再開し直す起点）で行う。待機の行は適用した時点で消えるが、
+        // Action の途中で Worker が止まると checkpoint は待機の位置のままなので、取り直した同じ work item で待機から再開し直す必要がある。
+        // 物理子終端の予約イベントは待機を持たないので照合しない。
+        if (!string.Equals(eventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal))
+        {
+            await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
+            var activeWaits = ExecutionOperationalProjectionSync.ListActiveDurableWaits(
+                uuid.Value,
+                engine.ExportExecutionGraph(uuid.Value.ToString()));
+            var match = WaitDeliveryMatcher.MatchResume(activeWaits, nodeId, eventName);
+            if (!match.IsMatched)
+            {
+                logger.ResumeSkippedWaitNoLongerActive(uuid.Value, tenantId, nodeId, eventName, match.Outcome);
+                return;
+            }
+        }
 
         var clientEventId = ClientEventIdResolver.FromIdempotencyKey(idempotencyKey, idGenerator);
 
@@ -422,6 +307,122 @@ internal sealed class ExecutionWaitEventService(
 
         // 永続化中に進んだ Engine 完了を取りこぼさない（中間 RUNNING 上書きの保険）。
         await projection.EnqueueAsync(uuid.Value, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Worker 以外（HTTP）からの要求か。HTTP の要求は受け付けだけを行い、適用は Worker に任せる。</summary>
+    private static bool IsHttpRequest(CommandRequestContext requestContext) =>
+        !string.Equals(requestContext.Method, WorkerCommandMethod, StringComparison.Ordinal);
+
+    /// <summary>
+    /// HTTP の再開・イベント送信を受け付ける。永続化した待機と照合し、<c>Resume</c>（<c>mode=event</c>）の work item を積む。
+    /// </summary>
+    /// <remarks>
+    /// <para>照合は <see cref="WaitDeliveryMatcher"/> で行い、外れたら 422（<see cref="ApiValidationException"/>）にして何も書かない。
+    /// <paramref name="nodeId"/> が null のときはイベント送信の互換の条件で照合し、照合した待機のノード ID と許可イベントの表記を積む。</para>
+    /// <para>冪等キーの記録（<c>command_dedup</c>）と work item の追加は 1 つのトランザクションで書く。冪等キーは work item に写さない:
+    /// 写すと、Action の途中で Worker が止まった後に取り直した同じ work item を「適用済み」として終えてしまい、checkpoint の待機から再開し直せない。
+    /// 二重の適用は、Worker が適用の直前に checkpoint から載せた実行グラフで待機を照合して防ぐ。受け付けた Actor と相関 ID は work item の列に写し、Worker が <c>EventPublished</c> に残す。</para>
+    /// </remarks>
+    /// <param name="execution">認可と振り替えを済ませた実行行（終端でない）。</param>
+    /// <param name="nodeId">再開する待機のノード ID。イベント送信では null。</param>
+    /// <param name="eventName">再開・送信のイベント名。</param>
+    /// <param name="dedupKey">command_dedup のキー（冪等キーが無いときは null）。</param>
+    /// <param name="auditOrigin">受け付けた操作の Actor と相関 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <exception cref="ApiValidationException">永続化した待機と照合できないとき（422）。照合の時点で実行が終端していれば例外にせず、積まずに戻る。同じ冪等キーの同時の要求で一意制約に当たったときも、受け付け済みとして戻る。</exception>
+    /// <exception cref="InvalidOperationException">work queue が登録されていないとき。</exception>
+    private async Task AcceptWaitMutationAsync(
+        ExecutionRow execution,
+        string? nodeId,
+        string eventName,
+        CommandDedupKey? dedupKey,
+        AuditOrigin auditOrigin,
+        CancellationToken ct)
+    {
+        var queue = workQueue
+            ?? throw new InvalidOperationException("A work queue is required to accept wait resumes over HTTP.");
+        WaitDeliveryMatch? accepted;
+        try
+        {
+            accepted = await executor.ExecuteReadCommittedAsync(
+                async (uow, innerCt) =>
+                {
+                    var waits = await executionWaits.ListByExecutionIdAsync(uow, execution.ExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    var match = nodeId is null
+                        ? WaitDeliveryMatcher.MatchPublish(waits, eventName)
+                        : WaitDeliveryMatcher.MatchResume(waits, nodeId, eventName);
+                    if (!match.IsMatched)
+                    {
+                        // 終端の確認の後、ここまでのあいだに実行が終端して待機が消えたなら、遅い再開と同じく 204 にする。
+                        var current = await executions.GetByIdAsync(uow, execution.TenantId, execution.ExecutionId, innerCt)
+                            .ConfigureAwait(false);
+                        if (current is not null && ExecutionProjectionStatuses.IsTerminal(current.Status))
+                            return null;
+
+                        throw new ApiValidationException(match.Message!);
+                    }
+
+                    var now = DateTime.UtcNow;
+                    if (dedupKey is { } saveKey)
+                    {
+                        await dedup.SaveAsync(
+                            uow,
+                            new CommandDedupRow
+                            {
+                                DedupKey = saveKey.DedupKey,
+                                Endpoint = saveKey.Endpoint,
+                                IdempotencyKey = saveKey.IdempotencyKey,
+                                RequestHash = null,
+                                StatusCode = HttpStatus204NoContent,
+                                ResponseBody = null,
+                                CreatedAt = now,
+                                ExpiresAt = now.AddHours(24)
+                            },
+                            innerCt).ConfigureAwait(false);
+                    }
+
+                    await queue.EnqueueAsync(
+                        uow,
+                        new ExecutionWorkItemRow
+                        {
+                            WorkItemId = idGenerator.NewSequentialGuid(),
+                            ExecutionId = execution.ExecutionId,
+                            Kind = ExecutionWorkItemKinds.Resume,
+                            Payload = JsonSerializer.Serialize(
+                                new ExecutionResumeWorkItemPayload(
+                                    ExecutionResumeWorkItemModes.Event,
+                                    match.NodeId,
+                                    match.EventName),
+                                ExecutionWorkItemPayloadJson.Options),
+                            AvailableAt = now,
+                            Attempts = 0,
+                            CreatedAt = now,
+                            ActorKind = auditOrigin.Actor.Kind,
+                            ActorId = auditOrigin.Actor.Id,
+                            CorrelationId = auditOrigin.CorrelationId
+                        },
+                        innerCt).ConfigureAwait(false);
+                    return match;
+                },
+                ct)
+                .ConfigureAwait(false);
+        }
+        catch (DbUpdateException exception)
+            when (dedupKey is not null && EventDeliveryRetryPolicy.IsUniqueConstraintViolation(exception))
+        {
+            // 同じ冪等キーの要求が同時に届き、先にコミットした側が受け付けた。後の側は受け付け済みとして 204 にする。
+            return;
+        }
+
+        if (accepted is null)
+            return;
+
+        logger.WaitMutationAccepted(
+            execution.ExecutionId,
+            execution.TenantId,
+            accepted.NodeId ?? string.Empty,
+            accepted.EventName ?? string.Empty);
     }
 
     /// <summary>Wait Resume 後の投影・checkpoint・event_store・dedup 永続化入力。</summary>
@@ -807,26 +808,6 @@ internal sealed class ExecutionWaitEventService(
     /// <summary>
     /// Engine Wait 操作の <see cref="InvalidOperationException"/> を API 422 に写像する。
     /// </summary>
-    /// <remarks>
-    /// PublishEvent シム条件外・Resume の許可外イベントなどは Engine が
-    /// <see cref="InvalidOperationException"/> を投げる。クライアント向けには
-    /// <see cref="ApiValidationException"/>（422）へ変換する。
-    /// </remarks>
-    private static T InvokeEngineWaitMutation<T>(Func<T> action)
-    {
-        try
-        {
-            return action();
-        }
-        catch (InvalidOperationException ex)
-        {
-            throw new ApiValidationException(ex.Message, ex);
-        }
-    }
-
-    /// <summary>
-    /// Engine Wait 操作の <see cref="InvalidOperationException"/> を API 422 に写像する。
-    /// </summary>
     private static void InvokeEngineWaitMutation(Action action)
     {
         try
@@ -838,150 +819,4 @@ internal sealed class ExecutionWaitEventService(
             throw new ApiValidationException(ex.Message, ex);
         }
     }
-
-    /// <summary>
-    /// PublishEvent シム用。グラフ上の未完了 Wait がちょうど 1 件ならその nodeId を返す。
-    /// </summary>
-    /// <remarks>
-    /// Engine の <c>PublishEvent</c> は単一アクティブ Wait のみ許可する。投影同期では
-    /// 復帰直後にグラフ完了が遅延し得るため、発行前に取得した nodeId で wait 行を先行削除する。
-    /// </remarks>
-    /// <param name="graphJson"><see cref="IExecutionEngine.ExportExecutionGraph"/> の JSON。</param>
-    /// <returns>唯一のアクティブ Wait の nodeId。0 件または 2 件以上なら null。</returns>
-    private static string? TryResolveSoleActiveWaitNodeId(string graphJson)
-    {
-        if (string.IsNullOrWhiteSpace(graphJson))
-            return null;
-
-        try
-        {
-            using var doc = JsonDocument.Parse(graphJson);
-            if (!doc.RootElement.TryGetProperty(ExecutionGraphJsonProperties.Nodes, out var nodes)
-                || nodes.ValueKind != JsonValueKind.Array)
-            {
-                return null;
-            }
-
-            return FindSoleActiveWaitNodeId(nodes);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>nodes 配列から唯一の未完了 Wait nodeId を返す（0 件または複数は null）。</summary>
-    private static string? FindSoleActiveWaitNodeId(JsonElement nodes)
-    {
-        string? soleNodeId = null;
-        foreach (var node in nodes.EnumerateArray())
-        {
-            if (!TryGetActiveWaitNodeId(node, out var nodeId))
-                continue;
-
-            if (soleNodeId is not null)
-                return null;
-
-            soleNodeId = nodeId;
-        }
-
-        return soleNodeId;
-    }
-
-    /// <summary>未完了 Wait ノードなら nodeId を取り出す。</summary>
-    /// <remarks>
-    /// 許可イベント未設定の Wait は durable wait 投影対象外のため除外する
-    ///（<c>allowedEvents</c> または互換の <c>waitKey</c> が必要）。
-    /// </remarks>
-    private static bool TryGetActiveWaitNodeId(JsonElement node, out string? nodeId)
-    {
-        nodeId = null;
-        if (!node.TryGetProperty(ExecutionGraphJsonProperties.NodeType, out var nodeType)
-            || !string.Equals(nodeType.GetString(), "Wait", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (node.TryGetProperty(ExecutionGraphJsonProperties.CompletedAt, out var completedAt)
-            && completedAt.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
-        {
-            return false;
-        }
-
-        if (!HasConfiguredWaitEvents(node))
-            return false;
-
-        if (!node.TryGetProperty(ExecutionGraphJsonProperties.NodeId, out var nodeIdElement))
-            return false;
-
-        var value = nodeIdElement.GetString();
-        if (string.IsNullOrWhiteSpace(value))
-            return false;
-
-        nodeId = value;
-        return true;
-    }
-
-    /// <summary>
-    /// グラフ JSON の Wait ノードに許可イベント設定があるか
-    ///（<c>allowedEvents</c> 優先、なければ非空の <c>waitKey</c>）。
-    /// </summary>
-    private static bool HasConfiguredWaitEvents(JsonElement node)
-    {
-        if (node.TryGetProperty("allowedEvents", out var allowedEvents)
-            && allowedEvents.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var entry in allowedEvents.EnumerateArray())
-            {
-                if (entry.ValueKind == JsonValueKind.String
-                    && !string.IsNullOrWhiteSpace(entry.GetString()))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return node.TryGetProperty("waitKey", out var waitKey)
-            && waitKey.ValueKind == JsonValueKind.String
-            && !string.IsNullOrWhiteSpace(waitKey.GetString());
-    }
-
-    /// <summary>
-    /// グラフから nodeId を解決できないときのフォールバック。永続化済み wait から削除対象を決める。
-    /// </summary>
-    /// <param name="waits">当該 execution の wait 行。</param>
-    /// <param name="eventName">Publish したイベント名（前後空白は Trim して照合）。</param>
-    /// <returns>
-    /// wait が 1 件ならその nodeId。複数なら <paramref name="eventName"/> を許可する行がちょうど 1 件のときその nodeId。
-    /// それ以外は null。
-    /// </returns>
-    internal static string? TryResolveWaitNodeIdToClearFromPersisted(
-        IReadOnlyList<ExecutionWaitRow> waits,
-        string eventName)
-    {
-        if (waits.Count == 0)
-            return null;
-
-        if (waits.Count == 1)
-            return waits[0].NodeId;
-
-        // AllowedEvents は投影時に Trim 済み。Publish 側の前後空白とも揃える。
-        var normalizedEventName = eventName.Trim();
-        string? soleMatchingNodeId = null;
-        foreach (var wait in waits)
-        {
-            var allowsEvent = wait.AllowedEvents.Any(e =>
-                string.Equals(e, normalizedEventName, StringComparison.OrdinalIgnoreCase));
-            if (!allowsEvent)
-                continue;
-
-            if (soleMatchingNodeId is not null)
-                return null;
-
-            soleMatchingNodeId = wait.NodeId;
-        }
-
-        return soleMatchingNodeId;
-    }
-
 }

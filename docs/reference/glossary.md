@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.14 |
-| 更新日 | 2026-12-09 |
+| Version | 1.15 |
+| 更新日 | 2026-12-10 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -52,8 +52,8 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 要対応（の実行） | 要対応 | 待機中の Execution と、`FAILED` の Execution を合わせたもの。`FAILED` は期間で区切らない | `GET /v1/executions` のクエリ `needsAttention`、`GET /v1/executions/counts` の `needsAttention` | 「アラート」「インシデント」は使わない |
 | 最後の実行 | 最後の実行 | 定義のルートの Execution のうち、全版を通して開始日時がいちばん新しいもの | `GET /v1/definitions` の各要素の `lastExecution` | 版ごとの最後ではない。物理子 Execution は選ばない |
 | Cancel | キャンセル | 協調的なキャンセル。要求は Command として受け付け、遷移は状態がキャンセルを処理した Fact まで保留される | `POST /v1/executions/{id}/cancel` | Abort / Kill は使わない（強制終了はしない）。画面で「取消」「中止」は使わない。確認ダイアログを閉じる操作は「やめる」と書き、キャンセルと呼ばない |
-| Resume | 再開 | 待機中の Execution を再開すること | `ExecutionWaitEventService` | — |
-| 取り残された実行 | — | 状態が `Running` のまま、動かしているプロセスも、所有も、work item も、待機も無く、自分では進まない Execution。HTTP の再開の後を動かしていた Service API が止まったときに起きる（既知の制約。キャンセルで終端にできる）。最初の待機より前でプロセスが止まった実行は取り残さず、`Failed` と失敗理由 `execution.interrupted` にする | 状態や列は無い。失敗理由の公開コード `execution.interrupted`（`NodeFailureCodes.ExecutionInterrupted`） | 「停滞」（投影が古い Running の件数。長い Action も含む）より狭い。`restartLost`（試行の上限に達した開始済みの実行の印）とは別 |
+| Resume | 再開 | 待機中の Execution を再開すること。HTTP の再開・イベント送信は「受け付け」（待機と照合して `Resume` の work item を積む）で応答し、Worker が「適用」（Engine で待機を解消する）を行う | `ExecutionWaitEventService`、`WaitDeliveryMatcher` | 受け付けと適用を混同しない（204 は受け付けを表す） |
+| 取り残された実行 | — | 状態が `Running` のまま、動かしているプロセスも、所有も、work item も、待機も無く、自分では進まない Execution。今の実装では起きない想定（どの入口で再開しても Worker が所有つきで動かし、最初の待機より前でプロセスが止まった実行は `Failed` と失敗理由 `execution.interrupted` にする）。起きたときはキャンセルで終端にできる | 状態や列は無い。失敗理由の公開コード `execution.interrupted`（`NodeFailureCodes.ExecutionInterrupted`） | 「停滞」（投影が古い Running の件数。長い Action も含む）より狭い。`restartLost`（試行の上限に達した開始済みの実行の印）とは別 |
 | Schedule | 定期実行 | 決まった時刻に Execution を開始する設定。発火時の Start は run-as の ServiceAccount が呼び出し元になる | `/v1/schedules`、`ExecutionSchedule*` | Job は使わない。画面では run-as を「実行するサービスアカウント」、発火を「実行の開始時」、`overlapPolicy` を「同時実行」と書く。`JobKey` はシステムが作る定期実行（滞留した実行のレポートなど）を見分けるキー |
 
 詳細は [execution-model.md](../concepts/execution-model.md) と [specifications/execution/](../specifications/execution/)。

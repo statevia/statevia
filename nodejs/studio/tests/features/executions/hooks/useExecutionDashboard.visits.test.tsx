@@ -202,7 +202,7 @@ describe("useExecutionDashboard の訪問選択", () => {
     expect(error).toBeNull();
     expect(vi.mocked(api.apiPost)).toHaveBeenCalledWith("/executions/ex-1/nodes/latest/resume", { resumeKey: "Again" });
     expect(result.current.sendEventDialog).toBeNull();
-    expect(result.current.toast).toEqual({ tone: "success", message: "再開を受け付けました。" });
+    expect(result.current.toast).toEqual({ tone: "success", message: "再開を受け付けました。反映まで少しかかることがあります。" });
   });
 
   it("消えた訪問は同じ状態の最新へ移す", async () => {
