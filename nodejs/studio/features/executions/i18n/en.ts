@@ -60,8 +60,8 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
     },
     toasts: {
       cancelAccepted: "Cancellation requested.",
-      publishAccepted: "Event sent.",
-      resumeAccepted: "Resume requested.",
+      publishAccepted: "Event accepted. It may take a moment to apply.",
+      resumeAccepted: "Resume accepted. It may take a moment to apply.",
     },
     replayDisabledReason: "Actions are disabled while replaying.",
 

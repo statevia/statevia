@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.6.0 |
-| 更新日 | 2026-12-09 |
+| Version | 1.7.0 |
+| 更新日 | 2026-12-10 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.7.0（2026-12-10）**: HTTP の再開・イベント送信も `Resume` の work item に載せ、Worker が所有つきで動かすようにした。Service API が止まると実行が残る既知の制約を外した。
 
 **Version 1.6.0（2026-12-09）**: 最初の待機より前でプロセスが止まった実行は、開始の work item を取り直したときに `Failed` にし、途中だったノードに失敗理由 `execution.interrupted` を残す。プロセスが止まったときの扱いを経路ごとに書いた。
 
@@ -45,8 +47,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 | 止まった時点 | 動かしていたプロセス | 止まった後 |
 | --- | --- | --- |
 | 開始から最初の待機（Wait）まで | Worker | 開始の work item の lease が切れた後（最大 1 分）に取り直した Worker が、開始をやり直さずに実行を `Failed` にする。途中だったノードは `fact` が `Failed` になり、失敗理由 `execution.interrupted` が付く。分岐の子なら、同じトランザクションで親へ知らせ、親は子の失敗と同じく未終端の兄弟をキャンセルして `Failed` になる（[fork-join.md](../specifications/execution/fork-join.md)）。Fork を展開した直後に止まった親なら、同じトランザクションで走っている子へ Cancel を積む |
-| 待機から work item で再開した後（`POST /v1/events` の配送、Delay の期限、子の終端） | Worker | 所有の lease が切れた後に `Resume mode=recovery` で別の Worker が引き継ぎ、最後の待機から進め直す。待機の後で途中だった Action はもう一度動く |
-| 待機から HTTP で再開した後（`POST …/events`、`POST …/nodes/{nodeId}/resume`） | Service API（所有なし） | **既知の制約。** 引き継ぐ仕組みが無く、実行は Running のまま残る。キャンセル（`POST …/cancel`）で終端にできる |
+| 待機から再開した後（`POST …/nodes/{nodeId}/resume`、`POST …/events`、`POST /v1/events` の配送、Delay の期限、子の終端） | Worker | 所有の lease が切れた後に `Resume mode=recovery` で別の Worker が引き継ぎ、最後の待機から進め直す。待機の後で途中だった Action はもう一度動く |
 
 最初の待機より前の実行は runtime checkpoint の本体を持たないので、続きから再開できません。開始をやり直すと、止まる前に終わっていた Action まで二度動くので、`Failed` にして利用者に判断を委ねます。もう一度開始してよいかは、Action の副作用によります。
 
