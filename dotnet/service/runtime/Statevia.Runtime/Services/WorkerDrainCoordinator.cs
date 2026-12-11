@@ -48,14 +48,14 @@ internal sealed class WorkerDrainCoordinator(
         if (await CompletesWithinTimeoutAsync(inFlight).ConfigureAwait(false))
         {
             await inFlight.ConfigureAwait(false);
-            logger.WorkerDrainCompleted((long)timeProvider.GetElapsedTime(startedAt).TotalMilliseconds);
+            var elapsedMs = (long)timeProvider.GetElapsedTime(startedAt).TotalMilliseconds;
+            logger.WorkerDrainCompleted(elapsedMs);
             return;
         }
 
         var abandoned = getLoadedExecutionIds();
-        if (logger.IsEnabled(LogLevel.Warning))
-            logger.WorkerDrainTimedOut(abandoned.Count, string.Join(',', abandoned));
-
+        var abandonedIds = string.Join(',', abandoned);
+        logger.WorkerDrainTimedOut(abandoned.Count, abandonedIds);
         try
         {
             await _abortCts.CancelAsync().ConfigureAwait(false);
