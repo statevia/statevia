@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.11 |
-| 更新日 | 2026-11-14 |
+| Version | 1.12 |
+| 更新日 | 2026-12-11 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
 
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.12（2026-12-11）**: SSE（§5.1）の接続を、Service API が停止するときにも閉じる。
 
 **Version 1.11（2026-11-14）**: 一覧 Query 契約に、実行の `waiting` / `needsAttention` / `startedFrom` / `startedTo` と件数の読み取り、定義の `updatedAt` の並び順と `lastExecution` を足した（[api-http.md](api-http.md) §2.2・§3.2）。
 
@@ -277,7 +279,7 @@ SSE でサーバから UI へ「再取得のきっかけ」を送ると、ポー
 
 - **`GET /v1/executions/{id}/stream`**（`{id}` は **display_id または resource_id（UUID）**。`X-Tenant-Id` は他 Read API と同様。UI からは `EventSource` 等でプロキシ URL に接続し、テナントは [ui-auth-tenant-config.md](../guides/ui-auth-tenant-config.md) に従う）
 - 応答ヘッダ: `Content-Type: text/event-stream`、`Cache-Control: no-cache, no-transform` 等
-- **サーバ側挙動**: 約 **2 秒**間隔で snapshot の `UpdatedAt` を読む。前回送った時刻と同じなら `GraphJson` は読まず、`data:` も書かない。変わったときだけ `GraphJson` を 1 回読み、**1 行の `data:`**（`GraphUpdated`）を書く。接続を閉じるのは実行が終端（HTTP の `COMPLETED` / `CANCELED` / `FAILED`。投影の `Completed` / `Cancelled` / `Failed`）のときだけである。ノードが完了しているだけでは閉じない。
+- **サーバ側挙動**: 約 **2 秒**間隔で snapshot の `UpdatedAt` を読む。前回送った時刻と同じなら `GraphJson` は読まず、`data:` も書かない。変わったときだけ `GraphJson` を 1 回読み、**1 行の `data:`**（`GraphUpdated`）を書く。接続を閉じるのは実行が終端（HTTP の `COMPLETED` / `CANCELED` / `FAILED`。投影の `Completed` / `Cancelled` / `Failed`）のときと、Service API が停止するときである。接続が閉じただけでは終端と判断せず、つなぎ直すか `GET /v1/executions/{id}` の `status` で確かめる。ノードが完了しているだけでは閉じない。
 
 #### 5.1.1 `data:` 行の JSON 形（`GraphUpdated`）
 

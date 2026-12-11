@@ -40,6 +40,7 @@ public sealed class OptionsValidationTests
         Assert.Equal(WorkerRuntimeOptions.MinCancelConcurrency, worker.CancelConcurrency);
         Assert.Equal(TimeSpan.FromMinutes(10), worker.NoProgressTimeout);
         Assert.Equal(20, worker.MaxAttempts);
+        Assert.Equal(TimeSpan.FromMinutes(5), worker.DrainTimeout);
     }
 
     /// <summary>Worker MaxConcurrency が 0 だと Options 解決で失敗する。</summary>
@@ -119,6 +120,51 @@ public sealed class OptionsValidationTests
         // Assert
         var ex = Assert.Throws<OptionsValidationException>(act);
         Assert.Contains("MaxAttempts", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Worker DrainTimeout が負の値か 1 時間を超えると Options 解決で失敗する。</summary>
+    /// <param name="drainTimeout">設定するドレインの上限時間。</param>
+    [Theory]
+    [InlineData("-00:00:01")]
+    [InlineData("01:00:01")]
+    public void WorkerRuntimeOptions_WhenDrainTimeoutOutOfRange_Throws(string drainTimeout)
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddStateviaServiceApi(BuildValidConfiguration(new Dictionary<string, string?>
+        {
+            ["Statevia:Runtime:Worker:DrainTimeout"] = drainTimeout
+        }));
+        using var provider = services.BuildServiceProvider();
+
+        // Act
+        var act = () => _ = provider.GetRequiredService<IOptions<WorkerRuntimeOptions>>().Value;
+
+        // Assert
+        var ex = Assert.Throws<OptionsValidationException>(act);
+        Assert.Contains("DrainTimeout", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Worker DrainTimeout に境界の 0（待たない）と 1 時間をバインドできる。</summary>
+    /// <param name="drainTimeout">設定するドレインの上限時間。</param>
+    [Theory]
+    [InlineData("00:00:00")]
+    [InlineData("01:00:00")]
+    public void WorkerRuntimeOptions_WhenDrainTimeoutAtBoundary_Binds(string drainTimeout)
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddStateviaServiceApi(BuildValidConfiguration(new Dictionary<string, string?>
+        {
+            ["Statevia:Runtime:Worker:DrainTimeout"] = drainTimeout
+        }));
+        using var provider = services.BuildServiceProvider();
+
+        // Act
+        var worker = provider.GetRequiredService<IOptions<WorkerRuntimeOptions>>().Value;
+
+        // Assert
+        Assert.Equal(TimeSpan.Parse(drainTimeout, System.Globalization.CultureInfo.InvariantCulture), worker.DrainTimeout);
     }
 
     /// <summary>Docker DefaultTimeoutSeconds が下限未満だと Options 解決で失敗する。</summary>

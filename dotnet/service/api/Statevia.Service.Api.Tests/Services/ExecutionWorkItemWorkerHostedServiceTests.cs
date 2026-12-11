@@ -1,4 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
@@ -1340,6 +1342,445 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, executions.CancelCalls);
     }
 
+    /// <summary>停止の合図の後も処理中の work item を待ち、待機か終端に達したら Complete と所有の解放をしてから止まる。</summary>
+    [Fact]
+    public async Task StopAsync_WhenWorkItemInFlight_WaitsUntilCompleted()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        var stoppedBeforeCompletion = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromMilliseconds(200))) == stop;
+        gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(stoppedBeforeCompletion);
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(1, executions.EndOwnedSessionCalls);
+        Assert.Equal(0, executions.AbandonCalls);
+    }
+
+    /// <summary>ホストの停止の合図が来たら、自分の StopAsync が呼ばれる前でも新しい Start を取得しない。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenHostIsStopping_DrainsBeforeStopAsyncIsCalled()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var lifetime = new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance);
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 }, lifetime: lifetime);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        // 2 周目の取得まで待ち、取得のループが次の周期を待っている間に止める（取得と停止が競合しないようにする）。
+        await WaitUntilAsync(() => queue.ClaimCallCount >= 3, TimeSpan.FromSeconds(5));
+
+        // Act
+        lifetime.StopApplication();
+        queue.ItemsToClaim = [.. queue.ItemsToClaim, NewStartItem()];
+        await Task.Delay(TimeSpan.FromMilliseconds(1500));
+        gate.SetResult();
+        await sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, executions.ExecuteQueuedStartCalls);
+        Assert.Equal(1, queue.CompleteCallCount);
+    }
+
+    /// <summary>ドレイン中は、空いているスロットがあっても新しい Start を取得しない。</summary>
+    [Fact]
+    public async Task StopAsync_WhileDraining_DoesNotClaimNewWorkItems()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        // 2 周目の取得まで待ち、取得のループが次の周期を待っている間に止める（取得と停止が競合しないようにする）。
+        await WaitUntilAsync(() => queue.ClaimCallCount >= 3, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        var claimCallsAtStop = queue.ClaimCallCount;
+        queue.ItemsToClaim = [.. queue.ItemsToClaim, NewStartItem()];
+        await Task.Delay(TimeSpan.FromMilliseconds(1500));
+        gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(claimCallsAtStop, queue.ClaimCallCount);
+        Assert.Equal(1, executions.ExecuteQueuedStartCalls);
+    }
+
+    /// <summary>ドレインの上限時間を過ぎたら、処理中の work item を打ち切って止まる。</summary>
+    [Fact]
+    public async Task StopAsync_WhenDrainTimeoutElapses_AbortsInFlightWorkItem()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { DrainTimeout = TimeSpan.FromMilliseconds(100) });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(0, executions.ConcurrentAwaitLocalLoad);
+        Assert.Equal(0, queue.CompleteCallCount);
+    }
+
+    /// <summary>
+    /// 打ち切りでは、発火済みでないトークンで、所有の解放・Unload・work item の Release をこの順に行い、試行に数えない。
+    /// 上限時間が 0 でも待たずに同じように手放す。
+    /// </summary>
+    /// <param name="drainTimeoutMs">ドレインの上限時間（ミリ秒）。</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    public async Task StopAsync_WhenAborted_AbandonsOwnershipBeforeReleasingWorkItem(int drainTimeoutMs)
+    {
+        // Arrange
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()], AbandonLog = log };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            AbandonLog = log
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(
+            provider,
+            new WorkerRuntimeOptions { DrainTimeout = TimeSpan.FromMilliseconds(drainTimeoutMs) });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(["end-ownership", "unload", "release"], log);
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, queue.ItemsToClaim[0].Attempts);
+    }
+
+    /// <summary>打ち切りの途中で OperationCanceledException 以外の例外が出ても、失敗に数えずに手放す。</summary>
+    [Fact]
+    public async Task StopAsync_WhenAbortedWorkThrowsOtherException_AbandonsWithoutFailing()
+    {
+        // Arrange
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate, AwaitLocalLoadIgnoresCancellation = true };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { DrainTimeout = TimeSpan.Zero, MaxAttempts = 1 });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        gate.SetException(new InvalidOperationException("connection closed"));
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Equal(0, queue.CompleteCallCount);
+    }
+
+    /// <summary>所有の解放に失敗しても、work item は Release して止まる。</summary>
+    [Fact]
+    public async Task StopAsync_WhenAbortedAndEndOwnershipFails_StillReleasesWorkItem()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            EndOwnedSessionException = new InvalidOperationException("end failed")
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { DrainTimeout = TimeSpan.Zero });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, executions.AbandonCalls);
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+    }
+
+    /// <summary>heartbeat の失敗で lease を失った後に打ち切られたら、ほかの Worker が取っているかもしれないので手放さない。</summary>
+    [Fact]
+    public async Task StopAsync_WhenLeaseLostBeforeAbort_DoesNotReleaseWorkItem()
+    {
+        // Arrange: heartbeat は 20 秒後に失敗する。処理はそれでも抜けず、打ち切りの後に抜ける
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()], RenewLeaseResult = false };
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate, AwaitLocalLoadIgnoresCancellation = true };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { DrainTimeout = TimeSpan.Zero });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.RenewLeaseCallCount > 0, TimeSpan.FromSeconds(30));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        gate.SetCanceled();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, queue.RenewLeaseCallCount);
+        Assert.Equal(0, queue.ReleaseCallCount);
+        Assert.Equal(1, executions.AbandonCalls);
+    }
+
+    /// <summary>取得の失敗で再試行を待っている間に停止の合図が来ても、処理中の work item を待つ。</summary>
+    [Fact]
+    public async Task StopAsync_WhenClaimRetryPending_StillWaitsForInFlightWorkItem()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        queue.ThrowOnClaim = true;
+        var claimCallsBeforeThrow = queue.ClaimCallCount;
+        await WaitUntilAsync(() => queue.ClaimCallCount >= claimCallsBeforeThrow + 2, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        var stoppedBeforeCompletion = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromMilliseconds(200))) == stop;
+        gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(stoppedBeforeCompletion);
+        Assert.Equal(1, queue.CompleteCallCount);
+    }
+
+    /// <summary>処理中の work item が無ければ、上限時間を待たずにすぐ止まる。</summary>
+    [Fact]
+    public async Task StopAsync_WhenNothingInFlight_StopsImmediately()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue();
+        await using var provider = BuildProvider(queue, new RecordingExecutionService(), new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ClaimCallCount >= 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        await stop.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(stop.IsCompletedSuccessfully);
+    }
+
+    /// <summary>ドレイン中に届いた、載せている実行の Cancel を適用し、その実行を降ろして止まる。</summary>
+    [Fact]
+    public async Task StopAsync_WhenCancelForLoadedExecutionArrivesWhileDraining_AppliesCancel()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ClaimForExecutionsCallCount > 0, TimeSpan.FromSeconds(5));
+        queue.ItemsToClaim = [start, NewCancelItem(start.ExecutionId)];
+        await stop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Assert: Cancel と Start の work item がどちらも Complete される
+        Assert.True(executions.CancelCalls >= 1);
+        Assert.Equal(2, queue.CompleteCallCount);
+        Assert.Equal(0, queue.ReleaseCallCount);
+        Assert.Equal(1, executions.BeginOwnedSessionCalls);
+    }
+
+    /// <summary>
+    /// 割り込まれた側の 2 回目の Cancel が「すでに終端で Engine に無い」と断られても、Start の work item を Complete し、失敗にしない。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenInterruptedCancelFindsExecutionAlreadyTerminal_CompletesStartWorkItem()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            CancelExceptionAfterFirst = new ArgumentException("already terminal"),
+            ExecutionStatus = ExecutionProjectionStatuses.Cancelled
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        queue.ItemsToClaim = [start, NewCancelItem(start.ExecutionId)];
+        await WaitUntilAsync(() => queue.CompleteCallCount >= 2, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(2, executions.CancelCalls);
+        Assert.Equal(2, queue.CompleteCallCount);
+        Assert.Equal(0, queue.ReleaseCallCount);
+        Assert.Equal(1, executions.EndOwnedSessionCalls);
+    }
+
+    /// <summary>2 回目の Cancel が断られても、実行が終端でなければ Start の work item を Complete せず Release する（別の異常を終端と取り違えない）。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenInterruptedCancelFailsForNonTerminalExecution_ReleasesStartWorkItem()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            CancelExceptionAfterFirst = new ArgumentException("no runtime checkpoint"),
+            ExecutionStatus = ExecutionProjectionStatuses.Running
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        queue.ItemsToClaim = [start, NewCancelItem(start.ExecutionId)];
+        await WaitUntilAsync(() => executions.EndOwnedSessionCalls >= 1, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert: Complete されたのは Cancel の work item だけ。
+        Assert.Equal(2, executions.CancelCalls);
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(1, queue.ReleaseCallCount);
+    }
+
+    /// <summary>ドレイン中は、載せていない実行の Cancel を取得しない。</summary>
+    [Fact]
+    public async Task StopAsync_WhenCancelForOtherExecutionArrivesWhileDraining_DoesNotClaimIt()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ClaimForExecutionsCallCount > 0, TimeSpan.FromSeconds(5));
+        var other = NewCancelItem(Guid.NewGuid());
+        queue.ItemsToClaim = [start, other];
+        var claimCalls = queue.ClaimForExecutionsCallCount;
+        await WaitUntilAsync(() => queue.ClaimForExecutionsCallCount > claimCalls, TimeSpan.FromSeconds(5));
+        gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(0, other.Attempts);
+        Assert.Equal(0, executions.CancelCalls);
+        Assert.Equal(1, queue.CompleteCallCount);
+    }
+
+    /// <summary>ドレイン中に取った Cancel の実行がもう載っていなければ、載せ直さずに、試行に数えないで Release する。</summary>
+    [Fact]
+    public async Task StopAsync_WhenClaimedCancelIsNoLongerLoaded_ReleasesWithoutLoading()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewStartItem()] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        queue.ForeignItemForDrainClaim = NewCancelItem(Guid.NewGuid());
+
+        // Act
+        var stop = sut.StopAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, executions.CancelCalls);
+        Assert.Equal(1, executions.BeginOwnedSessionCalls);
+    }
+
+    /// <summary>すぐ取得できる Cancel の work item を作る。</summary>
+    private static ExecutionWorkItemRow NewCancelItem(Guid executionId) =>
+        new()
+        {
+            WorkItemId = Guid.NewGuid(),
+            ExecutionId = executionId,
+            Kind = ExecutionWorkItemKinds.Cancel,
+            Payload = "{}",
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+
+    /// <summary>すぐ取得できる Start の work item を作る。</summary>
+    private static ExecutionWorkItemRow NewStartItem()
+    {
+        var executionId = Guid.NewGuid();
+        using var inputDoc = JsonDocument.Parse("{}");
+        return new ExecutionWorkItemRow
+        {
+            WorkItemId = Guid.NewGuid(),
+            ExecutionId = executionId,
+            Kind = ExecutionWorkItemKinds.Start,
+            Payload = JsonSerializer.Serialize(
+                new ExecutionStartWorkItemPayload(
+                    executionId,
+                    new StartExecutionRequest { DefinitionId = "d1", Input = inputDoc.RootElement }),
+                ExecutionWorkItemPayloadJson.Options),
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+    }
+
     private static ServiceProvider BuildProvider(
         IExecutionWorkQueue queue,
         IExecutionService executions,
@@ -1357,13 +1798,16 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
     private static ExecutionWorkItemWorkerHostedService CreateSut(
         IServiceProvider provider,
         WorkerRuntimeOptions? worker = null,
-        IUnexpectedExceptionReporter? unexpectedExceptions = null) =>
+        IUnexpectedExceptionReporter? unexpectedExceptions = null,
+        IHostApplicationLifetime? lifetime = null) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<ExecutionWorkItemWorkerHostedService>.Instance,
             new FixedIdGenerator(),
             Options.Create(worker ?? new WorkerRuntimeOptions()),
-            unexpectedExceptions ?? NullUnexpectedExceptionReporter.Instance);
+            unexpectedExceptions ?? NullUnexpectedExceptionReporter.Instance,
+            TimeProvider.System,
+            lifetime ?? new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance));
 
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
@@ -1463,6 +1907,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         private int _completeCallCount;
         private int _releaseCallCount;
         private int _releaseWithoutCountingAttemptCallCount;
+        private int _renewLeaseCallCount;
+        private int _claimForExecutionsCallCount;
 
         public List<ExecutionWorkItemRow> ItemsToClaim { get; set; } = [];
         public List<string>? OperationLog { get; set; }
@@ -1474,6 +1920,14 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public bool RenewLeaseResult { get; set; } = true;
         public bool ThrowOnClaim { get; set; }
         public Exception? RenewLeaseException { get; set; }
+        public int ClaimForExecutionsCallCount => Volatile.Read(ref _claimForExecutionsCallCount);
+
+        /// <summary>実行 ID で絞った取得が 1 回だけ返す work item（取得の直後に実行が降りた場合の再現）。</summary>
+        public ExecutionWorkItemRow? ForeignItemForDrainClaim { get; set; }
+        public int RenewLeaseCallCount => Volatile.Read(ref _renewLeaseCallCount);
+
+        /// <summary>手放す処理の呼び出しを、順に残す先。</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string>? AbandonLog { get; set; }
 
         public Task EnqueueAsync(ExecutionWorkItemRow item, CancellationToken ct) =>
             throw new NotImplementedException();
@@ -1490,6 +1944,25 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
+        public Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimForExecutionsAsync(
+            string leaseOwner,
+            DateTime utcNow,
+            TimeSpan leaseDuration,
+            int limit,
+            IReadOnlyList<string>? kinds,
+            IReadOnlyCollection<Guid> executionIds,
+            CancellationToken ct)
+        {
+            Interlocked.Increment(ref _claimForExecutionsCallCount);
+            if (ForeignItemForDrainClaim is { } foreign)
+            {
+                ForeignItemForDrainClaim = null;
+                return Task.FromResult<IReadOnlyList<ExecutionWorkItemRow>>([foreign]);
+            }
+
+            return ClaimCore(limit, kinds, executionIds);
+        }
+
         public Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimAsync(
             string leaseOwner,
             DateTime utcNow,
@@ -1501,11 +1974,22 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             _ = leaseOwner;
             _ = utcNow;
             _ = leaseDuration;
+            ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _claimCallCount);
             if (ThrowOnClaim)
                 throw new InvalidOperationException("claim failed");
 
-            var pending = ItemsToClaim.Where(item => !_claimed.Contains(item.WorkItemId));
+            return ClaimCore(limit, kinds, executionIds: null);
+        }
+
+        private Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimCore(
+            int limit,
+            IReadOnlyList<string>? kinds,
+            IReadOnlyCollection<Guid>? executionIds)
+        {
+            var pending = ItemsToClaim.Where(item =>
+                !_claimed.Contains(item.WorkItemId)
+                && (executionIds is null || executionIds.Contains(item.ExecutionId)));
             if (kinds is { Count: > 0 })
             {
                 pending = pending.Where(item =>
@@ -1539,6 +2023,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             TimeSpan leaseDuration,
             CancellationToken ct)
         {
+            Interlocked.Increment(ref _renewLeaseCallCount);
             if (RenewLeaseException is { } renewEx)
                 throw renewEx;
             return Task.FromResult(RenewLeaseResult);
@@ -1560,7 +2045,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             DateTime availableAt,
             CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _releaseWithoutCountingAttemptCallCount);
+            AbandonLog?.Enqueue("release");
             Interlocked.Increment(ref _releaseCallCount);
             var item = ItemsToClaim.Find(row => row.WorkItemId == workItemId);
             if (item is not null && item.Attempts > 0)
@@ -1621,6 +2108,16 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         /// <summary>上限・恒久の失敗の印を付けたときに見えたテナント ID（文脈が無ければ null）。</summary>
         public System.Collections.Concurrent.ConcurrentQueue<Guid?> MarkTenantIds { get; } = new();
         public Exception? CancelException { get; set; }
+
+        /// <summary>設定すると、2 回目以降の CancelAsync がこの例外を投げる。</summary>
+        public Exception? CancelExceptionAfterFirst { get; set; }
+
+        /// <summary>実行の投影の status。</summary>
+        public string? ExecutionStatus { get; set; }
+
+        public Task<string?> TryGetExecutionStatusByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
+            Task.FromResult(ExecutionStatus);
+
         public Exception? ExecuteQueuedStartException { get; set; }
         public bool ExecuteQueuedStartFailOnce { get; set; }
         public Exception? RecoverException { get; set; }
@@ -1628,6 +2125,12 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public TimeSpan? CancelDelay { get; set; }
         public TimeSpan? AwaitLocalLoadDelay { get; set; }
         public TaskCompletionSource? AwaitLocalLoadGate { get; set; }
+
+        /// <summary>true なら <see cref="AwaitLocalLoadGate"/> を待つ間、キャンセルを無視する。</summary>
+        public bool AwaitLocalLoadIgnoresCancellation { get; set; }
+
+        /// <summary>手放す処理の呼び出しを、順に残す先。</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string>? AbandonLog { get; set; }
 
         public Task<long?> BeginOwnedSessionAsync(
             Guid executionId,
@@ -1647,7 +2150,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
 
         public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _endOwnedSessionCalls);
+            AbandonLog?.Enqueue("end-ownership");
             if (EndOwnedSessionException is { } endEx)
                 throw endEx;
             return Task.CompletedTask;
@@ -1656,6 +2161,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public Task AbandonLocalOwnedSessionAsync(Guid executionId)
         {
             Interlocked.Increment(ref _abandonCalls);
+            AbandonLog?.Enqueue("unload");
             return Task.CompletedTask;
         }
 
@@ -1673,7 +2179,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             try
             {
                 if (AwaitLocalLoadGate is { } gate)
-                    await gate.Task.WaitAsync(ct);
+                    await gate.Task.WaitAsync(AwaitLocalLoadIgnoresCancellation ? CancellationToken.None : ct);
                 if (AwaitLocalLoadDelay is { } delay)
                     await Task.Delay(delay, ct);
             }
@@ -1747,11 +2253,13 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CommandRequestContext requestContext,
             CancellationToken ct)
         {
-            Interlocked.Increment(ref _cancelCalls);
+            var cancelCall = Interlocked.Increment(ref _cancelCalls);
             LastCancelContext = requestContext;
             OperationLog?.Add("cancel");
             if (CancelException is { } cancelEx)
                 throw cancelEx;
+            if (cancelCall > 1 && CancelExceptionAfterFirst is { } secondEx)
+                throw secondEx;
             if (CancelDelay is { } delay)
                 await Task.Delay(delay, ct);
         }

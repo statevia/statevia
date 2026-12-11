@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.7.0 |
-| 更新日 | 2026-12-10 |
+| Version | 1.8.0 |
+| 更新日 | 2026-12-11 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.8.0（2026-12-11）**: 計画的な停止で、Worker が処理中の実行を待機か終端まで進めてから止まるようにした（ドレイン）。突然の停止との違いを書いた。
 
 **Version 1.7.0（2026-12-10）**: HTTP の再開・イベント送信も `Resume` の work item に載せ、Worker が所有つきで動かすようにした。Service API が止まると実行が残る既知の制約を外した。
 
@@ -42,12 +44,35 @@ in-process の `GetSnapshot` はデバッグやコールバック経路向けで
 
 ## プロセスが止まったとき
 
-Engine はインメモリで動くので、実行を動かしているプロセス（Worker または Service API）が止まると、途中だった Action も止まります。止まった後の扱いは、実行がどこまで進んでいたかと、どのプロセスが動かしていたかで決まります。
+Engine はインメモリで動くので、実行を動かしているプロセス（専用の Worker か、Worker を内蔵した Service API）が止まると、途中だった Action も止まります。止まり方で、実行への影響が変わります。
+
+| 止まり方 | 例 | 途中だった Action |
+| --- | --- | --- |
+| 計画的な停止（ドレインの上限時間の内に終わる） | デプロイ、台数を減らす | 最後まで動く |
+| 計画的な停止（ドレインの上限時間を過ぎる） | 上限時間より長い Action の途中でのデプロイ | 途中で打ち切られ、ほかの Worker がすぐに引き継ぐ |
+| 突然の停止 | 強制終了、プロセスやマシンの障害 | 途中で止まり、lease が切れた後にほかの Worker が引き継ぐ |
+
+### 計画的な停止（ドレイン）
+
+停止の合図（SIGTERM。`docker stop` など）を受けた Worker は、すぐには止まらず、次の順で処理中の実行を片付けてから止まります。これをドレインと呼びます。
+
+1. 新しい work item を取るのをやめる。待っている work item は、ほかの Worker が処理する。
+2. 動かしている実行を、待機（分岐の子を待つ親も含む）か終端まで進める。この間も、動かしている実行へのキャンセルは受け付ける。
+3. 全部終わったら止まる。処理中の実行が無ければ、すぐに止まる。
+
+待つのはドレインの上限時間（`Statevia:Runtime:Worker:DrainTimeout`、既定 5 分）までです。過ぎたら、残りの実行を打ち切り、所有と work item を手放してから止まります。ほかの Worker は lease が切れるのを待たずに引き継ぎます。引き継いだ後の扱いは、次の「途中で止まった実行の扱い」と同じです。
+
+停止の設定と手順は [operations-docker.md](../guides/operations-docker.md#worker-を安全に止める) にあります。
+
+### 途中で止まった実行の扱い
+
+ドレインの上限時間を過ぎたときと、突然止まったときの扱いです。実行がどこまで進んでいたかで決まります。
 
 | 止まった時点 | 動かしていたプロセス | 止まった後 |
 | --- | --- | --- |
-| 開始から最初の待機（Wait）まで | Worker | 開始の work item の lease が切れた後（最大 1 分）に取り直した Worker が、開始をやり直さずに実行を `Failed` にする。途中だったノードは `fact` が `Failed` になり、失敗理由 `execution.interrupted` が付く。分岐の子なら、同じトランザクションで親へ知らせ、親は子の失敗と同じく未終端の兄弟をキャンセルして `Failed` になる（[fork-join.md](../specifications/execution/fork-join.md)）。Fork を展開した直後に止まった親なら、同じトランザクションで走っている子へ Cancel を積む |
-| 待機から再開した後（`POST …/nodes/{nodeId}/resume`、`POST …/events`、`POST /v1/events` の配送、Delay の期限、子の終端） | Worker | 所有の lease が切れた後に `Resume mode=recovery` で別の Worker が引き継ぎ、最後の待機から進め直す。待機の後で途中だった Action はもう一度動く |
+| 開始から最初の待機（Wait）まで | Worker | 開始の work item を取り直した Worker（突然の停止では lease が切れた後。最大 1 分）が、開始をやり直さずに実行を `Failed` にする。途中だったノードは `fact` が `Failed` になり、失敗理由 `execution.interrupted` が付く。分岐の子なら、同じトランザクションで親へ知らせ、親は子の失敗と同じく未終端の兄弟をキャンセルして `Failed` になる（[fork-join.md](../specifications/execution/fork-join.md)）。Fork を展開した直後に止まった親なら、同じトランザクションで走っている子へ Cancel を積む |
+| 待機から再開した後（`POST …/nodes/{nodeId}/resume`、`POST …/events`、`POST /v1/events` の配送、Delay の期限） | Worker | 所有の lease が切れた後に `Resume mode=recovery` で別の Worker が引き継ぐ。ドレインの上限時間を過ぎたときは、手放された元の work item で引き継ぐ。どちらも、最後の待機から進め直す。待機の後で途中だった Action はもう一度動く |
+| 分岐の子が終わり、親が合流した後 | Worker | **既知の制約**: 合流の後の Action の途中で止まると、引き継いだ Worker が合流を済んだものとみなして何もせずに終え、親の実行が `Running` のまま残る。自分では進まないので、キャンセルして、必要ならもう一度開始する |
 
 最初の待機より前の実行は runtime checkpoint の本体を持たないので、続きから再開できません。開始をやり直すと、止まる前に終わっていた Action まで二度動くので、`Failed` にして利用者に判断を委ねます。もう一度開始してよいかは、Action の副作用によります。
 

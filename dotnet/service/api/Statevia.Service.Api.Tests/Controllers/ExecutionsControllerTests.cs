@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Service.Api.Contracts;
 using Statevia.Service.Api.Controllers;
@@ -204,6 +206,8 @@ public sealed class ExecutionsControllerTests
         public Task PersistCheckpointAndUnloadByEngineIdAsync(string engineExecutionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
 
     }
+
+    private static ApplicationLifetime NewLifetime() => new(NullLogger<ApplicationLifetime>.Instance);
 
     private static ExecutionsController CreateController(DefaultHttpContext http, FakeExecutionService executions, ExecutionStreamService stream)
     {
@@ -735,7 +739,7 @@ public sealed class ExecutionsControllerTests
         var stream = new ExecutionStreamService(executions, display);
         var controller = CreateController(http, executions, stream);
 
-        await controller.GetStream("X", ct: CancellationToken.None);
+        await controller.GetStream("X", NewLifetime(), ct: CancellationToken.None);
 
         // Assert
         Assert.Equal(StatusCodes.Status404NotFound, http.Response.StatusCode);
@@ -1138,7 +1142,7 @@ public sealed class ExecutionsControllerTests
         var stream = new ExecutionStreamService(executions, display);
         var controller = CreateController(http, executions, stream);
 
-        await Assert.ThrowsAsync<NotFoundException>(() => controller.GetStream("X", ct: CancellationToken.None));
+        await Assert.ThrowsAsync<NotFoundException>(() => controller.GetStream("X", NewLifetime(), ct: CancellationToken.None));
     }
 
     /// <summary>
@@ -1329,7 +1333,7 @@ public sealed class ExecutionsControllerTests
         var stream = new ExecutionStreamService(executions, display);
         var controller = CreateController(http, executions, stream);
 
-        await controller.GetStream("X", ct: CancellationToken.None);
+        await controller.GetStream("X", NewLifetime(), ct: CancellationToken.None);
         // Assert
         Assert.Equal(StatusCodes.Status404NotFound, http.Response.StatusCode);
     }

@@ -205,7 +205,12 @@ public class ExecutionsController : ControllerBase
     }
 
     /// <summary>GET /v1/executions/{executionId}/stream — SSE（グラフ JSON の変化を GraphUpdated として送出）。</summary>
+    /// <remarks>
+    /// ホストの停止の合図でも接続を閉じる。Web サーバーは処理中の要求が終わるまで停止を待つので、閉じないと、
+    /// 画面が開いているだけで Service API の停止が停止の猶予いっぱいまで延びる。
+    /// </remarks>
     /// <param name="executionId">Execution の表示用 ID または UUID の文字列。</param>
+    /// <param name="lifetime">ホストの停止の合図。</param>
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>Server-Sent Events の書き込みが終わると完了するタスク。</returns>
     [HttpGet("{executionId}/stream")]
@@ -213,9 +218,12 @@ public class ExecutionsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task GetStream(
         string executionId,
+        [FromServices] IHostApplicationLifetime lifetime,
         CancellationToken ct = default)
     {
-        await _stream.WriteStreamAsync(Response, executionId, ct).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(lifetime);
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.ApplicationStopping);
+        await _stream.WriteStreamAsync(Response, executionId, streamCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>POST /v1/executions/{executionId}/cancel — Engine.CancelAsync を呼び、projection を更新。X-Idempotency-Key で冪等。X-Tenant-Id でスコープ。</summary>

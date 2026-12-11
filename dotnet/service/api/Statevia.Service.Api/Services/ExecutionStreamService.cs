@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Statevia.Service.Api.Services;
 
 /// <summary>
-/// GET …/stream 用の SSE。snapshot の <c>UpdatedAt</c> が変わったときだけグラフ JSON を読み、<c>GraphUpdated</c> を 1 件書く。接続を閉じるのは実行 status が終端のときだけ。
+/// GET …/stream 用の SSE。snapshot の <c>UpdatedAt</c> が変わったときだけグラフ JSON を読み、<c>GraphUpdated</c> を 1 件書く。接続を閉じるのは、実行 status が終端のときと、Service API が停止するときだけ。
 /// </summary>
 public sealed class ExecutionStreamService
 {

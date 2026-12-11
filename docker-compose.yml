@@ -19,6 +19,9 @@ services:
     build:
       context: ./dotnet
       dockerfile: service/api/Dockerfile
+    # プロセス内 Worker のドレイン（既定 5 分 + 後片付け 30 秒）より長くする。処理中の実行が無ければすぐ止まる。
+    # Statevia__Runtime__Worker__DrainTimeout を延ばすときは、ここも延ばす。
+    stop_grace_period: 6m
     environment:
       # ローカル compose は Development（OpenAPI / Scalar を /scalar/v1 で公開）。本番イメージ単体では Production のまま。
       ASPNETCORE_ENVIRONMENT: Development

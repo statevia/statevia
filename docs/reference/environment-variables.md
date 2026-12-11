@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.19 |
-| 更新日 | 2026-12-08 |
+| Version | 1.20 |
+| 更新日 | 2026-12-11 |
 
 ---
+
+**Version 1.20（2026-12-11）**: `Statevia:Runtime:Worker:DrainTimeout`（Worker の停止で、処理中の実行を待つ上限時間。既定 5 分）。
 
 **Version 1.19（2026-12-08）**: `LimitCeiling` に、テナント内の作成件数の天井 `TenantProjects`、`TenantDefinitions`、`TenantSchedules` を足した。
 
@@ -92,6 +94,7 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `Statevia:Runtime:Worker:MaxConcurrency` | Start / Resume のプロセス内同時件数（1〜64、コード既定 1。分離 compose 未設定時 16） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:CancelConcurrency` | Cancel 独立ループの同時件数（1〜8、既定 1） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:NoProgressTimeout` | 非 Wait Running が無い無進捗の上限（30 秒〜24 時間、既定 10 分） | 範囲外 → **起動失敗** |
+| `Statevia:Runtime:Worker:DrainTimeout` | Worker の停止で、処理中の実行が待機か終端に達するのを待つ上限時間（0〜1 時間、既定 5 分。0 は待たずに打ち切る）。プロセスの停止の猶予は、この値に 30 秒を足した長さまで自動で延びる。コンテナの実行環境の猶予は別に延ばす（[Worker を安全に止める](../guides/operations-docker.md#worker-を安全に止める)） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:MaxAttempts` | work item の claim 試行上限（1〜1000、既定 20）。所有獲得失敗は対象外 | 範囲外 → **起動失敗** |
 
 `Sandbox` の 3 キーと `LimitCeiling` は、Service API・Worker・Scheduler とブートストラップ CLI が同じ値を読む前提である。テナント上限の決まりは [actions/platform.md §4.3](../specifications/actions/platform.md#43-テナント上限ソフトリミット)。

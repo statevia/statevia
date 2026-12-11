@@ -29,6 +29,9 @@ services:
     build:
       context: ./dotnet
       dockerfile: service/runtime/Statevia.Service.Runtime.Worker/Dockerfile
+    # Worker のドレイン（既定 5 分 + 後片付け 30 秒）より長くする。処理中の実行が無ければすぐ止まる。
+    # Statevia__Runtime__Worker__DrainTimeout を延ばすときは、ここも延ばす。
+    stop_grace_period: 6m
     environment:
       DOTNET_ENVIRONMENT: Development
       ASPNETCORE_ENVIRONMENT: Development

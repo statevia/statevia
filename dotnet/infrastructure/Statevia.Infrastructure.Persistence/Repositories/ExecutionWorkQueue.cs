@@ -52,12 +52,43 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimAsync(
+    public Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimAsync(
         string leaseOwner,
         DateTime utcNow,
         TimeSpan leaseDuration,
         int limit,
         IReadOnlyList<string>? kinds,
+        CancellationToken ct) =>
+        ClaimCoreAsync(leaseOwner, utcNow, leaseDuration, limit, kinds, executionIds: [], ct);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimForExecutionsAsync(
+        string leaseOwner,
+        DateTime utcNow,
+        TimeSpan leaseDuration,
+        int limit,
+        IReadOnlyList<string>? kinds,
+        IReadOnlyCollection<Guid> executionIds,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(executionIds);
+
+        // 共通処理は空を「絞らない」と読むので、ここで必ず戻る。
+        if (executionIds.Count == 0)
+            return [];
+
+        return await ClaimCoreAsync(leaseOwner, utcNow, leaseDuration, limit, kinds, [.. executionIds], ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>取得の共通処理。<paramref name="executionIds"/> が空なら実行で絞らない。</summary>
+    private async Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimCoreAsync(
+        string leaseOwner,
+        DateTime utcNow,
+        TimeSpan leaseDuration,
+        int limit,
+        IReadOnlyList<string>? kinds,
+        IReadOnlyList<Guid> executionIds,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leaseOwner);
@@ -65,7 +96,7 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
 
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         await db.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        if (!await HasClaimableWorkAsync(db, utcNow, kinds, ct).ConfigureAwait(false))
+        if (!await HasClaimableWorkAsync(db, utcNow, kinds, executionIds, ct).ConfigureAwait(false))
             return [];
 
         var leaseUntil = utcNow.Add(leaseDuration);
@@ -73,7 +104,7 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
             .ConfigureAwait(false);
         await using var command = db.Database.GetDbConnection().CreateCommand();
         command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
-        command.CommandText = BuildClaimSql(command, kinds);
+        command.CommandText = BuildClaimSql(command, kinds, executionIds);
         AddParameter(command, "utcNow", utcNow);
         AddParameter(command, "limit", limit);
         AddParameter(command, "leaseOwner", leaseOwner);
@@ -372,10 +403,11 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
         CoreDbContext db,
         DateTime utcNow,
         IReadOnlyList<string>? kinds,
+        IReadOnlyList<Guid> executionIds,
         CancellationToken ct)
     {
         await using var command = db.Database.GetDbConnection().CreateCommand();
-        command.CommandText = BuildClaimableExistsSql(command, kinds);
+        command.CommandText = BuildClaimableExistsSql(command, kinds, executionIds);
         AddParameter(command, "utcNow", utcNow);
         var scalar = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return IsSqlTrue(scalar);
@@ -398,32 +430,55 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
         return " AND kind IN (" + string.Join(", ", placeholders) + ")";
     }
 
-    /// <summary>空 Claim 判定用。FOR UPDATE は付けない。</summary>
-    private static string BuildClaimableExistsSql(IDbCommand command, IReadOnlyList<string>? kinds)
+    /// <summary>実行 ID の指定があるときだけ IN 句を足す。プレースホルダ名はインデックスのみ。</summary>
+    private static string BuildExecutionFilterSql(IDbCommand command, IReadOnlyList<Guid> executionIds)
     {
-        var kindFilter = BuildKindFilterSql(command, kinds);
+        if (executionIds.Count == 0)
+            return string.Empty;
+
+        var placeholders = new string[executionIds.Count];
+        for (var i = 0; i < executionIds.Count; i++)
+        {
+            var name = "executionId" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            placeholders[i] = "@" + name;
+            AddParameter(command, name, executionIds[i]);
+        }
+
+        return " AND execution_id IN (" + string.Join(", ", placeholders) + ")";
+    }
+
+    /// <summary>空 Claim 判定用。FOR UPDATE は付けない。</summary>
+    private static string BuildClaimableExistsSql(
+        IDbCommand command,
+        IReadOnlyList<string>? kinds,
+        IReadOnlyList<Guid> executionIds)
+    {
+        var filter = BuildKindFilterSql(command, kinds) + BuildExecutionFilterSql(command, executionIds);
         return """
             SELECT EXISTS (
                 SELECT 1
                 FROM execution_work_items
                 WHERE available_at <= @utcNow
                   AND (lease_until IS NULL OR lease_until <= @utcNow)
-            """ + kindFilter + """
+            """ + filter + """
             )
             """;
     }
 
-    /// <summary>kind 許可リストがあるときだけ IN 句を足す。プレースホルダ名はインデックスのみ。</summary>
-    private static string BuildClaimSql(IDbCommand command, IReadOnlyList<string>? kinds)
+    /// <summary>取得（lease の設定）の SQL。kind と実行 ID の指定があるときだけ条件を足す。</summary>
+    private static string BuildClaimSql(
+        IDbCommand command,
+        IReadOnlyList<string>? kinds,
+        IReadOnlyList<Guid> executionIds)
     {
-        var kindFilter = BuildKindFilterSql(command, kinds);
+        var filter = BuildKindFilterSql(command, kinds) + BuildExecutionFilterSql(command, executionIds);
         return """
             WITH candidates AS (
                 SELECT work_item_id
                 FROM execution_work_items
                 WHERE available_at <= @utcNow
                   AND (lease_until IS NULL OR lease_until <= @utcNow)
-            """ + kindFilter + """
+            """ + filter + """
                 ORDER BY available_at, created_at, work_item_id
                 FOR UPDATE SKIP LOCKED
                 LIMIT @limit
