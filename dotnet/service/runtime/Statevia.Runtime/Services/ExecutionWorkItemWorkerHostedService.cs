@@ -485,25 +485,32 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             if (registered)
                 _ownedRegistry.Unregister(item.ExecutionId);
 
-            if (sessionStarted && executions is not null)
-            {
-                // 打ち切りで発火済みのトークンを使うと、解放が必ず失敗する。
-                using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
-                try
-                {
-                    await executions.EndOwnedSessionAsync(item.ExecutionId, cleanupCts.Token).ConfigureAwait(false);
-                }
-#pragma warning disable CA1031 // セッション終了はベストエフォート。
-                catch (Exception exception)
-#pragma warning restore CA1031
-                {
-                    logger.WorkItemSessionEndFailed(exception, item.WorkItemId, tenantId);
-                    await executions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
-                }
-            }
+            if (sessionStarted)
+                await EndSessionAsync(item, executions, tenantId).ConfigureAwait(false);
 
             processCts.Dispose();
             heartbeatCts.Dispose();
+        }
+    }
+
+    /// <summary>所有つきのセッションを終える。失敗したら記録し、Engine から降ろすだけにする。</summary>
+    private async Task EndSessionAsync(ExecutionWorkItemRow item, IExecutionService? executions, Guid? tenantId)
+    {
+        if (executions is null)
+            return;
+
+        // 打ち切りで発火済みのトークンを使うと、解放が必ず失敗する。
+        using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
+        try
+        {
+            await executions.EndOwnedSessionAsync(item.ExecutionId, cleanupCts.Token).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // セッション終了はベストエフォート。
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.WorkItemSessionEndFailed(exception, item.WorkItemId, tenantId);
+            await executions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
         }
     }
 

@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Limits;
-using Statevia.Core.Application.Contracts.Persistence;
 using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Configuration;
@@ -1382,6 +1381,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 }, lifetime: lifetime);
         await sut.StartAsync(CancellationToken.None);
         await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        // 2 周目の取得まで待ち、取得のループが次の周期を待っている間に止める（取得と停止が競合しないようにする）。
+        await WaitUntilAsync(() => queue.ClaimCallCount >= 3, TimeSpan.FromSeconds(5));
 
         // Act
         lifetime.StopApplication();
@@ -1407,6 +1408,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 });
         await sut.StartAsync(CancellationToken.None);
         await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        // 2 周目の取得まで待ち、取得のループが次の周期を待っている間に止める（取得と停止が競合しないようにする）。
+        await WaitUntilAsync(() => queue.ClaimCallCount >= 3, TimeSpan.FromSeconds(5));
 
         // Act
         var stop = sut.StopAsync(CancellationToken.None);
@@ -1971,6 +1974,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             _ = leaseOwner;
             _ = utcNow;
             _ = leaseDuration;
+            ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _claimCallCount);
             if (ThrowOnClaim)
                 throw new InvalidOperationException("claim failed");

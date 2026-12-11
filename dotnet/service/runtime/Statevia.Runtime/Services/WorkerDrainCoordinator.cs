@@ -53,7 +53,9 @@ internal sealed class WorkerDrainCoordinator(
         }
 
         var abandoned = getLoadedExecutionIds();
-        logger.WorkerDrainTimedOut(abandoned.Count, string.Join(',', abandoned));
+        if (logger.IsEnabled(LogLevel.Warning))
+            logger.WorkerDrainTimedOut(abandoned.Count, string.Join(',', abandoned));
+
         try
         {
             await _abortCts.CancelAsync().ConfigureAwait(false);

@@ -22,6 +22,8 @@
 
 ---
 
+**Version 1.12（2026-12-11）**: SSE（§5.1）の接続を、Service API が停止するときにも閉じる。
+
 **Version 1.11（2026-11-14）**: 一覧 Query 契約に、実行の `waiting` / `needsAttention` / `startedFrom` / `startedTo` と件数の読み取り、定義の `updatedAt` の並び順と `lastExecution` を足した（[api-http.md](api-http.md) §2.2・§3.2）。
 
 **Version 1.10（2026-11-13）**: §2.1 を実際の応答（`ExecutionResponse` と `ExecutionViewDto`）に合わせた。呼び出し元の無かった Execution Read Model の形（`executionId` / `canceledAt` など）を外した。実行ステータスは HTTP の契約の値（`ACTIVE` など）で返る（[api-http.md](api-http.md) §3.2.1）。
