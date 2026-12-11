@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Contracts.Security;
@@ -112,13 +113,37 @@ public static class RuntimeServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>worker hosted service を登録する。</summary>
+    /// <summary>
+    /// ホストの停止の猶予のうち、ドレインの上限時間に上乗せする分。上限時間で手放す後片付け（所有の解放と work item の Release で合わせて 10 秒、続くセッションの終了で 10 秒まで）と、
+    /// ほかのホストサービスの停止が収まる長さにする。
+    /// </summary>
+    private static readonly TimeSpan HostShutdownMarginOverDrain = TimeSpan.FromSeconds(30);
+
+    /// <summary>worker hosted service を登録し、ホストの停止の猶予をドレインの上限時間に合わせる。</summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="HostOptions.ShutdownTimeout"/> を、設定済みの値と「<see cref="WorkerRuntimeOptions.DrainTimeout"/> + 30 秒」の長い方にする。
+    /// ホストはこの時間だけ Worker のドレインを待つ。既定（30 秒）のままだと、ドレインの途中でホストが待つのをやめる。
+    /// </para>
+    /// <para>
+    /// 専用 Worker とプロセス内 Worker（<c>EnableInProcessWorker</c>）の両方がこのメソッドを通るので、どちらにも効く。
+    /// プロセス内 Worker の構成では、Service API の停止もこの時間まで延びる。運用者が長い値を設定していれば、その値を残す（後設定で長い方を取る）。
+    /// </para>
+    /// </remarks>
     /// <param name="services">サービスコレクション。</param>
     /// <returns>呼び出しをつなげるための <paramref name="services"/>。</returns>
     public static IServiceCollection AddStateviaRuntimeWorkerHostedService(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton(TimeProvider.System);
         services.AddHostedService<ExecutionWorkItemWorkerHostedService>();
+        services.AddOptions<HostOptions>()
+            .PostConfigure<IOptions<WorkerRuntimeOptions>>(static (host, worker) =>
+            {
+                var required = worker.Value.DrainTimeout + HostShutdownMarginOverDrain;
+                if (host.ShutdownTimeout < required)
+                    host.ShutdownTimeout = required;
+            });
         return services;
     }
 
@@ -155,6 +180,10 @@ public static class RuntimeServiceCollectionExtensions
                 static options => options.MaxAttempts is >= WorkerRuntimeOptions.MinMaxAttempts
                     and <= WorkerRuntimeOptions.MaxMaxAttempts,
                 "Statevia:Runtime:Worker:MaxAttempts must be between 1 and 1000.")
+            .Validate(
+                static options => options.DrainTimeout >= WorkerRuntimeOptions.MinDrainTimeout
+                    && options.DrainTimeout <= WorkerRuntimeOptions.MaxDrainTimeout,
+                "Statevia:Runtime:Worker:DrainTimeout must be between 00:00:00 and 01:00:00.")
             .ValidateOnStart();
         services.AddSingleton(ReadActionTimeout(configuration));
         return services;

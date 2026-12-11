@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.7 |
-| 更新日 | 2026-12-10 |
+| Version | 1.8 |
+| 更新日 | 2026-12-11 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.8（2026-12-11）**: Worker のドレインのログ（`70011`〜`70014`）と、終端になった実行への 2 回目のキャンセルを読み飛ばしたログ（`70015`）を足す。キー `InFlightCount` / `DrainTimeoutMs` / `AbandonedCount` / `ExecutionIds` を足す。
 
 **Version 1.7（2026-12-10）**: HTTP の再開・イベント送信を受け付けたログ（`30028`）と、Worker が照合の外れた `Resume` を何もせずに終えたログ（`30029`）を足す。キー `NodeId` / `EventName` / `SkipReason` を足す。
 
@@ -141,10 +143,14 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | パス | `Path` | API | クエリなし |
 | クエリ | `Query` / `QueryForLog` | API | マスク後 |
 | ステータス | `StatusCode` | API | - |
-| 経過時間 | `ElapsedMs` | API / Engine / Worker watchdog | ミリ秒 |
+| 経過時間 | `ElapsedMs` | API / Engine / Worker watchdog / Worker のドレイン | ミリ秒。ドレインの終了（`70012`）では、停止の合図から処理中の work item が全部終わるまで |
 | ライフサイクルスロット | `ActiveLifecycleSlots` | Worker | 使用中の Start / Resume スロット数 |
 | 同時処理上限 | `MaxConcurrency` | Worker | `Statevia:Runtime:Worker:MaxConcurrency` |
-| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失 |
+| 処理中の件数 | `InFlightCount` | Worker | ドレインの開始（`70011`）。停止の合図の時点で処理中の work item の件数 |
+| ドレインの上限時間 | `DrainTimeoutMs` | Worker | 同じログ（`70011`）。ミリ秒。`Statevia:Runtime:Worker:DrainTimeout` |
+| 打ち切った件数 | `AbandonedCount` | Worker | ドレインの上限時間切れ（`70013`）。打ち切って手放す実行の件数 |
+| 打ち切った実行 | `ExecutionIds` | Worker | 同じログ（`70013`）。実行の UUID をカンマ区切りで並べる。`MaxConcurrency` の上限（64）を超えない |
+| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`） |
 | work item 種別 | `WorkItemKind` | Worker | Start / Resume / Cancel |
 | 恒久失敗理由 | `FailureReason` | Worker | `restore_invalid` / `definition_version_missing` / `max_attempts`。YAML 全文は出さない |
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |

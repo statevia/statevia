@@ -1,4 +1,8 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
+using Statevia.Service.Api.Controllers;
 using Statevia.Service.Api.Services;
 
 namespace Statevia.Service.Api.Tests.Services;
@@ -464,6 +468,33 @@ public sealed class ExecutionStreamServiceTests
         var bodyText = System.Text.Encoding.UTF8.GetString(((MemoryStream)http.Response.Body).ToArray());
         Assert.Contains("GraphUpdated", bodyText);
         Assert.True(fakeExecutions.GetGraphJsonCalls >= 1); // 1 周以上の snapshot 取得
+    }
+
+    /// <summary>ホストの停止の合図で、実行が終端でなくても SSE の接続を閉じる（開いたままだと Service API の停止が進まない）。</summary>
+    [Fact]
+    public async Task GetStream_WhenHostIsStopping_ClosesConnection()
+    {
+        // Arrange
+        var executions = new FakeExecutionService("{\"nodes\":[]}");
+        var display = new FakeDisplayIdService { ResolveResult = Guid.NewGuid(), GetDisplayIdResult = "EXEC-1" };
+        var http = new DefaultHttpContext();
+        http.Response.Body = new MemoryStream();
+        var controller = new ExecutionsController(executions, new ExecutionStreamService(executions, display), display)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        var lifetime = new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance);
+        var stream = controller.GetStream("X", lifetime, CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        var closedBeforeStop = stream.IsCompleted;
+
+        // Act
+        lifetime.StopApplication();
+        await stream.WaitAsync(TimeSpan.FromSeconds(1));
+
+        // Assert
+        Assert.False(closedBeforeStop);
+        Assert.True(stream.IsCompletedSuccessfully);
     }
 
     /// <summary>二周目で内容が同じなら二回目の更新イベントを書き込まない。</summary>

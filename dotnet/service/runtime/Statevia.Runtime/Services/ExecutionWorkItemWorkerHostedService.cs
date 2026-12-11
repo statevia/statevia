@@ -23,6 +23,12 @@ namespace Statevia.Runtime.Services;
 /// ライフサイクル（Start / Resume）は <see cref="WorkerRuntimeOptions.MaxConcurrency"/> まで並列する。
 /// Cancel は独立ループ。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長する。
 /// </para>
+/// <para>
+/// 停止の合図では新しい work item の取得だけを止め、処理中の work item が待機か終端に達するのを
+/// <see cref="WorkerRuntimeOptions.DrainTimeout"/> まで待つ（ドレイン）。過ぎたら処理を打ち切り、
+/// 所有と work item を手放して、ほかの Worker が lease 切れを待たずに引き継げるようにする。
+/// ドレイン中も、自分が載せている実行の Cancel だけは取り続ける（適用できるのは所有している Worker だけのため）。
+/// </para>
 /// <para>同一プロセス所有中の Cancel は先に Engine CancelAsync を呼び、その後 process CTS を IRQ する。</para>
 /// <para>
 /// 未完了 work item が無いときの Claim は書き込みトランザクションを開かない。
@@ -35,12 +41,16 @@ namespace Statevia.Runtime.Services;
 /// <param name="idGenerator">lease owner 識別子用。</param>
 /// <param name="workerOptions">並列度と watchdog 閾値。</param>
 /// <param name="unexpectedExceptions">想定外失敗の任意送信先。DSN 未設定時は no-op。</param>
+/// <param name="timeProvider">ドレインの上限時間の計測に使う時計。</param>
+/// <param name="lifetime">ホストの停止の合図。ほかのホストサービスの停止を待たずにドレインを始めるために使う。</param>
 public sealed class ExecutionWorkItemWorkerHostedService(
     IServiceScopeFactory scopeFactory,
     ILogger<ExecutionWorkItemWorkerHostedService> logger,
     IIdGenerator idGenerator,
     IOptions<WorkerRuntimeOptions> workerOptions,
-    IUnexpectedExceptionReporter unexpectedExceptions) : BackgroundService
+    IUnexpectedExceptionReporter unexpectedExceptions,
+    TimeProvider timeProvider,
+    IHostApplicationLifetime lifetime) : BackgroundService
 {
     private const string WorkerCommandMethod = "WORKER";
     private const string WorkerCommandPath = "/internal/execution-work-items";
@@ -48,6 +58,9 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
+
+    // 所有の解放と work item の Release の上限。打ち切りのトークンは発火済みなので、別の上限で止まらないようにする。
+    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(10);
     private static readonly IReadOnlyList<string> LifecycleKinds =
         [ExecutionWorkItemKinds.Start, ExecutionWorkItemKinds.Resume];
     private static readonly IReadOnlyList<string> CancelKinds = [ExecutionWorkItemKinds.Cancel];
@@ -61,27 +74,100 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var lifecycle = RunPoolAsync(
-            LifecycleKinds,
-            _worker.MaxConcurrency,
-            ProcessLifecycleSlotAsync,
-            stoppingToken);
-        var cancel = RunPoolAsync(
-            CancelKinds,
-            _worker.CancelConcurrency,
-            ProcessCancelSlotAsync,
-            stoppingToken);
-        await Task.WhenAll(lifecycle, cancel).ConfigureAwait(false);
+        // ホストは登録の逆順に 1 つずつ止めるので、プロセス内 Worker の番は Web サーバーの停止の後になる。
+        // stoppingToken だけを見ると、その間も取得を続け、ドレインの時間も削られるので、ホスト全体の停止の合図でも始める。
+        using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
+        using var drain = new WorkerDrainCoordinator(_worker.DrainTimeout, timeProvider, logger);
+        var lifecycleInFlight = new ConcurrentDictionary<Guid, Task>();
+        var cancelInFlight = new ConcurrentDictionary<Guid, Task>();
+
+        // 取得は停止の合図で止め、処理は打ち切りのトークンでだけ止める。
+        await Task.WhenAll(
+                RunClaimLoopAsync(
+                    (queue, limit, ct) => ClaimAsync(queue, LifecycleKinds, limit, ct),
+                    _worker.MaxConcurrency,
+                    lifecycleInFlight,
+                    item => ProcessLifecycleSlotAsync(item, drain.AbortToken),
+                    stopCts.Token),
+                RunClaimLoopAsync(
+                    (queue, limit, ct) => ClaimAsync(queue, CancelKinds, limit, ct),
+                    _worker.CancelConcurrency,
+                    cancelInFlight,
+                    item => ProcessCancelSlotAsync(item, drain.AbortToken),
+                    stopCts.Token))
+            .ConfigureAwait(false);
+
+        var lifecycleTasks = lifecycleInFlight.Values.Where(static task => !task.IsCompleted).ToList();
+        var inFlightCount = lifecycleTasks.Count + cancelInFlight.Values.Count(static task => !task.IsCompleted);
+        await drain.DrainAsync(
+                FinishInFlightAsync(lifecycleTasks, cancelInFlight, drain.AbortToken),
+                inFlightCount,
+                _ownedRegistry.SnapshotExecutionIds)
+            .ConfigureAwait(false);
     }
 
-    /// <summary>kind 絞り込み付きの claim プール。スロットごとに専用 scope で処理する。</summary>
-    private async Task RunPoolAsync(
+    /// <summary>
+    /// 処理中のライフサイクル（Start / Resume）が全部終わるまで、載せている実行の Cancel を取り続け、Cancel の処理も待つ。
+    /// </summary>
+    /// <param name="lifecycleTasks">停止の合図の時点で処理中のライフサイクル。</param>
+    /// <param name="cancelInFlight">処理中の Cancel。ドレイン中に取った分もここに足す。</param>
+    /// <param name="abortToken">ドレインの上限時間を過ぎたら発火するトークン。発火したら Cancel の取得も止める。</param>
+    private async Task FinishInFlightAsync(
+        List<Task> lifecycleTasks,
+        ConcurrentDictionary<Guid, Task> cancelInFlight,
+        CancellationToken abortToken)
+    {
+        using var claimCts = CancellationTokenSource.CreateLinkedTokenSource(abortToken);
+        var cancelClaimLoop = lifecycleTasks.Count == 0
+            ? Task.CompletedTask
+            : RunClaimLoopAsync(
+                ClaimCancelOfLoadedExecutionsAsync,
+                _worker.CancelConcurrency,
+                cancelInFlight,
+                item => ProcessDrainCancelSlotAsync(item, abortToken),
+                claimCts.Token);
+
+        await Task.WhenAll(lifecycleTasks.Select(ObserveSlotAsync)).ConfigureAwait(false);
+        await claimCts.CancelAsync().ConfigureAwait(false);
+        await cancelClaimLoop.ConfigureAwait(false);
+        await Task.WhenAll(cancelInFlight.Values.Select(ObserveSlotAsync)).ConfigureAwait(false);
+    }
+
+    /// <summary>通常時の取得。kind だけで絞る。</summary>
+    private Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimAsync(
+        IExecutionWorkQueue queue,
         IReadOnlyList<string> kinds,
+        int limit,
+        CancellationToken ct) =>
+        queue.ClaimAsync(_leaseOwner, DateTime.UtcNow, LeaseDuration, limit, kinds, ct);
+
+    /// <summary>ドレイン中の取得。この Worker が載せている実行の Cancel だけを取る。</summary>
+    private Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimCancelOfLoadedExecutionsAsync(
+        IExecutionWorkQueue queue,
+        int limit,
+        CancellationToken ct) =>
+        queue.ClaimForExecutionsAsync(
+            _leaseOwner,
+            DateTime.UtcNow,
+            LeaseDuration,
+            limit,
+            CancelKinds,
+            _ownedRegistry.SnapshotExecutionIds(),
+            ct);
+
+    /// <summary>
+    /// 取得のループ。<paramref name="claim"/> で取れた work item を、スロットごとに専用 scope で処理する。
+    /// </summary>
+    /// <remarks>
+    /// 停止の合図で例外を出さずに戻る。処理中のタスクは待たず <paramref name="inFlight"/> に残す（待つのは呼び出し側のドレイン）。
+    /// </remarks>
+    private async Task RunClaimLoopAsync(
+        Func<IExecutionWorkQueue, int, CancellationToken, Task<IReadOnlyList<ExecutionWorkItemRow>>> claim,
         int maxConcurrency,
-        Func<ExecutionWorkItemRow, CancellationToken, Task> process,
+        ConcurrentDictionary<Guid, Task> inFlight,
+        Func<ExecutionWorkItemRow, Task> process,
         CancellationToken stoppingToken)
     {
-        var inFlight = new ConcurrentDictionary<Guid, Task>();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -98,14 +184,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 using (var scope = scopeFactory.CreateScope())
                 {
                     var queue = scope.ServiceProvider.GetRequiredService<IExecutionWorkQueue>();
-                    items = await queue.ClaimAsync(
-                            _leaseOwner,
-                            DateTime.UtcNow,
-                            LeaseDuration,
-                            free,
-                            kinds,
-                            stoppingToken)
-                        .ConfigureAwait(false);
+                    items = await claim(queue, free, stoppingToken).ConfigureAwait(false);
                 }
 
                 if (items.Count == 0)
@@ -115,10 +194,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 }
 
                 foreach (var item in items)
-                {
-                    var captured = item;
-                    inFlight[captured.WorkItemId] = process(captured, stoppingToken);
-                }
+                    inFlight[item.WorkItemId] = process(item);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -128,9 +204,31 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             catch (Exception exception)
             {
                 logger.WorkerIterationFailed(exception);
-                await Task.Delay(RetryDelay, stoppingToken).ConfigureAwait(false);
+
+                // 待っている間に停止の合図が来ても例外を漏らさない。漏れると処理中の work item を待たずに終わる。
+                await Task.Delay(RetryDelay, stoppingToken)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
 #pragma warning restore CA1031
+        }
+    }
+
+    /// <summary>ドレインで待つ 1 件の処理。1 件の失敗や打ち切りで、ほかの処理を待つのをやめない。</summary>
+    private async Task ObserveSlotAsync(Task slot)
+    {
+        try
+        {
+            await slot.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 打ち切りの想定経路。
+        }
+#pragma warning disable CA1031 // 停止の途中なので、例外種別を問わず記録して続ける
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.WorkerIterationFailed(exception);
         }
     }
 
@@ -143,7 +241,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
     }
 
-    private async Task ProcessLifecycleSlotAsync(ExecutionWorkItemRow item, CancellationToken stoppingToken)
+    private async Task ProcessLifecycleSlotAsync(ExecutionWorkItemRow item, CancellationToken abortToken)
     {
         var active = Interlocked.Increment(ref _activeLifecycleSlots);
         logger.WorkerLifecycleSlotsChanged(active, _worker.MaxConcurrency);
@@ -153,7 +251,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     item,
                     registerLocalOwnership: true,
                     awaitLoad: true,
-                    stoppingToken)
+                    abortToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -163,19 +261,35 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
     }
 
-    private Task ProcessCancelSlotAsync(ExecutionWorkItemRow item, CancellationToken stoppingToken)
+    private Task ProcessCancelSlotAsync(ExecutionWorkItemRow item, CancellationToken abortToken)
     {
         if (_ownedRegistry.Contains(item.ExecutionId))
-            return CompleteLocalCancelAsync(item, stoppingToken);
+            return CompleteLocalCancelAsync(item, abortToken);
 
         return ProcessAsync(
             item,
             registerLocalOwnership: false,
             awaitLoad: false,
-            stoppingToken);
+            abortToken);
     }
 
-    private async Task CompleteLocalCancelAsync(ExecutionWorkItemRow item, CancellationToken stoppingToken)
+    /// <summary>
+    /// ドレイン中に取った Cancel を処理する。取得と処理のあいだに実行が降りていたら、載せ直さずに Release してほかの Worker に任せる。
+    /// </summary>
+    private async Task ProcessDrainCancelSlotAsync(ExecutionWorkItemRow item, CancellationToken abortToken)
+    {
+        if (_ownedRegistry.Contains(item.ExecutionId))
+        {
+            await CompleteLocalCancelAsync(item, abortToken).ConfigureAwait(false);
+            return;
+        }
+
+        using var scope = scopeFactory.CreateScope();
+        var queue = scope.ServiceProvider.GetRequiredService<IExecutionWorkQueue>();
+        await AbandonForDrainAsync(item, queue, ownedExecutions: null, tenantId: null).ConfigureAwait(false);
+    }
+
+    private async Task CompleteLocalCancelAsync(ExecutionWorkItemRow item, CancellationToken abortToken)
     {
         using var scope = scopeFactory.CreateScope();
         var scopedServices = scope.ServiceProvider;
@@ -184,12 +298,12 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         try
         {
             var platformData = scopedServices.GetRequiredService<IPlatformDataAccess>();
-            var tenant = await platformData.FindExecutionTenantAsync(item.ExecutionId, stoppingToken)
+            var tenant = await platformData.FindExecutionTenantAsync(item.ExecutionId, abortToken)
                 .ConfigureAwait(false);
             if (tenant is null || tenant.Lifecycle != TenantLifecycle.Active)
             {
                 _ownedRegistry.TryCancelLocal(item.ExecutionId);
-                await queue.CompleteAsync(item.WorkItemId, _leaseOwner, stoppingToken).ConfigureAwait(false);
+                await queue.CompleteAsync(item.WorkItemId, _leaseOwner, abortToken).ConfigureAwait(false);
                 return;
             }
 
@@ -209,17 +323,18 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                         item.ExecutionId.ToString("D"),
                         idempotencyKey: null,
                         CreateWorkerCommandContext(ToAuditOrigin(item)),
-                        stoppingToken)
+                        abortToken)
                     .ConfigureAwait(false);
             }
 
             _ownedRegistry.TryCancelLocal(item.ExecutionId);
             logger.WorkerLocalCancelInterrupt(item.ExecutionId, tenant.TenantId);
-            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, stoppingToken).ConfigureAwait(false);
+            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, abortToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (abortToken.IsCancellationRequested)
         {
-            throw;
+            // 載せている実行は、その実行の処理のほうが手放す。ここでは Cancel の work item だけを返す。
+            await AbandonForDrainAsync(item, queue, ownedExecutions: null, tenantId).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -229,7 +344,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     executions: null,
                     exception,
                     tenantId,
-                    stoppingToken)
+                    abortToken)
                 .ConfigureAwait(false);
         }
     }
@@ -247,6 +362,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         var heartbeatCts = new CancellationTokenSource();
         IExecutionService? executions = null;
         var sessionStarted = false;
+        var leaseLost = false;
         var registered = false;
         Guid? tenantId = null;
         TenantContextState? tenantState = null;
@@ -324,12 +440,16 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     finally
                     {
                         await heartbeatCts.CancelAsync().ConfigureAwait(false);
-                        await AwaitHeartbeatAsync(heartbeatTask).ConfigureAwait(false);
+                        leaseLost = await heartbeatTask.ConfigureAwait(false);
                     }
                 }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (Exception exception) when (exception is OperationCanceledException || ct.IsCancellationRequested)
             {
+                // 打ち切りの途中の例外は、試行に数える失敗にしない（例外の種別が OperationCanceledException とは限らない）。
+                if (exception is not OperationCanceledException)
+                    logger.WorkItemFailed(exception, item.WorkItemId, tenantId);
+
                 // テナントの文脈はこの catch に来る前に外れている。割り込んだ Cancel の適用は文脈を要るので、設定し直す。
                 using (RestoreTenantContext(scopedServices, tenantState))
                 {
@@ -337,12 +457,14 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                             item,
                             queue,
                             executions,
+                            sessionStarted,
+                            drainAborted: ct.IsCancellationRequested && !leaseLost,
                             tenantId,
                             ct)
                         .ConfigureAwait(false);
                 }
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception)
             {
                 // テナントの文脈はこの catch に来る前に外れている。上限・恒久の失敗の処理は文脈を要るので、設定し直す。
                 using (RestoreTenantContext(scopedServices, tenantState))
@@ -365,9 +487,11 @@ public sealed class ExecutionWorkItemWorkerHostedService(
 
             if (sessionStarted && executions is not null)
             {
+                // 打ち切りで発火済みのトークンを使うと、解放が必ず失敗する。
+                using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
                 try
                 {
-                    await executions.EndOwnedSessionAsync(item.ExecutionId, ct).ConfigureAwait(false);
+                    await executions.EndOwnedSessionAsync(item.ExecutionId, cleanupCts.Token).ConfigureAwait(false);
                 }
 #pragma warning disable CA1031 // セッション終了はベストエフォート。
                 catch (Exception exception)
@@ -393,28 +517,63 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         tenantState is null ? null : scopedServices.GetRequiredService<ITenantContextAccessor>().SetContext(tenantState);
 
     /// <summary>
-    /// process CTS キャンセルをローカル Cancel IRQ と heartbeat 喪失に振り分ける。
+    /// process CTS キャンセルをローカル Cancel IRQ・ドレインの打ち切り・heartbeat 喪失に、この順で振り分ける。
     /// </summary>
+    /// <remarks>
+    /// <paramref name="drainAborted"/> は、ドレインの上限時間で打ち切られ、かつ lease を失っていないときだけ true にする。
+    /// lease を失っていれば、ほかの Worker がすでに取っているかもしれないので手放さない。
+    /// </remarks>
     /// <returns>所有セッションを finally で終了すべきとき <see langword="true"/>。</returns>
     private async Task<bool> HandleProcessInterruptedAsync(
         ExecutionWorkItemRow item,
         IExecutionWorkQueue queue,
         IExecutionService? executions,
+        bool sessionStarted,
+        bool drainAborted,
         Guid? tenantId,
         CancellationToken ct)
     {
         if (_ownedRegistry.TryConsumeLocalCancel(item.ExecutionId) && executions is not null)
         {
             logger.WorkerLocalCancelInterrupt(item.ExecutionId, tenantId);
+            // 打ち切りと重なったら ct は発火済みなので、後片付けの上限に替える。
+            using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
+            var cancelToken = ct.IsCancellationRequested ? cleanupCts.Token : ct;
             // 割り込んだ Cancel の work item はここに無いので system にする。受け付けた Actor は先の Cancel が残す。
-            await executions.CancelAsync(
-                    item.ExecutionId.ToString("D"),
-                    idempotencyKey: null,
-                    CreateWorkerCommandContext(AuditOrigin.System),
-                    ct)
-                .ConfigureAwait(false);
-            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+            try
+            {
+                await executions.CancelAsync(
+                        item.ExecutionId.ToString("D"),
+                        idempotencyKey: null,
+                        CreateWorkerCommandContext(AuditOrigin.System),
+                        cancelToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ArgumentException exception)
+            {
+                // 割り込みの前の Cancel で実行がもう終端になり、Engine から降りていると、ここに来る。することは残っていないので、失敗にしない。
+                // checkpoint が無いときなども同じ例外型なので、終端でなければ失敗として扱う。
+                var status = await executions.TryGetExecutionStatusByExecutionIdAsync(item.ExecutionId, cancelToken)
+                    .ConfigureAwait(false);
+                if (status is null || !ExecutionProjectionStatuses.IsTerminal(status))
+                {
+                    // ここで投げ直すと、ProcessAsync の失敗の処理（記録と Release）を通らない。
+                    await HandleProcessFailureAsync(item, queue, executions, exception, tenantId, cancelToken)
+                        .ConfigureAwait(false);
+                    return true;
+                }
+
+                logger.WorkerLocalCancelAlreadyTerminal(item.ExecutionId, tenantId);
+            }
+
+            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, cancelToken).ConfigureAwait(false);
             return true;
+        }
+
+        if (drainAborted)
+        {
+            await AbandonForDrainAsync(item, queue, sessionStarted ? executions : null, tenantId).ConfigureAwait(false);
+            return false;
         }
 
         logger.WorkItemLeaseLost(item.WorkItemId, tenantId);
@@ -423,8 +582,63 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         return false;
     }
 
+    /// <summary>
+    /// ドレインの上限時間で打ち切った work item と所有を、lease 切れを待たずにほかの Worker が引き継げるように手放す。
+    /// </summary>
+    /// <remarks>
+    /// 順は「所有の解放 → Engine からの Unload → work item の Release」。Release した時点でほかの Worker が取れるので、
+    /// 先に Unload して、途中の Action が二重に進まないようにする。途中で失敗しても残りを続け、失敗した分は lease 切れに任せる。
+    /// </remarks>
+    /// <param name="item">手放す work item。</param>
+    /// <param name="queue">work item のキュー。</param>
+    /// <param name="ownedExecutions">この work item で所有を取っているときの実行サービス。取っていなければ null。</param>
+    /// <param name="tenantId">テナント ID。ログに載せる。</param>
+    private async Task AbandonForDrainAsync(
+        ExecutionWorkItemRow item,
+        IExecutionWorkQueue queue,
+        IExecutionService? ownedExecutions,
+        Guid? tenantId)
+    {
+        using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
+        if (ownedExecutions is not null)
+        {
+            await TryAbandonStepAsync(
+                    () => ownedExecutions.EndOwnedSessionAsync(item.ExecutionId, cleanupCts.Token),
+                    item,
+                    tenantId)
+                .ConfigureAwait(false);
+            await ownedExecutions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
+        }
+
+        await TryAbandonStepAsync(
+                () => queue.ReleaseWithoutCountingAttemptAsync(
+                    item.WorkItemId,
+                    _leaseOwner,
+                    DateTime.UtcNow,
+                    cleanupCts.Token),
+                item,
+                tenantId)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>手放す処理の 1 つ。失敗は記録だけして、残りの処理を続けさせる。</summary>
+    private async Task TryAbandonStepAsync(Func<Task> step, ExecutionWorkItemRow item, Guid? tenantId)
+    {
+        try
+        {
+            await step().ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // 手放す処理はベストエフォート。失敗した分は lease 切れで引き継がれる。
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.WorkerDrainAbandonFailed(exception, item.WorkItemId, item.ExecutionId, tenantId);
+        }
+    }
+
     /// <summary>work item と checkpoint 所有の lease を周期延長する。失敗時は処理 CTS をキャンセルする。</summary>
-    private async Task HeartbeatAsync(
+    /// <returns>lease を失った（延長できなかった）とき <see langword="true"/>。処理の終了で止めたときは <see langword="false"/>。</returns>
+    private async Task<bool> HeartbeatAsync(
         IExecutionWorkQueue queue,
         IExecutionService executions,
         Guid workItemId,
@@ -454,33 +668,24 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     continue;
 
                 await processCts.CancelAsync().ConfigureAwait(false);
-                return;
+                return true;
             }
+
+            return false;
         }
         catch (OperationCanceledException) when (heartbeatCt.IsCancellationRequested)
         {
-            // 正常停止（処理完了またはホスト停止）。
+            // 正常停止（処理の完了または打ち切り）。
+            return false;
         }
 #pragma warning disable CA1031 // heartbeat 自体の失敗は処理側へ伝播し、lease 喪失として扱う
         catch (Exception exception)
         {
             logger.WorkItemHeartbeatFailed(exception, workItemId, tenantId);
             await processCts.CancelAsync().ConfigureAwait(false);
+            return true;
         }
 #pragma warning restore CA1031
-    }
-
-    /// <summary>heartbeat タスクの完了を待ち、キャンセル以外の例外は握りつぶさない。</summary>
-    private static async Task AwaitHeartbeatAsync(Task heartbeatTask)
-    {
-        try
-        {
-            await heartbeatTask.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // 停止時の想定経路。
-        }
     }
 
     /// <summary>

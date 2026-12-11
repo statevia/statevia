@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
 
 namespace Statevia.Service.Api.Tests.Infrastructure.Persistence;
@@ -142,6 +144,66 @@ public sealed class ExecutionWorkQueueClaimTests
         Assert.Empty(items);
     }
 
+    /// <summary>実行 ID で絞った取得は、取得できる work item があっても、指定した実行のものでなければ空を返す。</summary>
+    [Fact]
+    public async Task ClaimForExecutionsAsync_WhenExecutionDoesNotMatch_ReturnsEmpty()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var queue = new ExecutionWorkQueue(db.Factory);
+        var executionId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await SeedExecutionAsync(db, executionId);
+        await using (var seed = db.Factory.CreateDbContext())
+        {
+            seed.ExecutionWorkItems.Add(new ExecutionWorkItemRow
+            {
+                WorkItemId = Guid.NewGuid(),
+                ExecutionId = executionId,
+                Kind = ExecutionWorkItemKinds.Cancel,
+                Payload = "{}",
+                AvailableAt = now.AddMinutes(-1),
+                Attempts = 0,
+                CreatedAt = now
+            });
+            await seed.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Act
+        var items = await queue.ClaimForExecutionsAsync(
+            "worker-1",
+            now,
+            TimeSpan.FromMinutes(1),
+            limit: 4,
+            kinds: [ExecutionWorkItemKinds.Cancel],
+            executionIds: [Guid.NewGuid(), Guid.NewGuid()],
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(items);
+    }
+
+    /// <summary>実行 ID の集合が空なら、全件を対象にせず、DB に問い合わせずに空を返す。</summary>
+    [Fact]
+    public async Task ClaimForExecutionsAsync_WhenExecutionIdsEmpty_ReturnsEmptyWithoutQuery()
+    {
+        // Arrange
+        var queue = new ExecutionWorkQueue(new ThrowingDbContextFactory());
+
+        // Act
+        var items = await queue.ClaimForExecutionsAsync(
+            "worker-1",
+            DateTime.UtcNow,
+            TimeSpan.FromMinutes(1),
+            limit: 4,
+            kinds: [ExecutionWorkItemKinds.Cancel],
+            executionIds: [],
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(items);
+    }
+
     /// <summary>SQLite の execution_work_items FK を満たすため、親 execution を投入する。</summary>
     private static async Task SeedExecutionAsync(SqliteTestDatabase db, Guid executionId)
     {
@@ -171,5 +233,12 @@ public sealed class ExecutionWorkQueueClaimTests
             RestartLost = false
         });
         await seed.SaveChangesAsync();
+    }
+
+    /// <summary>DbContext を作ろうとしたら失敗させる。DB に問い合わせないことの検証に使う。</summary>
+    private sealed class ThrowingDbContextFactory : IDbContextFactory<CoreDbContext>
+    {
+        public CoreDbContext CreateDbContext() =>
+            throw new InvalidOperationException("DB に問い合わせてはいけない。");
     }
 }

@@ -25,6 +25,10 @@ internal sealed class LocalOwnedExecutionRegistry
     /// <returns>登録済みのとき <see langword="true"/>。</returns>
     public bool Contains(Guid executionId) => _slots.ContainsKey(executionId);
 
+    /// <summary>このプロセスが載せている実行の ID の写しを返す。</summary>
+    /// <returns>呼び出した時点で登録済みの実行 ID。</returns>
+    public IReadOnlyList<Guid> SnapshotExecutionIds() => [.. _slots.Keys];
+
     /// <summary>スロット終了時に登録を外す（冪等）。</summary>
     /// <param name="executionId">実行 ID。</param>
     public void Unregister(Guid executionId) => _slots.TryRemove(executionId, out _);

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.15 |
-| 更新日 | 2026-12-10 |
+| Version | 1.16 |
+| 更新日 | 2026-12-11 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -53,7 +53,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 最後の実行 | 最後の実行 | 定義のルートの Execution のうち、全版を通して開始日時がいちばん新しいもの | `GET /v1/definitions` の各要素の `lastExecution` | 版ごとの最後ではない。物理子 Execution は選ばない |
 | Cancel | キャンセル | 協調的なキャンセル。要求は Command として受け付け、遷移は状態がキャンセルを処理した Fact まで保留される | `POST /v1/executions/{id}/cancel` | Abort / Kill は使わない（強制終了はしない）。画面で「取消」「中止」は使わない。確認ダイアログを閉じる操作は「やめる」と書き、キャンセルと呼ばない |
 | Resume | 再開 | 待機中の Execution を再開すること。HTTP の再開・イベント送信は「受け付け」（待機と照合して `Resume` の work item を積む）で応答し、Worker が「適用」（Engine で待機を解消する）を行う | `ExecutionWaitEventService`、`WaitDeliveryMatcher` | 受け付けと適用を混同しない（204 は受け付けを表す） |
-| 取り残された実行 | — | 状態が `Running` のまま、動かしているプロセスも、所有も、work item も、待機も無く、自分では進まない Execution。今の実装では起きない想定（どの入口で再開しても Worker が所有つきで動かし、最初の待機より前でプロセスが止まった実行は `Failed` と失敗理由 `execution.interrupted` にする）。起きたときはキャンセルで終端にできる | 状態や列は無い。失敗理由の公開コード `execution.interrupted`（`NodeFailureCodes.ExecutionInterrupted`） | 「停滞」（投影が古い Running の件数。長い Action も含む）より狭い。`restartLost`（試行の上限に達した開始済みの実行の印）とは別 |
+| 取り残された実行 | — | 状態が `Running` のまま、動かしているプロセスも、所有も、work item も、待機も無く、自分では進まない Execution。分岐の合流の後の Action の途中でプロセスが止まると起きる（既知の制約。[durability.md](../concepts/durability.md#途中で止まった実行の扱い)）。ほかでは起きない想定（どの入口で再開しても Worker が所有つきで動かし、最初の待機より前でプロセスが止まった実行は `Failed` と失敗理由 `execution.interrupted` にする）。起きたときはキャンセルで終端にできる | 状態や列は無い。失敗理由の公開コード `execution.interrupted`（`NodeFailureCodes.ExecutionInterrupted`） | 「停滞」（投影が古い Running の件数。長い Action も含む）より狭い。`restartLost`（試行の上限に達した開始済みの実行の印）とは別 |
 | Schedule | 定期実行 | 決まった時刻に Execution を開始する設定。発火時の Start は run-as の ServiceAccount が呼び出し元になる | `/v1/schedules`、`ExecutionSchedule*` | Job は使わない。画面では run-as を「実行するサービスアカウント」、発火を「実行の開始時」、`overlapPolicy` を「同時実行」と書く。`JobKey` はシステムが作る定期実行（滞留した実行のレポートなど）を見分けるキー |
 
 詳細は [execution-model.md](../concepts/execution-model.md) と [specifications/execution/](../specifications/execution/)。
@@ -99,7 +99,10 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | Read Model | — | UI と `GET /v1/executions*` が返す、表示用の正本 | `executions`、`execution_graph_snapshots` | Operational Projection とは別 |
 | Operational Projection | — | Worker の運用のための投影。Read API の正本ではない | `execution_cursors`、`execution_waits` | Read Model とは別 |
 | work item | — | 実行の開始・再開・キャンセルを Worker へ配送する永続のキューの 1 件。lease つきで取り、終わると Complete する | `execution_work_items`、kind は `Start` / `Resume` / `Cancel`（`ExecutionWorkItemKinds`）、`IExecutionWorkQueue` | Command そのものではない（受け付けた Command を非同期に運ぶ入れ物）。監査イベントとも別 |
-| 所有 | — | Worker が実行を動かしている間、その実行を排他に持つこと。lease を heartbeat で延長し、世代（`owner_generation`）の一致で書き込みを守る。lease が切れると recovery で別の Worker が引き継ぐ | `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation`、`BeginOwnedSessionAsync` | work item の lease とは別。HTTP の再開の後を Service API が動かす間は所有が無い |
+| 所有 | — | Worker が実行を動かしている間、その実行を排他に持つこと。lease を heartbeat で延長し、世代（`owner_generation`）の一致で書き込みを守る。lease が切れると recovery で別の Worker が引き継ぐ | `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation`、`BeginOwnedSessionAsync` | work item の lease とは別。ドレインの上限時間を過ぎた Worker は、自分から所有を手放す |
+| Worker | — | work item を取り、Engine で実行を動かすプロセスの役割。専用のプロセスのほか、既定の構成では Service API の中でも動く | `ExecutionWorkItemWorkerHostedService`、`Statevia.Service.Runtime.Worker`、設定は `Statevia:Runtime:Worker:*` | Scheduler（期限や時刻を見て work item を積む役割）と Action Host（Action の処理を動かすプロセス）とは別 |
+| ドレイン | — | 停止の合図を受けた Worker が、新しい work item を取るのをやめ、動かしている実行を待機か終端まで進めてから止まること | `WorkerDrainCoordinator`、ログ `70011`〜`70014` | 「グレースフルシャットダウン」は使わない。投影キューの書き込みを待つ処理（`DrainAsync` という名前のメソッド）とは別 |
+| ドレインの上限時間 | — | ドレインで待つ時間の上限。過ぎたら実行を打ち切って手放す | `Statevia:Runtime:Worker:DrainTimeout`（既定 5 分） | コンテナの実行環境が強制終了するまでの「停止の猶予」とは別。停止の猶予は、ドレインの上限時間より長くする |
 | 冪等キー | — | 同じ Command やイベント配送を二重に適用しないための記録 | `command_dedup`、`event_delivery_dedup` | — |
 | スキーマグループ | — | DB スキーマの文書で、テーブルをまとめて呼ぶ名前 | `KnowledgeSpace`（定義・Project など）/ `ExecutionSpace`（実行の記録など）。[database-schema.md](database-schema.md) の表の列 | コードの型・名前空間・DB スキーマではない |
 

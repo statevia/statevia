@@ -416,6 +416,16 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
             CancellationToken ct) =>
             EnqueueManyAsync(items, ct);
 
+        public Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimForExecutionsAsync(
+            string leaseOwner,
+            DateTime utcNow,
+            TimeSpan leaseDuration,
+            int limit,
+            IReadOnlyList<string>? kinds,
+            IReadOnlyCollection<Guid> executionIds,
+            CancellationToken ct) =>
+            throw new NotImplementedException();
+
         public Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimAsync(
             string leaseOwner,
             DateTime utcNow,

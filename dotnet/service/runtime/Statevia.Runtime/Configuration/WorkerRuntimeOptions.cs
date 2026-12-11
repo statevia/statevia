@@ -1,11 +1,12 @@
 namespace Statevia.Runtime.Configuration;
 
-/// <summary>ワーカーのプロセス内並列と無進捗 watchdog、試行上限の起動設定。</summary>
+/// <summary>ワーカーのプロセス内並列と無進捗 watchdog、試行上限、ドレインの上限時間の起動設定。</summary>
 /// <remarks>
 /// <para>セクション <c>Statevia:Runtime:Worker</c>。API 内 HostedService と split-runtime の worker で同じキーを読む。</para>
 /// <para>範囲外は <c>ValidateOnStart</c> で起動失敗する。既定へ黙って落とさない。</para>
 /// <para>既定 <see cref="MaxConcurrency"/> は 1（現行の直列互換）。上限 64 は暴発防止であり容量の推奨ではない。</para>
 /// <para>既定 <see cref="MaxAttempts"/> は 20。所有獲得失敗はカウントしない。</para>
+/// <para>既定 <see cref="DrainTimeout"/> は 5 分。停止の合図の後、載せている実行を待機か終端まで進めて待つ時間（ドレイン）の上限。0 は待たない。</para>
 /// </remarks>
 public sealed class WorkerRuntimeOptions
 {
@@ -36,6 +37,14 @@ public sealed class WorkerRuntimeOptions
     /// <summary>未分類例外の再試行上限。暴発防止であり推奨値ではない。</summary>
     public const int MaxMaxAttempts = 1000;
 
+    /// <summary>ドレインの上限時間の下限。0 は停止の合図と同時に処理を打ち切る（待たない）。</summary>
+    public static readonly TimeSpan MinDrainTimeout = TimeSpan.Zero;
+
+    /// <summary>
+    /// ドレインの上限時間の上限。Action のタイムアウトのコード絶対天井（1 時間）と同じにする。これより長く待っても、守れる Action が無い。
+    /// </summary>
+    public static readonly TimeSpan MaxDrainTimeout = TimeSpan.FromHours(1);
+
     /// <summary>Start / Resume のプロセス内同時処理件数。既定 1。</summary>
     public int MaxConcurrency { get; set; } = MinMaxConcurrency;
 
@@ -51,4 +60,10 @@ public sealed class WorkerRuntimeOptions
     /// Start / Resume / Cancel の claim 試行上限。既定 20。所有獲得失敗は対象外。
     /// </summary>
     public int MaxAttempts { get; set; } = 20;
+
+    /// <summary>
+    /// ドレインの上限時間。既定 5 分。停止の合図の後、Start と Resume の取得を止め、載せている実行が待機か終端に達するまでこの時間だけ待つ。
+    /// 過ぎたら残った実行の work item と所有を手放して終わる。オーケストレーターの停止の猶予はこれより長くする。
+    /// </summary>
+    public TimeSpan DrainTimeout { get; set; } = TimeSpan.FromMinutes(5);
 }

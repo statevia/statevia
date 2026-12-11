@@ -12,12 +12,24 @@ namespace Statevia.Runtime.Services;
 /// </remarks>
 internal static partial class ExecutionWorkItemWorkerLogMessages
 {
+    /// <summary>
+    /// work item の取得の反復、またはドレインで待っていた処理が、例外で失敗したことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
     [LoggerMessage(
         EventId = 70001,
         Level = LogLevel.Error,
         Message = "Execution work item worker iteration failed.")]
     public static partial void WorkerIterationFailed(this ILogger logger, Exception exception);
 
+    /// <summary>
+    /// work item の処理が失敗し、再試行のために Release することを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70002,
         Level = LogLevel.Error,
@@ -28,12 +40,27 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Guid workItemId,
         Guid? tenantId);
 
+    /// <summary>
+    /// 処理中に work item か所有の lease を失い、処理を中断したことを記録する。
+    /// </summary>
+    /// <remarks>ほかの Worker が引き継ぎうる。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70003,
         Level = LogLevel.Warning,
         Message = "Execution work item {WorkItemId} lost lease during processing; another worker may reclaim it. TenantId={tenantId}")]
     public static partial void WorkItemLeaseLost(this ILogger logger, Guid workItemId, Guid? tenantId);
 
+    /// <summary>
+    /// lease を延ばす heartbeat が例外で失敗したことを記録する。
+    /// </summary>
+    /// <remarks>lease の喪失として処理を中断する。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70004,
         Level = LogLevel.Warning,
@@ -44,6 +71,14 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Guid workItemId,
         Guid? tenantId);
 
+    /// <summary>
+    /// 実行の所有を取れず、work item を試行に数えずに Release することを記録する。
+    /// </summary>
+    /// <remarks>ほかの Worker がその実行を所有しているときに出る。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70005,
         Level = LogLevel.Warning,
@@ -54,6 +89,14 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Guid executionId,
         Guid tenantId);
 
+    /// <summary>
+    /// 処理の後に所有を解放できなかったことを記録する。
+    /// </summary>
+    /// <remarks>所有は lease が切れるまで残る。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70006,
         Level = LogLevel.Warning,
@@ -64,18 +107,36 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Guid workItemId,
         Guid? tenantId);
 
+    /// <summary>
+    /// この Worker が載せている実行への Cancel で、処理に割り込んだことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70007,
         Level = LogLevel.Information,
         Message = "Worker interrupted locally owned execution for Cancel. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void WorkerLocalCancelInterrupt(this ILogger logger, Guid executionId, Guid? tenantId);
 
+    /// <summary>
+    /// この Worker が載せている実行への Cancel を、割り込みの前に Engine へ適用することを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70008,
         Level = LogLevel.Information,
         Message = "Worker applied Engine cancel before local IRQ. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void WorkerLocalCancelApplied(this ILogger logger, Guid executionId, Guid? tenantId);
 
+    /// <summary>
+    /// 使用中のライフサイクル（Start / Resume）のスロット数が変わったことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="activeLifecycleSlots">使用中のスロット数。</param>
+    /// <param name="maxConcurrency">同時処理の上限。</param>
     [LoggerMessage(
         EventId = 70009,
         Level = LogLevel.Information,
@@ -85,6 +146,16 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         int activeLifecycleSlots,
         int maxConcurrency);
 
+    /// <summary>
+    /// work item を恒久の失敗、または試行の上限として終えることを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="workItemKind">work item の種別（Start / Resume / Cancel）。</param>
+    /// <param name="failureReason">恒久失敗の理由。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
     [LoggerMessage(
         EventId = 70010,
         Level = LogLevel.Error,
@@ -101,4 +172,74 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         string workItemKind,
         string failureReason,
         Guid? tenantId);
+
+    /// <summary>
+    /// ドレイン（停止の合図の後、処理中の work item が待機か終端に達するのを待つこと）を始めたことを記録する。
+    /// </summary>
+    /// <remarks>処理中の work item が無いときは出さない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="inFlightCount">処理中の work item の件数。</param>
+    /// <param name="drainTimeoutMs">ドレインの上限時間（ミリ秒）。</param>
+    [LoggerMessage(
+        EventId = 70011,
+        Level = LogLevel.Information,
+        Message = "Worker drain started. InFlightCount={inFlightCount} DrainTimeoutMs={drainTimeoutMs}")]
+    public static partial void WorkerDrainStarted(this ILogger logger, int inFlightCount, long drainTimeoutMs);
+
+    /// <summary>
+    /// 上限時間の内に、処理中の work item が全部終わってドレインを終えたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="elapsedMs">ドレインにかかった時間（ミリ秒）。</param>
+    [LoggerMessage(
+        EventId = 70012,
+        Level = LogLevel.Information,
+        Message = "Worker drain completed. ElapsedMs={elapsedMs}")]
+    public static partial void WorkerDrainCompleted(this ILogger logger, long elapsedMs);
+
+    /// <summary>
+    /// ドレインの上限時間を過ぎたので、まだ載せている実行を打ち切って手放すことを記録する。
+    /// </summary>
+    /// <remarks>実行 ID は並列度の上限（64）までなので、1 件のログに並べる。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="abandonedCount">手放す実行の件数。</param>
+    /// <param name="executionIds">手放す実行の ID（カンマ区切り）。</param>
+    [LoggerMessage(
+        EventId = 70013,
+        Level = LogLevel.Warning,
+        Message = "Worker drain timed out; abandoning loaded executions. AbandonedCount={abandonedCount} ExecutionIds={executionIds}")]
+    public static partial void WorkerDrainTimedOut(this ILogger logger, int abandonedCount, string executionIds);
+
+    /// <summary>
+    /// ドレインの打ち切りで、所有の解放か work item の Release に失敗したことを記録する。
+    /// </summary>
+    /// <remarks>手放せなかった分は、lease が切れた後にほかの Worker が引き継ぐ。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70014,
+        Level = LogLevel.Warning,
+        Message = "Worker drain failed to abandon work item. WorkItemId={workItemId} ExecutionId={executionId} TenantId={tenantId}")]
+    public static partial void WorkerDrainAbandonFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid workItemId,
+        Guid executionId,
+        Guid? tenantId);
+
+    /// <summary>
+    /// Cancel で割り込まれた処理がもう一度 Cancel を適用しようとしたとき、実行がすでに終端で Engine に無かったことを記録する。
+    /// </summary>
+    /// <remarks>割り込みの前の Cancel が適用済みなので、異常ではない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70015,
+        Level = LogLevel.Information,
+        Message = "Worker skipped second cancel because the execution is already terminal. ExecutionId={executionId} TenantId={tenantId}")]
+    public static partial void WorkerLocalCancelAlreadyTerminal(this ILogger logger, Guid executionId, Guid? tenantId);
 }

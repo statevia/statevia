@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.19 |
-| 更新日 | 2026-11-22 |
+| Version | 1.20 |
+| 更新日 | 2026-12-11 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.20（2026-12-11）**: Worker を安全に止める手順（ドレインと停止の猶予）を追加。
 
 **Version 1.19（2026-11-22）**: Action Module の load 状態を Studio の `/admin/modules`（テナント管理者）でも確かめられることを追記。reload は CLI のまま。
 
@@ -84,6 +86,33 @@ docker compose -f docker-compose.yml -f compose/split-runtime.yml up -d
 docker compose -f docker-compose.yml -f compose/split-runtime.yml \
   up -d --scale worker=2 --force-recreate worker
 ```
+
+### Worker を安全に止める
+
+Worker は停止の合図（SIGTERM）を受けると、処理中の実行を待機か終端まで進めてから止まります（ドレイン。動きは [durability.md](../concepts/durability.md#計画的な停止ドレイン)）。この時間を確保できるように、コンテナの実行環境が強制終了するまでの猶予を設定してください。
+
+| 設定 | 既定 | 決め方 |
+| --- | --- | --- |
+| `Statevia__Runtime__Worker__DrainTimeout` | 5 分 | いちばん長い Action にかかる時間より長くする。上限は 1 時間 |
+| コンテナの停止の猶予 | compose では 6 分（`stop_grace_period`） | `DrainTimeout` に、後片付けの 30 秒と余裕を足す |
+
+- compose では `worker` と `service-api`（既定の構成では Worker を内蔵する）の `stop_grace_period` を 6 分にしてあります。`DrainTimeout` を延ばすときは、こちらも延ばします。
+- **Kubernetes では、Pod の `terminationGracePeriodSeconds` が既定の 30 秒のままでは足りません。** 既定の `DrainTimeout` なら 360 以上にします。
+- 猶予が足りないと、ドレインの途中で強制終了されます。途中だった実行は `FAILED` になるか、最後の待機からやり直しになります。分岐の合流の後だった実行は、`ACTIVE` のまま残ります。
+- 止めている間もほかの処理を進めるには、Worker を 2 台以上にします。1 台だけだと、止めている間は新しい実行も、分岐の子も始まりません。
+
+止めるときは `docker stop`、`docker compose stop`、`docker compose up -d`（作り直し）を使います。`docker kill` と `docker compose kill` は、待たずに強制終了します。
+
+止まり方は Worker のログで確かめます。
+
+| EventId | 意味 | 対応 |
+| --- | --- | --- |
+| `70011` | ドレインを始めた。`InFlightCount` は処理中の work item の件数 | 不要 |
+| `70012` | 上限時間の内に終わった | 不要 |
+| `70013`（Warning） | 上限時間を過ぎ、実行を打ち切った。`ExecutionIds` が対象 | その実行が `FAILED` になっていないか、`ACTIVE` のまま進まなくなっていないかを確かめる（[途中で止まった実行の扱い](../concepts/durability.md#途中で止まった実行の扱い)）。繰り返すなら `DrainTimeout` と停止の猶予を延ばす |
+| `70014`（Warning） | 打ち切った実行を手放せなかった | 不要（lease が切れた後にほかの Worker が引き継ぐ） |
+
+### 分離をやめる
 
 通常の `docker compose up -d` では `scheduler` / `worker` は定義されず、API 内 HostedService のままです。分離をやめるときは次のように戻します。
 
@@ -189,7 +218,7 @@ Worker をホストで動かすときは、いつもの重ね合わせに `--sca
 | service-api | `DATABASE_URL`（`POSTGRES_*` から組み立て）, `ASPNETCORE_URLS`, `ASPNETCORE_ENVIRONMENT`（compose では `Development`）。分離時は override で `Statevia__Runtime__EnableInProcess*=false`。ブラウザから API へ直叩きする場合のみ `Statevia__Cors__AllowedOrigins__0`（未設定時はクロスオリジン不許可。Studio はプロキシ） |
 | postgres    | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`（`.env` / `.env.example`） |
 | action-host | `ASPNETCORE_URLS`（compose では `http://+:5001`）, `STATEVIA_MODULES_PATH`（`/app/modules`） |
-| scheduler / worker | `DATABASE_URL`（`compose/split-runtime.yml`）。ローカル compose は `DOTNET_ENVIRONMENT=Development`（Generic Host。ASP.NET イメージ既定の Production を上書き）。worker は `Statevia__ActionHost__Endpoints__0` と `Endpoints__1` を API と共有し、`BaseUrl` は空。JWT 署名鍵は不要。並列は `Statevia__Runtime__Worker__MaxConcurrency`（API 内既定 1、分離 compose 未設定時 16。範囲 1〜64）。Cancel 独立ループは `Statevia__Runtime__Worker__CancelConcurrency`（未設定時 1。範囲 1〜8）。分離 compose では `STATEVIA_WORKER_MAX_CONCURRENCY` / `STATEVIA_WORKER_CANCEL_CONCURRENCY` で上書き。watchdog は `Statevia__Runtime__Worker__NoProgressTimeout`（既定 `00:10:00`。長い Action は対象外）。API 内ワーカーでも同じキー |
+| scheduler / worker | `DATABASE_URL`（`compose/split-runtime.yml`）。ローカル compose は `DOTNET_ENVIRONMENT=Development`（Generic Host。ASP.NET イメージ既定の Production を上書き）。worker は `Statevia__ActionHost__Endpoints__0` と `Endpoints__1` を API と共有し、`BaseUrl` は空。JWT 署名鍵は不要。並列は `Statevia__Runtime__Worker__MaxConcurrency`（API 内既定 1、分離 compose 未設定時 16。範囲 1〜64）。Cancel 独立ループは `Statevia__Runtime__Worker__CancelConcurrency`（未設定時 1。範囲 1〜8）。分離 compose では `STATEVIA_WORKER_MAX_CONCURRENCY` / `STATEVIA_WORKER_CANCEL_CONCURRENCY` で上書き。watchdog は `Statevia__Runtime__Worker__NoProgressTimeout`（既定 `00:10:00`。長い Action は対象外）。停止時に待つ上限は `Statevia__Runtime__Worker__DrainTimeout`（既定 `00:05:00`。[Worker を安全に止める](#worker-を安全に止める)）。API 内ワーカーでも同じキー |
 | ui-studio  | `SERVICE_API_INTERNAL_BASE` |
 
 詳細は `docker-compose.yml` / `compose/split-runtime.yml` と [environment-variables.md](../reference/environment-variables.md) を参照してください。

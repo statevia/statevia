@@ -56,6 +56,30 @@ public interface IExecutionWorkQueue
         CancellationToken ct);
 
     /// <summary>
+    /// 指定した実行の work item だけを対象に、処理可能で未 lease または期限切れの項目を排他取得する。
+    /// </summary>
+    /// <remarks>
+    /// <para>Worker がドレイン中（停止の合図の後、載せている実行を待機か終端まで進めている間）に、自分が載せている実行の Cancel だけを取るために使う。</para>
+    /// <para><paramref name="executionIds"/> が空のときは全件を対象にせず、DB に問い合わせずに空を返す。それ以外の取得の条件と順は <see cref="ClaimAsync"/> と同じ。</para>
+    /// </remarks>
+    /// <param name="leaseOwner">取得ワーカー ID。</param>
+    /// <param name="utcNow">現在 UTC 時刻。</param>
+    /// <param name="leaseDuration">lease 有効期間。</param>
+    /// <param name="limit">最大取得件数。</param>
+    /// <param name="kinds">取得する kind の許可リスト。null または空なら種別を問わない。</param>
+    /// <param name="executionIds">取得の対象にする実行 ID。空なら何も取得しない。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>取得して lease を設定した項目。</returns>
+    Task<IReadOnlyList<ExecutionWorkItemRow>> ClaimForExecutionsAsync(
+        string leaseOwner,
+        DateTime utcNow,
+        TimeSpan leaseDuration,
+        int limit,
+        IReadOnlyList<string>? kinds,
+        IReadOnlyCollection<Guid> executionIds,
+        CancellationToken ct);
+
+    /// <summary>
     /// 所有中の項目の lease 期限を延長する（処理中 heartbeat）。
     /// </summary>
     /// <param name="workItemId">ワーク項目 ID。</param>
