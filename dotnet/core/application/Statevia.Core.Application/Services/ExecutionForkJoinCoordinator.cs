@@ -353,6 +353,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                             innerCt)
                         .ConfigureAwait(false);
 
+                    await lifecycle.EnsureOwnershipHeldAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false);
+
                     if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(
                                 parentExecutionId,
                                 writeStatus,

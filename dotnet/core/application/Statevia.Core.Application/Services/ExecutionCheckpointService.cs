@@ -390,104 +390,122 @@ internal sealed class ExecutionCheckpointService(
     /// <summary>
     /// Persist ゲート内トランザクション: 投影更新・checkpoint Upsert・所有クリア。
     /// </summary>
+    /// <remarks>
+    /// 所有を持っているときは、実行の状態・グラフ・Operational Projection を書いた後に、世代付きの Checkpoint の保存をする。
+    /// 0 行（所有を失った）なら <see cref="ExecutionOwnershipLostException"/> でトランザクション全体をロールバックし、fencing 喪失として返す。
+    /// 所有を失った Worker が、新しい持ち主の進めた実行の記録を古い断面で上書きしないため。
+    /// 所有の行のロックを書き込みの後に取るのは、投影の更新（<c>executions</c> → 所有の行）とロックの順序をそろえ、デッドロックを避けるためである。
+    /// </remarks>
     /// <returns>fencing 喪失と stale skip の有無。</returns>
     private async Task<(bool FenceLost, bool SkippedStalePersist)> PersistCheckpointDocumentUnderTransactionAsync(
         CheckpointDocumentPersistRequest request,
         CancellationToken ct)
     {
         var skippedStalePersist = false;
-        var fenceLost = await executor.ExecuteReadCommittedAsync(
-            async (uow, innerCt) =>
-            {
-                var existingCheckpoint = await checkpointStore
-                    .GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                    .ConfigureAwait(false);
-                if (existingCheckpoint is not null
-                    && ExecutionEngineSession.TryParseRuntimeCheckpoint(existingCheckpoint.CheckpointJson, out var stored, out _)
-                    && IsRuntimeCheckpointLessAdvanced(request.Checkpoint, stored))
+        bool fenceLost;
+        try
+        {
+            fenceLost = await executor.ExecuteReadCommittedAsync(
+                async (uow, innerCt) =>
                 {
-                    skippedStalePersist = true;
-                    logger.SkipStaleCheckpointPersist(
-                        request.ExecutionId,
-                        request.NodeId,
-                        stored.PendingWaits.Count,
-                        request.Checkpoint.PendingWaits.Count,
-                        stored.Graph.Nodes.Count,
-                        request.Checkpoint.Graph.Nodes.Count);
-                    return false;
-                }
-
-                var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                    .ConfigureAwait(false);
-                if (execution is not null && request.Status is not null && request.GraphJson is not null)
-                {
-                    await executions
-                        .UpdateExecutionAndSnapshotAsync(
-                            uow,
-                            request.ExecutionId,
-                            request.Status,
-                            request.CancelRequested,
-                            request.GraphJson,
-                            innerCt)
+                    var existingCheckpoint = await checkpointStore
+                        .GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
                         .ConfigureAwait(false);
-                    await projection.SyncOperationalProjectionAsync(
-                            uow,
-                            request.ExecutionId,
-                            execution.TenantId,
-                            request.Status,
-                            request.GraphJson,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false);
-                }
-
-                if (ownership.TryGet(request.ExecutionId, out _, out var generation))
-                {
-                    var upserted = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
-                            uow,
-                            new ExecutionCheckpointRuntimeUpsert(
-                                request.ExecutionId,
-                                generation,
-                                request.CheckpointJson,
-                                request.Checkpoint.SchemaVersion,
-                                request.UpdatedAt),
-                            innerCt)
-                        .ConfigureAwait(false);
-                    // false = 世代不一致。DB 所有は勝者側に残し、呼び出し側でローカル Clear/Unload する。
-                    if (!upserted)
-                        return true;
-
-                    await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)
-                        .ConfigureAwait(false);
-                    return false;
-                }
-
-                await checkpointStore.UpsertAsync(
-                    uow,
-                    new ExecutionCheckpointDocument
+                    if (existingCheckpoint is not null
+                        && ExecutionEngineSession.TryParseRuntimeCheckpoint(existingCheckpoint.CheckpointJson, out var stored, out _)
+                        && IsRuntimeCheckpointLessAdvanced(request.Checkpoint, stored))
                     {
-                        ExecutionId = request.ExecutionId,
-                        CheckpointJson = request.CheckpointJson,
-                        SchemaVersion = request.Checkpoint.SchemaVersion,
-                        UpdatedAt = request.UpdatedAt
-                    },
-                    innerCt).ConfigureAwait(false);
-
-                var existing = await checkpointStore.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                    .ConfigureAwait(false);
-                if (existing?.OwnerWorkerId is not null)
-                {
-                    await checkpointStore.TryClearOwnershipAsync(
-                            uow,
+                        skippedStalePersist = true;
+                        logger.SkipStaleCheckpointPersist(
                             request.ExecutionId,
-                            existing.OwnerGeneration,
-                            innerCt)
-                        .ConfigureAwait(false);
-                }
+                            request.NodeId,
+                            stored.PendingWaits.Count,
+                            request.Checkpoint.PendingWaits.Count,
+                            stored.Graph.Nodes.Count,
+                            request.Checkpoint.Graph.Nodes.Count);
+                        return false;
+                    }
 
-                return false;
-            },
-            ct).ConfigureAwait(false);
+                    var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
+                    var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    if (execution is not null && request.Status is not null && request.GraphJson is not null)
+                    {
+                        await executions
+                            .UpdateExecutionAndSnapshotAsync(
+                                uow,
+                                request.ExecutionId,
+                                request.Status,
+                                request.CancelRequested,
+                                request.GraphJson,
+                                innerCt)
+                            .ConfigureAwait(false);
+                        await projection.SyncOperationalProjectionAsync(
+                                uow,
+                                request.ExecutionId,
+                                execution.TenantId,
+                                request.Status,
+                                request.GraphJson,
+                                nodeIdToClear: null,
+                                innerCt)
+                            .ConfigureAwait(false);
+                    }
+
+                    if (owned)
+                    {
+                        var upserted = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
+                                uow,
+                                new ExecutionCheckpointRuntimeUpsert(
+                                    request.ExecutionId,
+                                    generation,
+                                    request.CheckpointJson,
+                                    request.Checkpoint.SchemaVersion,
+                                    request.UpdatedAt),
+                                innerCt)
+                            .ConfigureAwait(false);
+                        // false = 世代不一致。上の書き込みごとロールバックし、DB 所有は勝者側に残す。呼び出し側でローカル Clear/Unload する。
+                        if (!upserted)
+                        {
+                            throw new ExecutionOwnershipLostException(
+                                $"The worker lost ownership of execution '{request.ExecutionId:D}' (generation {generation}).");
+                        }
+
+                        await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)
+                            .ConfigureAwait(false);
+                        return false;
+                    }
+
+                    await checkpointStore.UpsertAsync(
+                        uow,
+                        new ExecutionCheckpointDocument
+                        {
+                            ExecutionId = request.ExecutionId,
+                            CheckpointJson = request.CheckpointJson,
+                            SchemaVersion = request.Checkpoint.SchemaVersion,
+                            UpdatedAt = request.UpdatedAt
+                        },
+                        innerCt).ConfigureAwait(false);
+
+                    var existing = await checkpointStore.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    if (existing?.OwnerWorkerId is not null)
+                    {
+                        await checkpointStore.TryClearOwnershipAsync(
+                                uow,
+                                request.ExecutionId,
+                                existing.OwnerGeneration,
+                                innerCt)
+                            .ConfigureAwait(false);
+                    }
+
+                    return false;
+                },
+                ct).ConfigureAwait(false);
+        }
+        catch (ExecutionOwnershipLostException)
+        {
+            fenceLost = true;
+        }
 
         return (fenceLost, skippedStalePersist);
     }

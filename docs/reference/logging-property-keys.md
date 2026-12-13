@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.8 |
-| 更新日 | 2026-12-11 |
+| Version | 1.9 |
+| 更新日 | 2026-12-13 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.9（2026-12-13）**: Worker が実行の記録を書く前に所有を失っていたと分かり、書かずに手放したログ（`70016`）を足す。キーは既存の `WorkItemId` / `ExecutionId` を使う。
 
 **Version 1.8（2026-12-11）**: Worker のドレインのログ（`70011`〜`70014`）と、終端になった実行への 2 回目のキャンセルを読み飛ばしたログ（`70015`）を足す。キー `InFlightCount` / `DrainTimeoutMs` / `AbandonedCount` / `ExecutionIds` を足す。
 
@@ -150,7 +152,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ドレインの上限時間 | `DrainTimeoutMs` | Worker | 同じログ（`70011`）。ミリ秒。`Statevia:Runtime:Worker:DrainTimeout` |
 | 打ち切った件数 | `AbandonedCount` | Worker | ドレインの上限時間切れ（`70013`）。打ち切って手放す実行の件数 |
 | 打ち切った実行 | `ExecutionIds` | Worker | 同じログ（`70013`）。実行の UUID をカンマ区切りで並べる。`MaxConcurrency` の上限（64）を超えない |
-| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`） |
+| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`） |
 | work item 種別 | `WorkItemKind` | Worker | Start / Resume / Cancel |
 | 恒久失敗理由 | `FailureReason` | Worker | `restore_invalid` / `definition_version_missing` / `max_attempts`。YAML 全文は出さない |
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |

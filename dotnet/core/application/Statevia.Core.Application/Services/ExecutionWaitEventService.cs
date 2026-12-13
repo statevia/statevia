@@ -515,6 +515,8 @@ internal sealed class ExecutionWaitEventService(
                         ctInner)
                     .ConfigureAwait(false);
 
+                await lifecycle.EnsureOwnershipHeldAsync(uow, persist.ExecutionId, ctInner).ConfigureAwait(false);
+
                 if (persist.EngineStillLoaded)
                 {
                     if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(

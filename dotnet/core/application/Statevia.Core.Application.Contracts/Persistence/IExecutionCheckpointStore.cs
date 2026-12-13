@@ -13,6 +13,11 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// 契約上は RDB 行ではなく文書（document）として扱う。
 /// 所有・fencing 更新は世代一致条件付き API を用いる。
 /// </para>
+/// <para>
+/// 所有の獲得・lease の延長・世代付きの Checkpoint の保存・所有の解除は、条件の判定と書き込みを原子的に行い、
+/// 同じ実行を 2 つの Worker が同時に獲得しても成功するのは 1 つだけになる。所有を失った Worker（古い世代）の書き込みは失敗する。
+/// これらは SaveChanges を待たず、参加中のトランザクションの中ですぐに書き込む。
+/// </para>
 /// </remarks>
 public interface IExecutionCheckpointStore
 {
@@ -48,7 +53,8 @@ public interface IExecutionCheckpointStore
 
     /// <summary>
     /// 所有を獲得し <see cref="ExecutionCheckpointDocument.OwnerGeneration"/> を +1 する。
-    /// 文書が無ければ <paramref name="seed"/> で作成してから獲得する。
+    /// 文書が無ければ <paramref name="seed"/> で作成し、世代 1 で獲得する。
+    /// 獲得できるのは、未所有・同じ Worker の再獲得・lease 切れのときだけ。他の Worker が lease 中なら失敗する。
     /// </summary>
     /// <returns>獲得後の世代。失敗時は null。</returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>
@@ -66,21 +72,21 @@ public interface IExecutionCheckpointStore
         CancellationToken ct);
 
     /// <summary>
-    /// 期限切れ所有を原子的に奪取し世代を +1 する（Scheduler recovery 用）。
+    /// 世代一致時のみ所有の行をロックし、参加中のトランザクションの間、所有を持ち続けていることを保証する。
     /// </summary>
-    /// <returns>奪取後の世代。対象なしは null。</returns>
+    /// <remarks>
+    /// 実行の記録を書くトランザクションの中で、コミットの前に呼ぶ。ロックを持つ間、回復（<c>FOR UPDATE SKIP LOCKED</c>）は世代を上げられず、
+    /// 他の Worker の獲得はコミットまで待つ。値は変えない。行が無い（終端で削除済み）ときも <see langword="false"/> を返す。
+    /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
-    /// <param name="workerId">所有する Worker の ID。</param>
-    /// <param name="nowUtc">判定に使う現在時刻（UTC）。</param>
-    /// <param name="newLeaseUntilUtc">奪取後の lease の期限（UTC）。</param>
+    /// <param name="ownerGeneration">所有の世代。一致するときだけロックする。</param>
     /// <param name="ct">キャンセル トークン。</param>
-    Task<long?> TrySeizeExpiredOwnershipAsync(
+    /// <returns>ロックできたら <see langword="true"/>。世代が一致しなければ（所有を失った）<see langword="false"/>。</returns>
+    Task<bool> TryLockOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        string workerId,
-        DateTime nowUtc,
-        DateTime newLeaseUntilUtc,
+        long ownerGeneration,
         CancellationToken ct);
 
     /// <summary>世代一致時のみ lease を延長する。</summary>
@@ -117,31 +123,5 @@ public interface IExecutionCheckpointStore
         ICoreUnitOfWork uow,
         Guid executionId,
         long ownerGeneration,
-        CancellationToken ct);
-
-    /// <summary>lease 期限切れかつ所有者がいる実行 ID を列挙する。</summary>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="nowUtc">判定に使う現在時刻（UTC）。</param>
-    /// <param name="limit">返す件数の上限。</param>
-    /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>最大 <paramref name="limit"/> 件の Execution ID。</returns>
-    Task<IReadOnlyList<Guid>> ListExpiredOwnedExecutionIdsAsync(
-        ICoreUnitOfWork uow,
-        DateTime nowUtc,
-        int limit,
-        CancellationToken ct);
-
-    /// <summary>
-    /// 期限切れ所有を世代 +1 のうえ所有者なしにし、recovery enqueue の直前に呼ぶ。
-    /// </summary>
-    /// <returns>更新できたとき true。</returns>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="executionId">Execution ID。</param>
-    /// <param name="nowUtc">判定に使う現在時刻（UTC）。</param>
-    /// <param name="ct">キャンセル トークン。</param>
-    Task<bool> TryBumpGenerationAndClearExpiredOwnerAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        DateTime nowUtc,
         CancellationToken ct);
 }

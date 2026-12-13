@@ -289,6 +289,52 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(1, executions.MarkUnclassifiedAttemptLimitCalls);
     }
 
+    /// <summary>
+    /// 回復の処理が所有を失った例外を投げたら、試行の上限でも失敗に数えず Failed にもせず、ローカルの所有を捨てて work item を数えずに戻す。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenOwnershipLost_AbandonsSessionAndReleasesWithoutCounting()
+    {
+        // Arrange
+        var executionId = Guid.Parse("72727272-7272-7272-7272-727272727272");
+        var workItemId = Guid.Parse("82828282-8282-8282-8282-828282828282");
+        var payload = JsonSerializer.Serialize(
+            new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Recovery),
+            ExecutionWorkItemPayloadJson.Options);
+        var item = new ExecutionWorkItemRow
+        {
+            WorkItemId = workItemId,
+            ExecutionId = executionId,
+            Kind = ExecutionWorkItemKinds.Resume,
+            Payload = payload,
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 20,
+            CreatedAt = DateTime.UtcNow
+        };
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var executions = new RecordingExecutionService
+        {
+            BeginGenerationToReturn = 1,
+            RecoverException = new ExecutionOwnershipLostException()
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(() => queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(1.5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(1, executions.AbandonCalls);
+        Assert.Equal(0, executions.EndOwnedSessionCalls);
+        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
+    }
+
     /// <summary>試行の上限の印は、テナントの文脈を設定し直してから付ける（文脈が無いと印の処理が失敗し、Complete に届かない）。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenAttemptLimitReached_MarksWithinTenantContext()

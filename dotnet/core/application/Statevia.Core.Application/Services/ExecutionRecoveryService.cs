@@ -89,6 +89,8 @@ internal sealed class ExecutionRecoveryService(
                         innerCt)
                     .ConfigureAwait(false);
 
+                await lifecycle.EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
+
                 if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, innerCt)
                         .ConfigureAwait(false))
                 {

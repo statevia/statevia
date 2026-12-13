@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Persistence;
 using Statevia.Core.Application.Contracts.Security;
@@ -464,6 +465,24 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                         .ConfigureAwait(false);
                 }
             }
+            catch (ExecutionOwnershipLostException)
+            {
+                // 実行の記録を書く前に所有を失っていた（トランザクションはロールバック済み）。lease 切れと同じく失敗に数えず、
+                // ローカルの所有を捨てて Unload する。work item の lease はまだ持っているので、所有を取れなかったときと同じく数えずに戻す。
+                logger.WorkItemOwnershipLost(item.WorkItemId, item.ExecutionId, tenantId);
+                using (RestoreTenantContext(scopedServices, tenantState))
+                {
+                    await executions!.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
+                }
+
+                sessionStarted = false;
+                await queue.ReleaseWithoutCountingAttemptAsync(
+                        item.WorkItemId,
+                        _leaseOwner,
+                        DateTime.UtcNow.Add(RetryDelay),
+                        ct)
+                    .ConfigureAwait(false);
+            }
             catch (Exception exception)
             {
                 // テナントの文脈はこの catch に来る前に外れている。上限・恒久の失敗の処理は文脈を要るので、設定し直す。
@@ -482,15 +501,30 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
         finally
         {
-            if (registered)
-                _ownedRegistry.Unregister(item.ExecutionId);
-
-            if (sessionStarted)
-                await EndSessionAsync(item, executions, tenantId).ConfigureAwait(false);
-
+            await ReleaseProcessAsync(item, registered, sessionStarted, executions, tenantId).ConfigureAwait(false);
             processCts.Dispose();
             heartbeatCts.Dispose();
         }
+    }
+
+    /// <summary>work item の処理の後始末として、ローカルの所有の登録を外し、始めたセッションを終える。</summary>
+    /// <param name="item">処理した work item。</param>
+    /// <param name="registered">ローカルの所有を登録したか。</param>
+    /// <param name="sessionStarted">所有つきのセッションがまだ続いているか。</param>
+    /// <param name="executions">実行のサービス。テナントの文脈を確立する前に失敗したときは null。</param>
+    /// <param name="tenantId">work item のテナント ID。分からないときは null。</param>
+    private async Task ReleaseProcessAsync(
+        ExecutionWorkItemRow item,
+        bool registered,
+        bool sessionStarted,
+        IExecutionService? executions,
+        Guid? tenantId)
+    {
+        if (registered)
+            _ownedRegistry.Unregister(item.ExecutionId);
+
+        if (sessionStarted)
+            await EndSessionAsync(item, executions, tenantId).ConfigureAwait(false);
     }
 
     /// <summary>所有つきのセッションを終える。失敗したら記録し、Engine から降ろすだけにする。</summary>

@@ -491,6 +491,8 @@ internal sealed class ExecutionLifecycleCommandService(
                             innerCt)
                         .ConfigureAwait(false);
 
+                    await EnsureOwnershipHeldAsync(uow, resolvedExecutionId, innerCt).ConfigureAwait(false);
+
                     var checkpointSaved = false;
                     if (string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
                         && ExecutionOperationalProjectionSync.HasDurableWaits(graphJson))
@@ -583,6 +585,35 @@ internal sealed class ExecutionLifecycleCommandService(
                 branch.Vars,
                 branch.States,
                 branch.LogicalExecutionId ?? executionId.ToString()));
+
+    /// <summary>
+    /// このプロセスが実行の所有を持つなら、所有の行を世代の条件付きでロックし、所有を失っていれば <see cref="ExecutionOwnershipLostException"/> を投げる。
+    /// </summary>
+    /// <remarks>
+    /// <para>実行の状態・グラフ・Operational Projection を書いた後、Checkpoint の破棄・保存の前に、同じトランザクションの中で呼ぶ。
+    /// 例外でトランザクション全体がロールバックされるので、所有を失った Worker は実行の記録・監査イベント・重複抑止の記録を残さない。
+    /// ロックできれば、コミットまで回復は世代を上げられず、後の世代付きの Checkpoint の保存も成功する。</para>
+    /// <para>ロックの順序を、投影の更新（<c>executions</c> → 所有の行）とそろえるため、トランザクションの最初では呼ばない。
+    /// 逆順にするとデッドロック（40P01）になる。この直列化は <c>executions</c> の更新が 1 行以上のときに効く（終端の後の Running の書き込みは 0 行で、行ロックを取らない）。Checkpoint の破棄より前に呼ぶのは、同じトランザクションで終端の Checkpoint を消した後に、
+    /// 所有を失ったと誤って判定しないためである。</para>
+    /// <para>所有を持たない経路（Service API の同期経路など）では何もしない。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>確認が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有の世代が一致しないとき。</exception>
+    public async Task EnsureOwnershipHeldAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        if (!ownership.TryGet(executionId, out _, out var generation))
+            return;
+
+        if (!await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false))
+        {
+            throw new ExecutionOwnershipLostException(
+                $"The worker lost ownership of execution '{executionId:D}' (generation {generation}).");
+        }
+    }
 
     /// <summary>
     /// Engine から runtime checkpoint を export し永続化する。

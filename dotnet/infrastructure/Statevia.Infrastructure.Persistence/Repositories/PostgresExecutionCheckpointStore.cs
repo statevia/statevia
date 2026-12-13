@@ -7,10 +7,16 @@ namespace Statevia.Infrastructure.Persistence.Repositories;
 /// </summary>
 /// <remarks>
 /// 物理テーブルは <c>execution_runtime_checkpoints</c>。
-/// 所有更新は <c>owner_generation</c> 一致条件付きで fencing する。
+/// 所有の獲得・lease の延長・Checkpoint の保存・所有の解除は、世代（<c>owner_generation</c>）か所有の条件を
+/// WHERE に入れた 1 文の UPDATE（獲得の初回は INSERT … ON CONFLICT DO NOTHING）で行い、影響行数で成否を決める（fencing）。
+/// 読み取りと保存の間に他の Worker や回復が世代を上げても、古い世代の書き込みは 0 行になる。
+/// これらの文は SaveChanges を待たずに、参加中のトランザクションの中ですぐ実行される。
 /// </remarks>
 internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointStore
 {
+    /// <summary>文書を作って初めて獲得したときの所有の世代。</summary>
+    private const long InitialOwnerGeneration = 1;
+
     /// <inheritdoc />
     public async Task UpsertAsync(
         ICoreUnitOfWork uow,
@@ -59,6 +65,15 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <para>文書が無く <paramref name="seed"/> があるときは、<c>INSERT … ON CONFLICT DO NOTHING</c> で世代 1 の行を作る。
+    /// 同時に作ろうとした他方は 0 行になり、下の UPDATE へ進む。</para>
+    /// <para>EF Core の LINQ では <c>ON CONFLICT DO NOTHING</c> を書けないので、この INSERT だけ生の SQL にしている（値はパラメーター）。
+    /// <paramref name="seed"/> から使うのは <c>CheckpointJson</c> と <c>SchemaVersion</c> だけで、更新日時は現在時刻にする。</para>
+    /// <para>行があるときは、未所有・同じ Worker・lease 切れを条件にした 1 文の UPDATE で世代を +1 する。
+    /// 同時の獲得では後の文が先のコミットを待って条件を評価し直すので（PostgreSQL の READ COMMITTED）、
+    /// 他の Worker が先に獲得していれば 0 行になる。世代は同じトランザクションで読み直す（行ロックを持っているので変わらない）。</para>
+    /// </remarks>
     public async Task<long?> TryAcquireOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
@@ -69,66 +84,73 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
         var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
+        var nowUtc = DateTime.UtcNow;
+
+        if (seed is not null)
+        {
+            var inserted = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    INSERT INTO execution_runtime_checkpoints (
+                        execution_id,
+                        checkpoint_json,
+                        schema_version,
+                        updated_at,
+                        owner_worker_id,
+                        lease_until,
+                        owner_generation)
+                    VALUES (
+                        {executionId},
+                        {seed.CheckpointJson},
+                        {seed.SchemaVersion},
+                        {nowUtc},
+                        {workerId},
+                        {leaseUntilUtc},
+                        {InitialOwnerGeneration})
+                    ON CONFLICT (execution_id) DO NOTHING
+                    """,
+                    ct)
+                .ConfigureAwait(false);
+            if (inserted == 1)
+                return InitialOwnerGeneration;
+        }
+
+        var acquired = await db.ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId
+                && (x.OwnerWorkerId == null
+                    || x.OwnerWorkerId == workerId
+                    || x.LeaseUntil == null
+                    || x.LeaseUntil < nowUtc))
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.OwnerWorkerId, workerId)
+                    .SetProperty(x => x.LeaseUntil, leaseUntilUtc)
+                    .SetProperty(x => x.OwnerGeneration, x => x.OwnerGeneration + 1)
+                    .SetProperty(x => x.UpdatedAt, nowUtc),
+                ct)
             .ConfigureAwait(false);
-
-        if (existing is null)
-        {
-            if (seed is null)
-                return null;
-
-            seed.ExecutionId = executionId;
-            seed.OwnerWorkerId = workerId;
-            seed.LeaseUntil = leaseUntilUtc;
-            seed.OwnerGeneration = 1;
-            db.ExecutionCheckpoints.Add(seed);
-            return 1;
-        }
-
-        // 未所有、または自 Worker の再獲得、または期限切れのみ奪取可（通常 Start は未所有想定）。
-        if (existing.OwnerWorkerId is not null
-            && !string.Equals(existing.OwnerWorkerId, workerId, StringComparison.Ordinal)
-            && existing.LeaseUntil is { } until
-            && until > DateTime.UtcNow)
-        {
+        if (acquired == 0)
             return null;
-        }
 
-        existing.OwnerWorkerId = workerId;
-        existing.LeaseUntil = leaseUntilUtc;
-        existing.OwnerGeneration += 1;
-        existing.UpdatedAt = DateTime.UtcNow;
-        return existing.OwnerGeneration;
+        return await db.ExecutionCheckpoints.AsNoTracking()
+            .Where(x => x.ExecutionId == executionId)
+            .Select(x => x.OwnerGeneration)
+            .SingleAsync(ct)
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public async Task<long?> TrySeizeExpiredOwnershipAsync(
+    /// <remarks>値を変えない UPDATE（<c>updated_at = updated_at</c>）で行ロックを取る。</remarks>
+    public async Task<bool> TryLockOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        string workerId,
-        DateTime nowUtc,
-        DateTime newLeaseUntilUtc,
+        long ownerGeneration,
         CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
-        var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(
-                x => x.ExecutionId == executionId
-                    && x.OwnerWorkerId != null
-                    && x.LeaseUntil != null
-                    && x.LeaseUntil < nowUtc,
-                ct)
+        var locked = await uow.GetDb().ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, x => x.UpdatedAt), ct)
             .ConfigureAwait(false);
-        if (existing is null)
-            return null;
-
-        existing.OwnerWorkerId = workerId;
-        existing.LeaseUntil = newLeaseUntilUtc;
-        existing.OwnerGeneration += 1;
-        existing.UpdatedAt = nowUtc;
-        return existing.OwnerGeneration;
+        return locked == 1;
     }
 
     /// <inheritdoc />
@@ -139,18 +161,16 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
         DateTime leaseUntilUtc,
         CancellationToken ct)
     {
-        var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(
-                x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration,
+        var nowUtc = DateTime.UtcNow;
+        var updated = await uow.GetDb().ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.LeaseUntil, leaseUntilUtc)
+                    .SetProperty(x => x.UpdatedAt, nowUtc),
                 ct)
             .ConfigureAwait(false);
-        if (existing is null)
-            return false;
-
-        existing.LeaseUntil = leaseUntilUtc;
-        existing.UpdatedAt = DateTime.UtcNow;
-        return true;
+        return updated == 1;
     }
 
     /// <inheritdoc />
@@ -161,21 +181,18 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     {
         ArgumentNullException.ThrowIfNull(upsert);
         ArgumentException.ThrowIfNullOrWhiteSpace(upsert.CheckpointJson);
-        var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(
-                x => x.ExecutionId == upsert.ExecutionId && x.OwnerGeneration == upsert.OwnerGeneration,
+        var leaseUntilUtc = upsert.LeaseUntilUtc;
+        var updated = await uow.GetDb().ExecutionCheckpoints
+            .Where(x => x.ExecutionId == upsert.ExecutionId && x.OwnerGeneration == upsert.OwnerGeneration)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.CheckpointJson, upsert.CheckpointJson)
+                    .SetProperty(x => x.SchemaVersion, upsert.SchemaVersion)
+                    .SetProperty(x => x.UpdatedAt, upsert.UpdatedAtUtc)
+                    .SetProperty(x => x.LeaseUntil, x => leaseUntilUtc ?? x.LeaseUntil),
                 ct)
             .ConfigureAwait(false);
-        if (existing is null)
-            return false;
-
-        existing.CheckpointJson = upsert.CheckpointJson;
-        existing.SchemaVersion = upsert.SchemaVersion;
-        existing.UpdatedAt = upsert.UpdatedAtUtc;
-        if (upsert.LeaseUntilUtc is { } lease)
-            existing.LeaseUntil = lease;
-        return true;
+        return updated == 1;
     }
 
     /// <inheritdoc />
@@ -185,63 +202,16 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
         long ownerGeneration,
         CancellationToken ct)
     {
-        var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(
-                x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration,
+        var nowUtc = DateTime.UtcNow;
+        var updated = await uow.GetDb().ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.OwnerWorkerId, (string?)null)
+                    .SetProperty(x => x.LeaseUntil, (DateTime?)null)
+                    .SetProperty(x => x.UpdatedAt, nowUtc),
                 ct)
             .ConfigureAwait(false);
-        if (existing is null)
-            return false;
-
-        existing.OwnerWorkerId = null;
-        existing.LeaseUntil = null;
-        existing.UpdatedAt = DateTime.UtcNow;
-        return true;
-    }
-
-    /// <inheritdoc />
-    public async Task<IReadOnlyList<Guid>> ListExpiredOwnedExecutionIdsAsync(
-        ICoreUnitOfWork uow,
-        DateTime nowUtc,
-        int limit,
-        CancellationToken ct)
-    {
-        if (limit <= 0)
-            return [];
-
-        return await uow.GetDb().ExecutionCheckpoints.AsNoTracking()
-            .Where(x => x.OwnerWorkerId != null && x.LeaseUntil != null && x.LeaseUntil < nowUtc)
-            .OrderBy(x => x.LeaseUntil)
-            .Select(x => x.ExecutionId)
-            .Take(limit)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public async Task<bool> TryBumpGenerationAndClearExpiredOwnerAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        DateTime nowUtc,
-        CancellationToken ct)
-    {
-        var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(
-                x => x.ExecutionId == executionId
-                    && x.OwnerWorkerId != null
-                    && x.LeaseUntil != null
-                    && x.LeaseUntil < nowUtc,
-                ct)
-            .ConfigureAwait(false);
-        if (existing is null)
-            return false;
-
-        existing.OwnerWorkerId = null;
-        existing.LeaseUntil = null;
-        existing.OwnerGeneration += 1;
-        existing.UpdatedAt = nowUtc;
-        return true;
+        return updated == 1;
     }
 }
