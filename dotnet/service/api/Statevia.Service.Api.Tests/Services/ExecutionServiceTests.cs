@@ -625,6 +625,8 @@ public sealed class ExecutionServiceTests
         public int LockOwnershipCalls { get; private set; }
         public ExecutionCheckpointDocument? DocumentById { get; set; }
         public int DeleteCalls { get; private set; }
+        /// <summary>最後に <see cref="TryClearOwnershipAsync"/> へ渡された世代。</summary>
+        public long? LastClearedOwnerGeneration { get; private set; }
 
         public Task UpsertAsync(
             ICoreUnitOfWork uow,
@@ -633,6 +635,15 @@ public sealed class ExecutionServiceTests
         {
             _ = uow;
             UpsertCalls += 1;
+            // 実装と同じく、既存の文書は Checkpoint の列だけを書き換え、所有の列は残す。
+            if (DocumentById is not null && DocumentById.ExecutionId == document.ExecutionId)
+            {
+                DocumentById.CheckpointJson = document.CheckpointJson;
+                DocumentById.SchemaVersion = document.SchemaVersion;
+                DocumentById.UpdatedAt = document.UpdatedAt;
+                return Task.CompletedTask;
+            }
+
             DocumentById = document;
             return Task.CompletedTask;
         }
@@ -723,8 +734,8 @@ public sealed class ExecutionServiceTests
         {
             _ = uow;
             _ = executionId;
-            _ = ownerGeneration;
             ClearOwnershipCalls += 1;
+            LastClearedOwnerGeneration = ownerGeneration;
             return Task.FromResult(true);
         }
     }
@@ -8338,6 +8349,80 @@ public sealed class ExecutionServiceTests
         Assert.Single(executionRepo.Updates);
         Assert.Equal(1, checkpointStore.ClearOwnershipCalls);
         Assert.Equal(1, engine.UnloadCalls);
+    }
+
+    /// <summary>
+    /// この Worker が所有を持たないまま Wait を保存したとき、文書に残った他の所有者の記録は、その世代で解除する。
+    /// </summary>
+    [Fact]
+    public async Task PersistCheckpointAndUnloadAsync_WhenNotOwnedAndDocumentHasOwner_ClearsStoredOwnership()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3");
+        var checkpointStore = new FakeExecutionCheckpointStore
+        {
+            DocumentById = new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = "{}",
+                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                UpdatedAt = DateTime.UtcNow,
+                OwnerWorkerId = "worker-2",
+                OwnerGeneration = 5
+            }
+        };
+        var engine = CreateEngineParkedOnWait(executionId);
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildPersistUnloadService(
+            sqlite, executionId, engine, executionRepo, checkpointStore, new ExecutionOwnershipTracker());
+
+        // Act
+        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
+        Assert.Equal(1, checkpointStore.UpsertCalls);
+        Assert.Equal(1, checkpointStore.ClearOwnershipCalls);
+        Assert.Equal(5, checkpointStore.LastClearedOwnerGeneration);
+    }
+
+    /// <summary>
+    /// 保存済みの断面に Wait があり、これから保存する断面のほうが進んでいないときは、実行の状態も Checkpoint も書かない。
+    /// </summary>
+    [Fact]
+    public async Task PersistCheckpointAndUnloadAsync_WhenStoredCheckpointMoreAdvanced_SkipsPersist()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c4c4c4c4-c4c4-c4c4-c4c4-c4c4c4c4c4c4");
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var storedJson = System.Text.Json.JsonSerializer.Serialize(
+            CreateCheckpointWithPendingWait(executionId.ToString()),
+            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        var checkpointStore = new FakeExecutionCheckpointStore
+        {
+            DocumentById = new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = storedJson,
+                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                UpdatedAt = DateTime.UtcNow
+            }
+        };
+        var engine = CreateEngineParkedOnWait(executionId);
+        engine.CheckpointToExport = CreateMinimalCheckpoint(executionId.ToString());
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildPersistUnloadService(sqlite, executionId, engine, executionRepo, checkpointStore, ownership);
+
+        // Act
+        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
+
+        // Assert
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
+        Assert.Equal(0, checkpointStore.UpsertCalls);
     }
 
     /// <summary>Wait で止まった断面を返すフェイクのエンジンを作る。</summary>

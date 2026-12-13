@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using Statevia.Core.Application.Contracts;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
 using System.Collections.Concurrent;
