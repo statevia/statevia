@@ -68,6 +68,8 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     /// <remarks>
     /// <para>文書が無く <paramref name="seed"/> があるときは、<c>INSERT … ON CONFLICT DO NOTHING</c> で世代 1 の行を作る。
     /// 同時に作ろうとした他方は 0 行になり、下の UPDATE へ進む。</para>
+    /// <para>EF Core の LINQ では <c>ON CONFLICT DO NOTHING</c> を書けないので、この INSERT だけ生の SQL にしている（値はパラメーター）。
+    /// <paramref name="seed"/> から使うのは <c>CheckpointJson</c> と <c>SchemaVersion</c> だけで、更新日時は現在時刻にする。</para>
     /// <para>行があるときは、未所有・同じ Worker・lease 切れを条件にした 1 文の UPDATE で世代を +1 する。
     /// 同時の獲得では後の文が先のコミットを待って条件を評価し直すので（PostgreSQL の READ COMMITTED）、
     /// 他の Worker が先に獲得していれば 0 行になる。世代は同じトランザクションで読み直す（行ロックを持っているので変わらない）。</para>

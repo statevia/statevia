@@ -328,7 +328,6 @@ internal sealed class ExecutionForkJoinCoordinator(
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
-                    await lifecycle.EnsureOwnershipHeldAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false);
                     // Settlement 待機後〜tx 開始前に Wait Persist が進んでいることがあるので直前に再取得。
                     var (freshStatus, freshCancel, freshGraph) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
                     var writeStatus = freshStatus ?? status;
@@ -353,6 +352,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                             nodeIdToClear: null,
                             innerCt)
                         .ConfigureAwait(false);
+
+                    await lifecycle.EnsureOwnershipHeldAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false);
 
                     if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(
                                 parentExecutionId,

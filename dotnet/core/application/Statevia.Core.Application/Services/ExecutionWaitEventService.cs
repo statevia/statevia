@@ -494,7 +494,6 @@ internal sealed class ExecutionWaitEventService(
             request.ClientEventId,
             async (uow, ctInner) =>
             {
-                await lifecycle.EnsureOwnershipHeldAsync(uow, request.ExecutionId, ctInner).ConfigureAwait(false);
                 var persist = await RefreshWaitResumePersistRequestAsync(uow, request, ctInner)
                     .ConfigureAwait(false);
                 await executions
@@ -515,6 +514,8 @@ internal sealed class ExecutionWaitEventService(
                         nodeIdToClear: persist.NodeId,
                         ctInner)
                     .ConfigureAwait(false);
+
+                await lifecycle.EnsureOwnershipHeldAsync(uow, persist.ExecutionId, ctInner).ConfigureAwait(false);
 
                 if (persist.EngineStillLoaded)
                 {

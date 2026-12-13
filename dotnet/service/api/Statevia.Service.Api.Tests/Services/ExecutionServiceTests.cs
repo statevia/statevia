@@ -6977,9 +6977,9 @@ public sealed class ExecutionServiceTests
         Assert.Equal(executionId, response.ResourceId);
     }
 
-    /// <summary>回復の復元で所有を失っていたら、例外で戻り、実行の状態とグラフを書かない。</summary>
+    /// <summary>回復の復元で所有を失っていたら、実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げる。</summary>
     [Fact]
-    public async Task RecoverExecutionAsync_WhenOwnershipLost_ThrowsWithoutWritingExecutionState()
+    public async Task RecoverExecutionAsync_WhenOwnershipLost_ThrowsInsideTransactionBeforeCheckpoint()
     {
         // Arrange
         var defUuid = Guid.Parse("d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4");
@@ -7076,14 +7076,15 @@ public sealed class ExecutionServiceTests
             CancellationToken.None));
 
         // Assert
+        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
         Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Empty(executionRepo.Updates);
+        Assert.Single(executionRepo.Updates);
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
     }
 
-    /// <summary>待機の再開の永続化で所有を失っていたら、例外で戻り、実行の状態・監査イベントを書かない。</summary>
+    /// <summary>待機の再開の永続化で所有を失っていたら、実行の状態を書いた後、監査イベントより前にトランザクションの中で例外を投げる。</summary>
     [Fact]
-    public async Task ResumeNodeAsync_WhenOwnershipLost_ThrowsWithoutWritingExecutionState()
+    public async Task ResumeNodeAsync_WhenOwnershipLost_ThrowsInsideTransactionBeforeAudit()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -7152,14 +7153,15 @@ public sealed class ExecutionServiceTests
         await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext("WORKER", "/internal"), CancellationToken.None));
 
         // Assert
+        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
         Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Empty(executionRepo.Updates);
+        Assert.Single(executionRepo.Updates);
         Assert.Empty(eventStore.Appended);
     }
 
-    /// <summary>物理 Join の完了で親の所有を失っていたら、例外で戻り、親の実行の状態とグラフを書かない。</summary>
+    /// <summary>物理 Join の完了で親の所有を失っていたら、親の実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げる。</summary>
     [Fact]
-    public async Task ResumeNodeAsync_ChildCompleted_WhenOwnershipLost_ThrowsWithoutWritingParentState()
+    public async Task ResumeNodeAsync_ChildCompleted_WhenOwnershipLost_ThrowsInsideTransactionBeforeCheckpoint()
     {
         // Arrange
         var executionId = Guid.Parse("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3");
@@ -7229,13 +7231,15 @@ public sealed class ExecutionServiceTests
             CancellationToken.None));
 
         // Assert
+        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
         Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Empty(executionRepo.Updates);
+        Assert.Single(executionRepo.Updates);
+        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
     }
 
-    /// <summary>キュー済みの Start の投影で所有を失っていたら、例外で戻り、実行の状態を書かずに Engine から降ろす。</summary>
+    /// <summary>キュー済みの Start の投影で所有を失っていたら、実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げ、Engine から降ろす。</summary>
     [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenOwnershipLost_ThrowsWithoutWritingExecutionState()
+    public async Task ExecuteQueuedStartAsync_WhenOwnershipLost_ThrowsInsideTransactionAndUnloads()
     {
         // Arrange
         var executionId = Guid.Parse("abababab-bbbb-cccc-dddd-eeeeeeeeeeee");
@@ -7254,8 +7258,10 @@ public sealed class ExecutionServiceTests
             sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None));
 
         // Assert
+        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
         Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Empty(executionRepo.Updates);
+        Assert.Single(executionRepo.Updates);
+        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
         Assert.Equal(1, engine.UnloadCalls);
     }
 
@@ -8282,11 +8288,11 @@ public sealed class ExecutionServiceTests
     }
 
     /// <summary>
-    /// 所有を持つ Worker の Wait の保存で世代付きの保存が 0 行（所有を失った）なら、実行の状態とグラフを書かず、
+    /// 所有を持つ Worker の Wait の保存で世代付きの保存が 0 行（所有を失った）なら、トランザクションの中で例外を投げて書き込みを戻し、
     /// 所有の解除もせずに、ローカルの所有を捨てて Unload する。
     /// </summary>
     [Fact]
-    public async Task PersistCheckpointAndUnloadAsync_WhenFenceLost_DoesNotWriteExecutionState()
+    public async Task PersistCheckpointAndUnloadAsync_WhenFenceLost_RollsBackAndUnloads()
     {
         // Arrange
         var executionId = Guid.Parse("c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1");
@@ -8302,8 +8308,9 @@ public sealed class ExecutionServiceTests
         await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
 
         // Assert
+        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
         Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
-        Assert.Empty(executionRepo.Updates);
+        Assert.Single(executionRepo.Updates);
         Assert.Equal(0, checkpointStore.ClearOwnershipCalls);
         Assert.Equal(1, engine.UnloadCalls);
         Assert.False(ownership.TryGet(executionId, out _, out _));

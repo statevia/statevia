@@ -75,8 +75,8 @@ public interface IExecutionCheckpointStore
     /// 世代一致時のみ所有の行をロックし、参加中のトランザクションの間、所有を持ち続けていることを保証する。
     /// </summary>
     /// <remarks>
-    /// 実行の記録を書くトランザクションの最初に呼ぶ。ロックを持つ間、回復（<c>FOR UPDATE SKIP LOCKED</c>）は世代を上げられず、
-    /// 他の Worker の獲得はコミットまで待つ。値は変えない。
+    /// 実行の記録を書くトランザクションの中で、コミットの前に呼ぶ。ロックを持つ間、回復（<c>FOR UPDATE SKIP LOCKED</c>）は世代を上げられず、
+    /// 他の Worker の獲得はコミットまで待つ。値は変えない。行が無い（終端で削除済み）ときも <see langword="false"/> を返す。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
