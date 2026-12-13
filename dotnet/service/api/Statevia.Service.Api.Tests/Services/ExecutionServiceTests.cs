@@ -226,8 +226,11 @@ public sealed class ExecutionServiceTests
             IReadOnlyDictionary<string, object?> branchOutputs,
             IReadOnlyList<PhysicalJoinContextFragment>? contextMerges = null)
         {
-            // no-op for tests
+            CompletePhysicalJoinCalls += 1;
         }
+
+        /// <summary><see cref="CompletePhysicalJoin"/> が呼ばれた回数。</summary>
+        public int CompletePhysicalJoinCalls { get; private set; }
 
         /// <summary>設定時、<see cref="ExportCheckpoint"/> がこの値を返す。</summary>
         public ExecutionRuntimeCheckpoint? CheckpointToExport { get; set; }
@@ -5502,6 +5505,128 @@ public sealed class ExecutionServiceTests
         Assert.Equal(1, coordinator.EvaluateJoinCalls);
         Assert.NotEmpty(executionRepo.Updates);
     }
+
+    /// <summary>
+    /// 投影では合流済みでも、Checkpoint から載せた Engine のグラフで合流の前なら、合流からやり直す。
+    /// 合流の後の Action の途中で止まった Worker を引き継いだ場面（投影だけが先に進み、Checkpoint は合流の前の断面のまま）。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenProjectionJoinedButEngineGraphNotJoined_RedoesJoin()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5");
+        var engine = CreateRunningForkParentEngine(executionId, ForkParentGraphBeforeJoin);
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        executionRepo.SnapshotByExecutionId = new ExecutionGraphSnapshotRow
+        {
+            ExecutionId = executionId,
+            GraphJson = ForkParentGraphJoined,
+            UpdatedAt = DateTime.UtcNow
+        };
+        var coordinator = CreateJoinSatisfiedCoordinator();
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildChildCompletedService(sqlite, executionId, engine, executionRepo, coordinator);
+
+        // Act
+        await sut.ResumeNodeAsync(
+            executionId.ToString("D"),
+            "fork1",
+            ExecutionWaitEventNames.ChildCompleted,
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, engine.CompletePhysicalJoinCalls);
+        Assert.NotEmpty(executionRepo.Updates);
+    }
+
+    /// <summary>Engine のグラフで当該 Fork 訪問の合流が済んでいれば、合流をやり直さず、投影も書かない（child.completed 再送の冪等）。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenEngineGraphJoined_SkipsJoin()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c6c6c6c6-c6c6-c6c6-c6c6-c6c6c6c6c6c6");
+        var engine = CreateRunningForkParentEngine(executionId, ForkParentGraphJoined);
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        var coordinator = CreateJoinSatisfiedCoordinator();
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildChildCompletedService(sqlite, executionId, engine, executionRepo, coordinator);
+
+        // Act
+        await sut.ResumeNodeAsync(
+            executionId.ToString("D"),
+            "fork1",
+            ExecutionWaitEventNames.ChildCompleted,
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, coordinator.EvaluateJoinCalls);
+        Assert.Equal(0, engine.CompletePhysicalJoinCalls);
+        Assert.Empty(executionRepo.Updates);
+    }
+
+    /// <summary>合流の前の親のグラフ（Fork だけがあり、Join のノードが無い）。</summary>
+    private const string ForkParentGraphBeforeJoin = """
+        {"nodes":[{"nodeId":"fork1","nodeName":"Fork1","nodeType":"Fork","fact":"Completed"}],"edges":[]}
+        """;
+
+    /// <summary>合流済みの親のグラフ（Fork の訪問に対応する Join が Joined）。</summary>
+    private const string ForkParentGraphJoined = """
+        {"nodes":[{"nodeId":"fork1","nodeName":"Fork1","nodeType":"Fork","fact":"Completed"},{"nodeId":"join1","nodeName":"Join1","nodeType":"Join","fact":"Joined"}],"edges":[]}
+        """;
+
+    /// <summary>載ったままの親（実行中）として、指定のグラフを書き出すフェイクのエンジンを作る。</summary>
+    private static FakeExecutionEngine CreateRunningForkParentEngine(Guid executionId, string graphJson) =>
+        new()
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "def",
+                ActiveStates = Array.Empty<string>(),
+                IsCompleted = false,
+                IsCancelled = false,
+                IsFailed = false
+            },
+            GraphJsonToReturn = graphJson
+        };
+
+    /// <summary>子が全部終わり、Join1 の合流の条件を満たしたと返すフェイクの協調を作る。</summary>
+    private static FakeForkChildCoordinator CreateJoinSatisfiedCoordinator() =>
+        new()
+        {
+            EvaluateJoinResult = new ForkJoinEvaluation(
+                ForkJoinEvaluationKind.Satisfied,
+                "Join1",
+                CandidateInputs: new Dictionary<string, object?> { ["branchA"] = new { ok = true } })
+        };
+
+    /// <summary>child.completed の Resume を確かめるための <see cref="ExecutionService"/> を組み立てる。</summary>
+    private static ExecutionService BuildChildCompletedService(
+        SqliteTestDatabase sqlite,
+        Guid executionId,
+        FakeExecutionEngine engine,
+        FakeExecutionRepository executionRepo,
+        FakeForkChildCoordinator coordinator) =>
+        BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = new FakeDisplayIdService { ResolveResultExecution = executionId },
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                ForkChildCoordinator = coordinator,
+            });
 
     /// <summary>checkpoint がある Recover は Import して投影を更新する。</summary>
     [Fact]

@@ -41,6 +41,11 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <summary>
     /// 物理子終端の予約 Resume を受け、親の Join を再評価する。Join 待ち中の親は Unload する。
     /// </summary>
+    /// <remarks>
+    /// 子が全部終わっていれば、親を Checkpoint から Engine に載せ、Engine の実行グラフで当該 Fork 訪問の合流が済んだかを判定する。
+    /// 合流の後の Action の途中で Worker が止まっても、Checkpoint は合流の前の断面のまま残るので、引き継いだ Worker は合流からやり直す
+    ///（合流の後の Action はもう一度動く）。合流の後に待機まで進んでいれば、Engine のグラフで合流済みとなり何もしない。
+    /// </remarks>
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="execution">親の投影行。</param>
     /// <param name="forkNodeId">Resume payload の nodeId（Fork 到達インスタンス）。</param>
@@ -79,17 +84,13 @@ internal sealed class ExecutionForkJoinCoordinator(
                 return;
 
             case ForkJoinEvaluationKind.Satisfied:
-                // 既に当該 Fork 訪問の Join が投影上 SUCCEEDED なら再実行しない（child.completed 再送の冪等）。
-                var snapshotRow = await executor.ExecuteReadOnlyAsync(
-                        (uow, innerCt) => executions.GetSnapshotByExecutionIdAsync(
-                            uow,
-                            parentExecutionId,
-                            innerCt),
-                        ct)
+                // 合流済みかは、投影ではなく Checkpoint から載せた Engine のグラフで判定する（child.completed 再送の冪等）。
+                // 投影は合流の後の Action が終わる前に合流済みになるが、Checkpoint は合流の前の断面のまま残る。
+                // 投影で判定すると、合流の後に止まった Worker を引き継いだときに何もせず終え、実行が取り残される。
+                await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(parentExecutionId, execution, ct)
                     .ConfigureAwait(false);
-                if (snapshotRow is not null
-                    && IsPhysicalJoinAlreadyCompleted(
-                        snapshotRow.GraphJson,
+                if (IsPhysicalJoinAlreadyCompleted(
+                        engine.ExportExecutionGraph(parentExecutionId.ToString()),
                         forkNodeId,
                         evaluation.JoinState))
                 {
