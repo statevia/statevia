@@ -61,13 +61,13 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
             arrangement.Client,
             started,
             snapshot => snapshot.Waits is [{ NodeName: DecideStateName } onlyWait]
-                && onlyWait.NodeId != firstDecideNodeId,
+                && onlyWait.NodeId != firstDecideNodeId
+                && snapshot.Nodes.Count(node => node.NodeName == JoinStateName && node.Fact == JoinedFact) == 2,
             "2 回目の合流の後の待機");
         await ResumeAsync(arrangement, started, Assert.Single(secondWait.Waits).NodeId, "Done");
 
         // Assert
         Assert.Equal(ActiveStatus, secondWait.Status);
-        Assert.Equal(2, secondWait.Nodes.Count(node => node.NodeName == JoinStateName && node.Fact == JoinedFact));
         await ExecutionSettleProbe.WaitUntilAsync(
             arrangement.Client,
             started,
