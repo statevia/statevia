@@ -390,6 +390,11 @@ internal sealed class ExecutionCheckpointService(
     /// <summary>
     /// Persist ゲート内トランザクション: 投影更新・checkpoint Upsert・所有クリア。
     /// </summary>
+    /// <remarks>
+    /// 所有を持っているときは、世代付きの Checkpoint の保存をトランザクションの最初に行う。
+    /// 0 行（所有を失った）なら、実行の状態・グラフ・Operational Projection を書かずに fencing 喪失として返す。
+    /// 所有を失った Worker が、新しい持ち主の進めた実行の記録を古い断面で上書きしないため。
+    /// </remarks>
     /// <returns>fencing 喪失と stale skip の有無。</returns>
     private async Task<(bool FenceLost, bool SkippedStalePersist)> PersistCheckpointDocumentUnderTransactionAsync(
         CheckpointDocumentPersistRequest request,
@@ -417,6 +422,24 @@ internal sealed class ExecutionCheckpointService(
                     return false;
                 }
 
+                var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
+                if (owned)
+                {
+                    var upserted = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
+                            uow,
+                            new ExecutionCheckpointRuntimeUpsert(
+                                request.ExecutionId,
+                                generation,
+                                request.CheckpointJson,
+                                request.Checkpoint.SchemaVersion,
+                                request.UpdatedAt),
+                            innerCt)
+                        .ConfigureAwait(false);
+                    // false = 世代不一致。DB 所有は勝者側に残し、呼び出し側でローカル Clear/Unload する。
+                    if (!upserted)
+                        return true;
+                }
+
                 var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
                     .ConfigureAwait(false);
                 if (execution is not null && request.Status is not null && request.GraphJson is not null)
@@ -441,22 +464,8 @@ internal sealed class ExecutionCheckpointService(
                         .ConfigureAwait(false);
                 }
 
-                if (ownership.TryGet(request.ExecutionId, out _, out var generation))
+                if (owned)
                 {
-                    var upserted = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
-                            uow,
-                            new ExecutionCheckpointRuntimeUpsert(
-                                request.ExecutionId,
-                                generation,
-                                request.CheckpointJson,
-                                request.Checkpoint.SchemaVersion,
-                                request.UpdatedAt),
-                            innerCt)
-                        .ConfigureAwait(false);
-                    // false = 世代不一致。DB 所有は勝者側に残し、呼び出し側でローカル Clear/Unload する。
-                    if (!upserted)
-                        return true;
-
                     await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)
                         .ConfigureAwait(false);
                     return false;

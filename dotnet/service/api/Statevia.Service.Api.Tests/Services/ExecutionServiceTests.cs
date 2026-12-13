@@ -7982,6 +7982,117 @@ public sealed class ExecutionServiceTests
     }
 
     /// <summary>
+    /// 所有を持つ Worker の Wait の保存で世代付きの保存が 0 行（所有を失った）なら、実行の状態とグラフを書かず、
+    /// 所有の解除もせずに、ローカルの所有を捨てて Unload する。
+    /// </summary>
+    [Fact]
+    public async Task PersistCheckpointAndUnloadAsync_WhenFenceLost_DoesNotWriteExecutionState()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1");
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var checkpointStore = new FakeExecutionCheckpointStore { GenerationUpsertResult = false };
+        var engine = CreateEngineParkedOnWait(executionId);
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildPersistUnloadService(sqlite, executionId, engine, executionRepo, checkpointStore, ownership);
+
+        // Act
+        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal(0, checkpointStore.ClearOwnershipCalls);
+        Assert.Equal(1, engine.UnloadCalls);
+        Assert.False(ownership.TryGet(executionId, out _, out _));
+    }
+
+    /// <summary>所有を持つ Worker の Wait の保存で世代付きの保存が成功すれば、実行の状態を書いて所有を解除し、Unload する。</summary>
+    [Fact]
+    public async Task PersistCheckpointAndUnloadAsync_WhenOwned_WritesExecutionStateAndClearsOwnership()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c2c2");
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var checkpointStore = new FakeExecutionCheckpointStore();
+        var engine = CreateEngineParkedOnWait(executionId);
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildPersistUnloadService(sqlite, executionId, engine, executionRepo, checkpointStore, ownership);
+
+        // Act
+        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
+        Assert.Single(executionRepo.Updates);
+        Assert.Equal(1, checkpointStore.ClearOwnershipCalls);
+        Assert.Equal(1, engine.UnloadCalls);
+    }
+
+    /// <summary>Wait で止まった断面を返すフェイクのエンジンを作る。</summary>
+    private static FakeExecutionEngine CreateEngineParkedOnWait(Guid executionId) =>
+        new()
+        {
+            CheckpointToExport = CreateCheckpointWithPendingWait(executionId.ToString()),
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "def",
+                ActiveStates = ["Wait"],
+                IsCompleted = false,
+                IsCancelled = false,
+                IsFailed = false
+            },
+            GraphJsonToReturn = """{"nodes":[],"edges":[]}"""
+        };
+
+    /// <summary>実行中の実行の行を返すフェイクのリポジトリを作る。</summary>
+    private static FakeExecutionRepository CreateRunningExecutionRepository(Guid executionId) =>
+        new()
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = Guid.NewGuid(),
+                DefinitionVersionId = Guid.NewGuid(),
+                Status = ExecutionProjectionStatuses.Running,
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            }
+        };
+
+    /// <summary>Wait の保存と Unload を確かめるための <see cref="ExecutionService"/> を組み立てる。</summary>
+    private static ExecutionService BuildPersistUnloadService(
+        SqliteTestDatabase sqlite,
+        Guid executionId,
+        FakeExecutionEngine engine,
+        FakeExecutionRepository executionRepo,
+        FakeExecutionCheckpointStore checkpointStore,
+        ExecutionOwnershipTracker ownership) =>
+        BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = new FakeDisplayIdService(),
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(executionId),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                CheckpointStore = checkpointStore,
+                OwnershipTracker = ownership,
+            });
+
+    /// <summary>
     /// 開始時は空の Fork 断面でも、Unload 直前に decide の待ちがあればエンジンを破棄しない。
     /// </summary>
     [Fact]
