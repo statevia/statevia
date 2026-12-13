@@ -72,6 +72,34 @@ public sealed class ExecutionServiceCheckpointGuardTests
         Assert.True(lessAdvanced);
     }
 
+    /// <summary>
+    /// stored に Wait があっても、incoming のノードが多ければ遅れていない。
+    /// 循環で同じ Fork を 2 回訪れたときの、待機を再開した後の Fork 展開の保存がこれに当たる。
+    /// </summary>
+    [Fact]
+    public void IsRuntimeCheckpointLessAdvanced_WhenStoredHasWaitButIncomingHasMoreNodes_ReturnsFalse()
+    {
+        // Arrange
+        var incoming = CreateCheckpoint(nodeCount: 5);
+        var stored = CreateCheckpoint(
+            nodeCount: 4,
+            pendingWaits:
+            [
+                new CheckpointPendingWait
+                {
+                    NodeId = "w1",
+                    NodeName = "Wait1",
+                    AllowedEvents = ["go"]
+                }
+            ]);
+
+        // Act
+        var lessAdvanced = ExecutionCheckpointService.IsRuntimeCheckpointLessAdvanced(incoming, stored);
+
+        // Assert
+        Assert.False(lessAdvanced);
+    }
+
     /// <summary>未完了の Wait ノード向け Persist（Wait Suspend）は Unload 廃止判定しない。</summary>
     [Fact]
     public void IsForkExpansionUnloadObsolete_WhenNotForkNode_ReturnsFalse()

@@ -548,10 +548,18 @@ internal sealed class ExecutionCheckpointService(
     /// <summary>
     /// 永続済み断面より incoming が遅れているか（古い Fork Unload の上書き防止）。
     /// </summary>
-    /// <remarks>単体テストから到達するため internal。</remarks>
+    /// <remarks>
+    /// <para>実行グラフのノードは追記だけで増えるので、ノード数を進み具合の第一の目安にする。
+    /// incoming のほうがノードが多ければ、保存済みの断面より後に Export した断面であり、遅れていない。</para>
+    /// <para>ノード数が同じときだけ、待機の有無で見分ける。保存済みに durable な待機があり、incoming に待機も実行中の State も無ければ、
+    /// 待機の登録より前に Export した Fork 展開の断面とみなす。
+    /// 循環で同じ Fork を 2 回訪れたときの 2 回目の Fork 展開は、1 回目の合流の後の待機を再開して進んだ断面なので、
+    /// ノードが増えており、この判定に入らない（入ると保存が飛ばされ、2 回目の合流が起きない）。</para>
+    /// <para>単体テストから到達するため internal。</para>
+    /// </remarks>
     /// <param name="incoming">これから保存するチェックポイント。</param>
     /// <param name="stored">保存済みのチェックポイント。</param>
-    /// <returns>incoming が終端でなく、ノード数が少ないか、stored にある durable な待機が incoming で消えて実行中の State も無ければ <see langword="true"/>。</returns>
+    /// <returns>incoming が終端でなく、ノード数が少ないか、ノード数が同じで stored にある durable な待機が incoming で消えて実行中の State も無ければ <see langword="true"/>。</returns>
     internal static bool IsRuntimeCheckpointLessAdvanced(
         ExecutionRuntimeCheckpoint incoming,
         ExecutionRuntimeCheckpoint stored)
@@ -559,8 +567,8 @@ internal sealed class ExecutionCheckpointService(
         if (incoming.IsTerminal)
             return false;
 
-        if (incoming.Graph.Nodes.Count < stored.Graph.Nodes.Count)
-            return true;
+        if (incoming.Graph.Nodes.Count != stored.Graph.Nodes.Count)
+            return incoming.Graph.Nodes.Count < stored.Graph.Nodes.Count;
 
         // stored に durable Wait があり、incoming が Fork 待ち相当（active/wait 空）なら古い。
         return stored.PendingWaits.Count > 0
