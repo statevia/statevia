@@ -621,6 +621,8 @@ public sealed class ExecutionServiceTests
         public long? AcquireGenerationToReturn { get; set; } = 1;
         public bool RenewResult { get; set; } = true;
         public bool GenerationUpsertResult { get; set; } = true;
+        public bool LockOwnershipResult { get; set; } = true;
+        public int LockOwnershipCalls { get; private set; }
         public ExecutionCheckpointDocument? DocumentById { get; set; }
         public int DeleteCalls { get; private set; }
 
@@ -672,6 +674,19 @@ public sealed class ExecutionServiceTests
             _ = seed;
             AcquireCalls += 1;
             return Task.FromResult(AcquireGenerationToReturn);
+        }
+
+        public Task<bool> TryLockOwnershipAsync(
+            ICoreUnitOfWork uow,
+            Guid executionId,
+            long ownerGeneration,
+            CancellationToken ct)
+        {
+            _ = uow;
+            _ = executionId;
+            _ = ownerGeneration;
+            LockOwnershipCalls += 1;
+            return Task.FromResult(LockOwnershipResult);
         }
 
         public Task<bool> TryRenewOwnershipLeaseAsync(
@@ -6962,6 +6977,288 @@ public sealed class ExecutionServiceTests
         Assert.Equal(executionId, response.ResourceId);
     }
 
+    /// <summary>回復の復元で所有を失っていたら、例外で戻り、実行の状態とグラフを書かない。</summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenOwnershipLost_ThrowsWithoutWritingExecutionState()
+    {
+        // Arrange
+        var defUuid = Guid.Parse("d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4");
+        var versionId = Guid.Parse("e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5");
+        var executionId = Guid.Parse("f6f6f6f6-f6f6-f6f6-f6f6-f6f6f6f6f6f6");
+        var now = DateTime.UtcNow;
+        var version = new DefinitionVersionRow
+        {
+            DefinitionVersionId = versionId,
+            DefinitionId = defUuid,
+            Version = 1,
+            SourceYaml = "yaml",
+            CompiledJson = "{}",
+            CreatedAt = now
+        };
+        var definitionsRepo = new StubDefinitionRepository
+        {
+            LatestDetail = new DefinitionDetail
+            {
+                Definition = new DefinitionRow
+                {
+                    DefinitionId = defUuid,
+                    TenantId = TestTenantIds.T1TenantId,
+                    ProjectId = Guid.NewGuid(),
+                    Slug = "def",
+                    Name = "def",
+                    LatestVersion = 1,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                },
+                Version = version
+            },
+            VersionById = version,
+            VersionByNumber = version
+        };
+        var checkpoint = CreateMinimalCheckpoint(executionId.ToString());
+        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
+            checkpoint,
+            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        var checkpointStore = new FakeExecutionCheckpointStore
+        {
+            DocumentById = new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = checkpointJson,
+                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                UpdatedAt = now
+            },
+            LockOwnershipResult = false
+        };
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = null,
+            GraphJsonToReturn = """{"nodes":[],"edges":[]}"""
+        };
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = defUuid,
+                DefinitionVersionId = versionId,
+                Status = ExecutionProjectionStatuses.Running,
+                StartedAt = now,
+                UpdatedAt = now
+            }
+        };
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = new FakeDisplayIdService(),
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(executionId),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = definitionsRepo,
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                CheckpointStore = checkpointStore,
+                OwnershipTracker = ownership,
+            });
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => sut.RecoverExecutionAsync(
+            executionId,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
+    }
+
+    /// <summary>待機の再開の永続化で所有を失っていたら、例外で戻り、実行の状態・監査イベントを書かない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenOwnershipLost_ThrowsWithoutWritingExecutionState()
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var defId = Guid.NewGuid();
+        var nodeId = "node-1";
+        var resumeKey = "Approve";
+
+        using var sqlite = new SqliteTestDatabase();
+
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "wf",
+                ActiveStates = Array.Empty<string>(),
+                IsCompleted = false,
+                IsCancelled = true,
+                IsFailed = false
+            },
+            // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
+            GraphJsonToReturn = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}"""
+        };
+
+        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
+
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = defId,
+                Status = "Running",
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+                CancelRequested = false,
+                RestartLost = false
+            }
+        };
+
+        var eventStore = new FakeEventStoreRepository();
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
+
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = display,
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = new StubDefinitionRepository(),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = eventStore,
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                CheckpointStore = checkpointStore,
+                OwnershipTracker = ownership,
+            });
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext("WORKER", "/internal"), CancellationToken.None));
+
+        // Assert
+        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Empty(eventStore.Appended);
+    }
+
+    /// <summary>物理 Join の完了で親の所有を失っていたら、例外で戻り、親の実行の状態とグラフを書かない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenOwnershipLost_ThrowsWithoutWritingParentState()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3");
+        var coordinator = new FakeForkChildCoordinator
+        {
+            EvaluateJoinResult = new ForkJoinEvaluation(
+                ForkJoinEvaluationKind.Satisfied,
+                "Join1",
+                CandidateInputs: new Dictionary<string, object?> { ["branchA"] = new { ok = true } })
+        };
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "def",
+                ActiveStates = Array.Empty<string>(),
+                IsCompleted = true,
+                IsCancelled = false,
+                IsFailed = false
+            },
+            GraphJsonToReturn = """{"nodes":[],"edges":[]}"""
+        };
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = Guid.NewGuid(),
+                DefinitionVersionId = Guid.NewGuid(),
+                Status = ExecutionProjectionStatuses.Running,
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            }
+        };
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = new FakeDisplayIdService { ResolveResultExecution = executionId },
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                ForkChildCoordinator = coordinator,
+                CheckpointStore = checkpointStore,
+                OwnershipTracker = ownership,
+            });
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => sut.ResumeNodeAsync(
+            executionId.ToString("D"),
+            "fork-1",
+            ExecutionWaitEventNames.ChildCompleted,
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
+        Assert.Empty(executionRepo.Updates);
+    }
+
+    /// <summary>キュー済みの Start の投影で所有を失っていたら、例外で戻り、実行の状態を書かずに Engine から降ろす。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenOwnershipLost_ThrowsWithoutWritingExecutionState()
+    {
+        // Arrange
+        var executionId = Guid.Parse("abababab-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var engine = new FakeExecutionEngine();
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3);
+        var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
+        var executionRepo = new FakeExecutionRepository();
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildQueuedStartService(sqlite, engine, executionId, executionRepo, checkpointStore, ownership);
+        using var inputDoc = JsonDocument.Parse("{}");
+        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None));
+
+        // Assert
+        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal(1, engine.UnloadCalls);
+    }
+
     /// <summary>Fork の枝の Queued Start では、親の開始 input を枝の開始指定として Engine へ渡す。</summary>
     [Fact]
     public async Task ExecuteQueuedStartAsync_WithForkBranch_PassesWorkflowInputToEngine()
@@ -7048,7 +7345,10 @@ public sealed class ExecutionServiceTests
     private static ExecutionService BuildQueuedStartService(
         SqliteTestDatabase sqlite,
         FakeExecutionEngine engine,
-        Guid executionId)
+        Guid executionId,
+        FakeExecutionRepository? executionRepo = null,
+        FakeExecutionCheckpointStore? checkpointStore = null,
+        ExecutionOwnershipTracker? ownership = null)
     {
         var defUuid = Guid.Parse("88888888-8888-8888-8888-888888888888");
         var versionId = Guid.Parse("99999999-9999-9999-9999-999999999999");
@@ -7082,18 +7382,16 @@ public sealed class ExecutionServiceTests
             VersionById = version,
             VersionByNumber = version
         };
-        var executionRepo = new FakeExecutionRepository
+        executionRepo ??= new FakeExecutionRepository();
+        executionRepo.ByIdResult = new ExecutionRow
         {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defUuid,
-                DefinitionVersionId = versionId,
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = now,
-                UpdatedAt = now
-            }
+            ExecutionId = executionId,
+            TenantId = TestTenantIds.T1TenantId,
+            DefinitionId = defUuid,
+            DefinitionVersionId = versionId,
+            Status = ExecutionProjectionStatuses.Running,
+            StartedAt = now,
+            UpdatedAt = now
         };
 
         return BuildExecutionService(
@@ -7110,6 +7408,8 @@ public sealed class ExecutionServiceTests
                 Dedup = new FakeCommandDedupRepository(),
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                CheckpointStore = checkpointStore,
+                OwnershipTracker = ownership,
             });
     }
 

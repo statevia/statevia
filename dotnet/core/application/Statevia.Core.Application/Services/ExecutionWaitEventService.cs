@@ -494,6 +494,7 @@ internal sealed class ExecutionWaitEventService(
             request.ClientEventId,
             async (uow, ctInner) =>
             {
+                await lifecycle.EnsureOwnershipHeldAsync(uow, request.ExecutionId, ctInner).ConfigureAwait(false);
                 var persist = await RefreshWaitResumePersistRequestAsync(uow, request, ctInner)
                     .ConfigureAwait(false);
                 await executions

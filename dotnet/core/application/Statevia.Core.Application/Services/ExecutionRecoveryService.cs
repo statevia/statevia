@@ -76,6 +76,7 @@ internal sealed class ExecutionRecoveryService(
         await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
+                await lifecycle.EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
                 await executions
                     .UpdateExecutionAndSnapshotAsync(uow, executionId, status, cancelRequested, graphJson, innerCt)
                     .ConfigureAwait(false);

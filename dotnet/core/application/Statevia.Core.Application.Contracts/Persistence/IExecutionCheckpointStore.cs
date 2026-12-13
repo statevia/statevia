@@ -71,6 +71,24 @@ public interface IExecutionCheckpointStore
         ExecutionCheckpointDocument? seed,
         CancellationToken ct);
 
+    /// <summary>
+    /// 世代一致時のみ所有の行をロックし、参加中のトランザクションの間、所有を持ち続けていることを保証する。
+    /// </summary>
+    /// <remarks>
+    /// 実行の記録を書くトランザクションの最初に呼ぶ。ロックを持つ間、回復（<c>FOR UPDATE SKIP LOCKED</c>）は世代を上げられず、
+    /// 他の Worker の獲得はコミットまで待つ。値は変えない。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="ownerGeneration">所有の世代。一致するときだけロックする。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>ロックできたら <see langword="true"/>。世代が一致しなければ（所有を失った）<see langword="false"/>。</returns>
+    Task<bool> TryLockOwnershipAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        long ownerGeneration,
+        CancellationToken ct);
+
     /// <summary>世代一致時のみ lease を延長する。</summary>
     /// <returns>更新できたとき true。</returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>

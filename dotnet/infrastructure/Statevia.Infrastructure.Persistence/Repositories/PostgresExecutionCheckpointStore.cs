@@ -137,6 +137,21 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     }
 
     /// <inheritdoc />
+    /// <remarks>値を変えない UPDATE（<c>updated_at = updated_at</c>）で行ロックを取る。</remarks>
+    public async Task<bool> TryLockOwnershipAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        long ownerGeneration,
+        CancellationToken ct)
+    {
+        var locked = await uow.GetDb().ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, x => x.UpdatedAt), ct)
+            .ConfigureAwait(false);
+        return locked == 1;
+    }
+
+    /// <inheritdoc />
     public async Task<bool> TryRenewOwnershipLeaseAsync(
         ICoreUnitOfWork uow,
         Guid executionId,

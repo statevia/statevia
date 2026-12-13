@@ -175,6 +175,46 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         Assert.Equal("{}", row.CheckpointJson);
     }
 
+    /// <summary>所有の行のロックは、世代が一致すれば成功し、値を変えない。</summary>
+    [SkippableFact]
+    public async Task TryLockOwnership_WhenGenerationMatches_LocksWithoutChangingRow()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var leaseUntil = DateTime.UtcNow.AddMinutes(5);
+        var executionId = await SeedExecutionAsync("worker-a", leaseUntil, ReleasedGeneration);
+        var before = await ReadCheckpointAsync(executionId);
+
+        // Act
+        var locked = await WithCommittedUnitOfWorkAsync(uow => _store.TryLockOwnershipAsync(
+            uow, executionId, ReleasedGeneration, CancellationToken.None));
+
+        // Assert
+        Assert.True(locked);
+        var after = await ReadCheckpointAsync(executionId);
+        Assert.Equal(before.OwnerGeneration, after.OwnerGeneration);
+        Assert.Equal(before.OwnerWorkerId, after.OwnerWorkerId);
+        Assert.Equal(before.LeaseUntil, after.LeaseUntil);
+        Assert.Equal(before.UpdatedAt, after.UpdatedAt);
+    }
+
+    /// <summary>回復が世代を上げた後は、前の持ち主は所有の行をロックできない。</summary>
+    [SkippableFact]
+    public async Task TryLockOwnership_AfterRecoveryBumpsGeneration_ReturnsFalse()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(-1), ReleasedGeneration);
+        await BumpGenerationLikeRecoveryAsync(executionId);
+
+        // Act
+        var locked = await WithCommittedUnitOfWorkAsync(uow => _store.TryLockOwnershipAsync(
+            uow, executionId, ReleasedGeneration, CancellationToken.None));
+
+        // Assert
+        Assert.False(locked);
+    }
+
     /// <summary>世代が一致すれば、Checkpoint の保存と lease の延長が 1 文で書かれる。</summary>
     [SkippableFact]
     public async Task TryUpsertRuntimeWithGeneration_WhenGenerationMatches_SavesCheckpointAndLease()

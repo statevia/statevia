@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Persistence;
 using Statevia.Core.Application.Contracts.Security;
@@ -463,6 +464,24 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                             ct)
                         .ConfigureAwait(false);
                 }
+            }
+            catch (ExecutionOwnershipLostException)
+            {
+                // 実行の記録を書く前に所有を失っていた（トランザクションはロールバック済み）。lease 切れと同じく失敗に数えず、
+                // ローカルの所有を捨てて Unload する。work item の lease はまだ持っているので、所有を取れなかったときと同じく数えずに戻す。
+                logger.WorkItemOwnershipLost(item.WorkItemId, item.ExecutionId, tenantId);
+                using (RestoreTenantContext(scopedServices, tenantState))
+                {
+                    await executions!.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
+                }
+
+                sessionStarted = false;
+                await queue.ReleaseWithoutCountingAttemptAsync(
+                        item.WorkItemId,
+                        _leaseOwner,
+                        DateTime.UtcNow.Add(RetryDelay),
+                        ct)
+                    .ConfigureAwait(false);
             }
             catch (Exception exception)
             {

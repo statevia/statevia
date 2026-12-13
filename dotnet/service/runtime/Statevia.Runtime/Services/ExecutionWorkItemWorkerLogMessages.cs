@@ -242,4 +242,18 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Level = LogLevel.Information,
         Message = "Worker skipped second cancel because the execution is already terminal. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void WorkerLocalCancelAlreadyTerminal(this ILogger logger, Guid executionId, Guid? tenantId);
+
+    /// <summary>
+    /// 実行の記録を書くトランザクションの最初で、Worker が実行の所有を失っていた（所有の世代が上がっていた）ことを記録する。
+    /// </summary>
+    /// <remarks>トランザクションはロールバック済み。ローカルの所有を捨てて Unload し、work item は試行に数えずに戻す。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70016,
+        Level = LogLevel.Warning,
+        Message = "Execution work item {WorkItemId} found the worker had lost ownership of execution {ExecutionId}; discarded local state without writing. TenantId={tenantId}")]
+    public static partial void WorkItemOwnershipLost(this ILogger logger, Guid workItemId, Guid executionId, Guid? tenantId);
 }
