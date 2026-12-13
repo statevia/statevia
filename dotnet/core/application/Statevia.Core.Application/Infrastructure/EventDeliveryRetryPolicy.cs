@@ -57,7 +57,7 @@ internal static class EventDeliveryRetryPolicy
 
     /// <summary>
     /// Serializable 分離レベルや並行更新に起因する、再試行で解消されうる PostgreSQL 競合か。
-    /// <see cref="DbUpdateException"/> の内部例外チェーンを走査する。
+    /// 例外そのものと内部例外の連鎖のどこかに、直列化失敗（40001）かデッドロック（40P01）の PostgreSQL 例外があるかを見る。
     /// </summary>
     /// <param name="exception">判定する例外。内部例外もたどる。</param>
     /// <returns>シリアライズ失敗かデッドロックの PostgreSQL 例外が含まれれば <see langword="true"/>。</returns>

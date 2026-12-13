@@ -103,6 +103,11 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
             {
                 await PersistFailureAsync(ex).ConfigureAwait(false);
             }
+            catch (DbException ex) when (EventDeliveryRetryPolicy.IsPostgresSerializableOrDeadlockConflict(ex))
+            {
+                // コミットと読み取りの直列化失敗は DbUpdateException に包まれず、プロバイダの例外のまま届く。
+                await PersistFailureAsync(ex).ConfigureAwait(false);
+            }
         }
 
         throw new InvalidOperationException("Serializable persistence retry loop ended unexpectedly.");

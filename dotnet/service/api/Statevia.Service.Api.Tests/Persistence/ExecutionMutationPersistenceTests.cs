@@ -84,6 +84,101 @@ public sealed class ExecutionMutationPersistenceTests
         Assert.True(dedup.FailedStatusUpdates >= 1);
     }
 
+    /// <summary>
+    /// コミットの直列化失敗は DbUpdateException に包まれずに PostgresException のまま届く。
+    /// それも再試行し、2 回目で成功すれば Failed を付けずに完了する。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenBarePostgresSerializationFailure_RetriesAndSucceeds()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(sqlite, dedup);
+        var applyCalls = 0;
+
+        // Act
+        await sut.ExecuteSerializableWithRetryAsync(
+            TestTenantIds.T1TenantId,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            (_, _) =>
+            {
+                applyCalls++;
+                if (applyCalls == 1)
+                    throw CreatePostgresException("40001");
+
+                return Task.CompletedTask;
+            },
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(2, applyCalls);
+        Assert.Equal(0, dedup.FailedStatusUpdates);
+    }
+
+    /// <summary>
+    /// 包まれていない直列化失敗・デッドロックが上限まで続くと、PostgresException のまま投げ、配送の記録に Failed を付ける。
+    /// </summary>
+    /// <param name="sqlState">競合の SQLSTATE。</param>
+    [Theory]
+    [InlineData("40001")]
+    [InlineData("40P01")]
+    public async Task ExecuteSerializableWithRetryAsync_WhenBarePostgresConflictRetriesExhausted_MarksFailedAndThrows(string sqlState)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(sqlite, dedup);
+        var applyCalls = 0;
+
+        // Act
+        var ex = await Assert.ThrowsAsync<PostgresException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                (_, _) =>
+                {
+                    applyCalls++;
+                    throw CreatePostgresException(sqlState);
+                },
+                CancellationToken.None));
+
+        // Assert
+        Assert.Equal(3, applyCalls);
+        Assert.Equal(sqlState, ex.SqlState);
+        Assert.True(dedup.FailedStatusUpdates >= 1);
+    }
+
+    /// <summary>競合ではない PostgresException は再試行せず、そのまま投げる。</summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenBarePostgresNonConflictFailure_DoesNotRetry()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(sqlite, dedup);
+        var applyCalls = 0;
+
+        // Act
+        var ex = await Assert.ThrowsAsync<PostgresException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                (_, _) =>
+                {
+                    applyCalls++;
+                    throw CreatePostgresException("23503");
+                },
+                CancellationToken.None));
+
+        // Assert
+        Assert.Equal(1, applyCalls);
+        Assert.Equal("23503", ex.SqlState);
+    }
+
     /// <summary>タイムアウト系は再試行せず Failed を付けて再throw する。</summary>
     [Fact]
     public async Task ExecuteSerializableWithRetryAsync_WhenOperationCanceled_MarksFailedAndRethrows()
@@ -105,6 +200,13 @@ public sealed class ExecutionMutationPersistenceTests
         // Assert
         Assert.True(dedup.FailedStatusUpdates >= 1);
     }
+
+    private static PostgresException CreatePostgresException(string sqlState) =>
+        new(
+            messageText: "postgres failure",
+            severity: "ERROR",
+            invariantSeverity: "ERROR",
+            sqlState: sqlState);
 
     private static ExecutionMutationPersistence CreateSut(
         SqliteTestDatabase sqlite,
