@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.8.0 |
-| 更新日 | 2026-12-11 |
+| Version | 1.9.0 |
+| 更新日 | 2026-12-13 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.9.0（2026-12-13）**: 所有の獲得・延長・checkpoint の保存・解除を、世代を条件にした DB 上の 1 文にした。同じ世代で 2 つの Worker が所有しうる不具合を直し、所有を失った Worker が実行の状態を書かないようにした。
 
 **Version 1.8.0（2026-12-11）**: 計画的な停止で、Worker が処理中の実行を待機か終端まで進めてから止まるようにした（ドレイン）。突然の停止との違いを書いた。
 
@@ -84,7 +86,15 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 `execution_work_items` の kind は **Start / Resume / Cancel** です（Delay 期限も `Resume` + `mode=event`）。複数の API プロセスは PostgreSQL の `FOR UPDATE SKIP LOCKED` により同一項目を同時処理しません。未完了 item が無い Claim は EXISTS のみで、空の UPDATE トランザクションは開きません。1 ワーカープロセスは `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで Start / Resume を同時処理し、Cancel は独立ループです。同一プロセスが Engine に載荷済みなら Cancel は先に Engine `CancelAsync`（Action CT と次遷移抑制）を呼び、その後 AwaitLoad を IRQ します。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長します。非 Wait Running が無い無進捗が `NoProgressTimeout` を超えると Unload し work item を Complete します（実行行は当面 Running）。保存版の Restore 不能など直らない失敗は Release せず Complete し、未載荷の Start / Resume なら投影を `Failed` にします。未分類例外は `MaxAttempts`（既定 20）で止めます。ただし **開始済み Resume**（非空 graph または正当な runtime checkpoint）の未分類上限は投影を `Failed` にせず checkpoint を残し、既存の `restartLost` を立てます。所有獲得失敗は上限に含めず、claim で増えた `attempts` を戻して Release します。投影キューは現状グローバル直列です。
 
-実行中の所有正本は `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation` です。`lease_until` は recovery 検討のトリガに過ぎず、排他は **`owner_generation` 一致更新（fencing）** で担保します。ハートビートまたは世代付き更新が失敗した Worker はローカル実行を即停止します。`ExecutionOwnershipRecoveryHostedService` は期限切れ所有を世代 +1 したうえで `Resume mode=recovery` を enqueue します（Wait イベントは消費しない）。DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKED` で wait を排他 claim し、同一トランザクションで wait 削除と `Resume mode=event` を投入します。これらの HostedService は既定では Service API 内で動きますが、`Statevia:Runtime` で無効化し `dotnet/service/runtime` の Scheduler / Worker へ分離できます。
+実行中の所有正本は `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation` です。`lease_until` は recovery 検討のトリガに過ぎず、排他は **`owner_generation`（世代）を条件にした更新（fencing）** で担保します。所有の操作は、どれも DB 上の条件付きの 1 文です。
+
+- **獲得**: 所有者がいない、自分が所有者、または lease が切れているときだけ所有者を書き、世代を 1 上げる。2 つの Worker が同時に獲得しようとしても、後の文は先の文のコミットを待ってから条件を評価し直すので、同じ世代で 2 つの Worker が所有することはありません
+- **延長・checkpoint の保存・解除**: 手元の世代と DB の世代が一致するときだけ書く。一致しなければ何も書かず、失敗として返す
+- **recovery**: `ExecutionOwnershipRecoveryHostedService` が、lease の切れた所有を `FOR UPDATE SKIP LOCKED` で取り、同じ文で所有者を外して世代を 1 上げ、`Resume mode=recovery` を enqueue します（Wait イベントは消費しない）
+
+ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用）は、トランザクションの最初に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）何も書かずにトランザクションを戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。引き継いだ Worker の記録が、止まりかけた元の Worker の書き込みで上書きされることはありません。
+
+DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKED` で wait を排他 claim し、同一トランザクションで wait 削除と `Resume mode=event` を投入します。これらの HostedService は既定では Service API 内で動きますが、`Statevia:Runtime` で無効化し `dotnet/service/runtime` の Scheduler / Worker へ分離できます。
 
 ステップ完了ごとに、durable Wait または物理 Join があるときだけ checkpoint を更新する。Unload は durable Wait 到達・物理 Join 待ち解消後の不要時・または終端に限定します。終端では所有中でも checkpoint 行を削除します。recovery で Action が再実行されうる場合、Action 側の冪等（または適用済み検知）を前提とします。
 
