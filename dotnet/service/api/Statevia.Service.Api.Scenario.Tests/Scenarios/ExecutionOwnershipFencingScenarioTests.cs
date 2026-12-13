@@ -1,0 +1,367 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+using Statevia.Infrastructure.Persistence.Repositories;
+using Statevia.Service.Api.Scenario.Tests.Infrastructure;
+using Xunit.Abstractions;
+
+namespace Statevia.Service.Api.Scenario.Tests.Scenarios;
+
+/// <summary>
+/// 実行の所有（<c>execution_runtime_checkpoints</c> の所有者・lease・世代）の排他と fencing を PostgreSQL で確かめるシナリオ。
+/// </summary>
+/// <remarks>
+/// <para>所有の操作は世代か所有の条件を入れた 1 文の UPDATE なので、EF の InMemory ではなく PostgreSQL で確かめる。</para>
+/// <para>同時の獲得は、先の獲得をコミットせずに後の獲得を別のタスクで走らせ、後の文が行ロックで待っていることを
+/// <c>pg_stat_activity</c> で確かめてから先をコミットする。Worker と同じく READ COMMITTED のトランザクションを使う。</para>
+/// <para>実行の行は DB へ直接入れ、work item を積まないので、プロセス内の Worker はこの実行に触れない。</para>
+/// </remarks>
+[Trait("Category", "Scenario")]
+[Collection(nameof(PostgresScenarioCollection))]
+public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixture fixture, ITestOutputHelper output)
+    : ScenarioTestBase(fixture, output)
+{
+    /// <summary>所有を解除した実行の、獲得前の世代。</summary>
+    private const long ReleasedGeneration = 3;
+
+    /// <summary>後の獲得が行ロックで待つようになるまで待つ上限。</summary>
+    private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
+
+    private readonly PostgresExecutionCheckpointStore _store = new();
+
+    /// <summary>所有を解除した実行を 2 つの Worker が同時に獲得すると、獲得できるのは先の 1 つだけで、後は失敗する。</summary>
+    [SkippableFact]
+    public async Task TryAcquireOwnership_WhenTwoWorkersRaceOnReleasedExecution_OnlyFirstSucceeds()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync(ownerWorkerId: null, leaseUntil: null, ReleasedGeneration);
+        var leaseUntil = DateTime.UtcNow.AddMinutes(5);
+        await using var first = await BeginReadCommittedAsync();
+        await using var second = await BeginReadCommittedAsync();
+
+        // Act
+        var firstGeneration = await _store.TryAcquireOwnershipAsync(
+            first, executionId, "worker-a", leaseUntil, seed: null, CancellationToken.None);
+        var secondGeneration = await RaceAgainstUncommittedAsync(
+            first,
+            () => _store.TryAcquireOwnershipAsync(
+                second, executionId, "worker-b", leaseUntil, seed: null, CancellationToken.None));
+        await second.CommitAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ReleasedGeneration + 1, firstGeneration);
+        Assert.Null(secondGeneration);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal(ReleasedGeneration + 1, row.OwnerGeneration);
+        Assert.Equal("worker-a", row.OwnerWorkerId);
+    }
+
+    /// <summary>文書が無い実行を 2 つの Worker が同時に獲得すると、先の 1 つだけが世代 1 で文書を作り、後は失敗する。</summary>
+    [SkippableFact]
+    public async Task TryAcquireOwnership_WhenTwoWorkersRaceWithoutDocument_OnlyFirstCreatesIt()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync();
+        var leaseUntil = DateTime.UtcNow.AddMinutes(5);
+        await using var first = await BeginReadCommittedAsync();
+        await using var second = await BeginReadCommittedAsync();
+
+        // Act
+        var firstGeneration = await _store.TryAcquireOwnershipAsync(
+            first, executionId, "worker-a", leaseUntil, NewSeed(executionId), CancellationToken.None);
+        var secondGeneration = await RaceAgainstUncommittedAsync(
+            first,
+            () => _store.TryAcquireOwnershipAsync(
+                second, executionId, "worker-b", leaseUntil, NewSeed(executionId), CancellationToken.None));
+        await second.CommitAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, firstGeneration);
+        Assert.Null(secondGeneration);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal(1, row.OwnerGeneration);
+        Assert.Equal("worker-a", row.OwnerWorkerId);
+    }
+
+    /// <summary>他の Worker が lease 中の実行は獲得できない。</summary>
+    [SkippableFact]
+    public async Task TryAcquireOwnership_WhenOtherWorkerHoldsLease_ReturnsNull()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+
+        // Act
+        var generation = await AcquireAndCommitAsync(executionId, "worker-b");
+
+        // Assert
+        Assert.Null(generation);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal("worker-a", row.OwnerWorkerId);
+        Assert.Equal(ReleasedGeneration, row.OwnerGeneration);
+    }
+
+    /// <summary>lease の切れた所有は他の Worker が世代を上げて獲得でき、前の持ち主の世代での Checkpoint の保存は失敗する。</summary>
+    [SkippableFact]
+    public async Task TryAcquireOwnership_WhenLeaseExpired_TakesOverAndRejectsPreviousGeneration()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(-1), ReleasedGeneration);
+
+        // Act
+        var generation = await AcquireAndCommitAsync(executionId, "worker-b");
+        var staleSaved = await WithCommittedUnitOfWorkAsync(uow => _store.TryUpsertRuntimeWithGenerationAsync(
+            uow,
+            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, """{"stale":true}""", 1, DateTime.UtcNow),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Equal(ReleasedGeneration + 1, generation);
+        Assert.False(staleSaved);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal("worker-b", row.OwnerWorkerId);
+        Assert.Equal("{}", row.CheckpointJson);
+    }
+
+    /// <summary>同じ Worker の再獲得は世代を上げて成功し、先に獲得していた世代での所有の解除は失敗する。</summary>
+    [SkippableFact]
+    public async Task TryAcquireOwnership_WhenSameWorkerReacquires_PreviousGenerationCannotClear()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+
+        // Act
+        var generation = await AcquireAndCommitAsync(executionId, "worker-a");
+        var staleCleared = await WithCommittedUnitOfWorkAsync(uow => _store.TryClearOwnershipAsync(
+            uow, executionId, ReleasedGeneration, CancellationToken.None));
+
+        // Assert
+        Assert.Equal(ReleasedGeneration + 1, generation);
+        Assert.False(staleCleared);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal("worker-a", row.OwnerWorkerId);
+    }
+
+    /// <summary>回復が世代を上げた後は、前の持ち主の lease の延長・Checkpoint の保存・所有の解除がすべて失敗する。</summary>
+    [SkippableFact]
+    public async Task OwnershipWrites_AfterRecoveryBumpsGeneration_AreRejected()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(-1), ReleasedGeneration);
+        await BumpGenerationLikeRecoveryAsync(executionId);
+
+        // Act
+        var renewed = await WithCommittedUnitOfWorkAsync(uow => _store.TryRenewOwnershipLeaseAsync(
+            uow, executionId, ReleasedGeneration, DateTime.UtcNow.AddMinutes(5), CancellationToken.None));
+        var saved = await WithCommittedUnitOfWorkAsync(uow => _store.TryUpsertRuntimeWithGenerationAsync(
+            uow,
+            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, """{"stale":true}""", 1, DateTime.UtcNow),
+            CancellationToken.None));
+        var cleared = await WithCommittedUnitOfWorkAsync(uow => _store.TryClearOwnershipAsync(
+            uow, executionId, ReleasedGeneration, CancellationToken.None));
+
+        // Assert
+        Assert.False(renewed);
+        Assert.False(saved);
+        Assert.False(cleared);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Null(row.OwnerWorkerId);
+        Assert.Null(row.LeaseUntil);
+        Assert.Equal(ReleasedGeneration + 1, row.OwnerGeneration);
+        Assert.Equal("{}", row.CheckpointJson);
+    }
+
+    /// <summary>世代が一致すれば、Checkpoint の保存と lease の延長が 1 文で書かれる。</summary>
+    [SkippableFact]
+    public async Task TryUpsertRuntimeWithGeneration_WhenGenerationMatches_SavesCheckpointAndLease()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(1), ReleasedGeneration);
+        var newLease = DateTime.UtcNow.AddMinutes(10);
+
+        // Act
+        var saved = await WithCommittedUnitOfWorkAsync(uow => _store.TryUpsertRuntimeWithGenerationAsync(
+            uow,
+            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, """{"fresh":true}""", 2, DateTime.UtcNow)
+            {
+                LeaseUntilUtc = newLease
+            },
+            CancellationToken.None));
+
+        // Assert
+        Assert.True(saved);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal("""{"fresh":true}""", row.CheckpointJson);
+        Assert.Equal(2, row.SchemaVersion);
+        Assert.Equal(newLease, row.LeaseUntil!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(ReleasedGeneration, row.OwnerGeneration);
+    }
+
+    /// <summary>
+    /// 先のトランザクションをコミットせずに後の操作を走らせ、後の操作が行ロックで待ってから先をコミットし、後の結果を返す。
+    /// </summary>
+    private async Task<T> RaceAgainstUncommittedAsync<T>(ICoreUnitOfWork first, Func<Task<T>> second)
+    {
+        var secondTask = Task.Run(second);
+        await WaitUntilBlockedOnLockAsync(secondTask);
+        await first.CommitAsync(CancellationToken.None);
+        return await secondTask;
+    }
+
+    /// <summary>テストのデータベースで、行ロックを待っている接続が現れるまで待つ。</summary>
+    private async Task WaitUntilBlockedOnLockAsync(Task secondTask)
+    {
+        var deadline = DateTime.UtcNow + LockWaitTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            Assert.False(secondTask.IsCompleted, "後の操作が先のトランザクションを待たずに終わった。");
+            await using var db = CreateDbContext();
+            var waiting = await db.Database
+                .SqlQuery<int>($"""
+                    SELECT count(*)::int AS "Value"
+                    FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                    """)
+                .SingleAsync();
+            if (waiting > 0)
+                return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50));
+        }
+
+        Assert.Fail("後の操作が行ロックを待つ状態にならなかった。");
+    }
+
+    private async Task<long?> AcquireAndCommitAsync(Guid executionId, string workerId) =>
+        await WithCommittedUnitOfWorkAsync(uow => _store.TryAcquireOwnershipAsync(
+            uow, executionId, workerId, DateTime.UtcNow.AddMinutes(5), seed: null, CancellationToken.None));
+
+    private async Task<T> WithCommittedUnitOfWorkAsync<T>(Func<ICoreUnitOfWork, Task<T>> operation)
+    {
+        await using var uow = await BeginReadCommittedAsync();
+        var result = await operation(uow);
+        await uow.SaveChangesAsync(CancellationToken.None);
+        await uow.CommitAsync(CancellationToken.None);
+        return result;
+    }
+
+    /// <summary>UnitOfWork を作り、READ COMMITTED のトランザクションを始める。</summary>
+    /// <remarks>DbContext の破棄は UnitOfWork の破棄が担う。</remarks>
+    private async Task<ICoreUnitOfWork> BeginReadCommittedAsync()
+    {
+#pragma warning disable CA2000 // CoreUnitOfWork.DisposeAsync が DbContext を破棄する。
+        var uow = new CoreUnitOfWork(CreateDbContext());
+#pragma warning restore CA2000
+        await uow.BeginTransactionAsync(IsolationLevel.ReadCommitted, CancellationToken.None);
+        return uow;
+    }
+
+    /// <summary>回復（<c>EnqueueExpiredOwnershipRecoveriesAsync</c>）と同じく、世代を +1 して所有を解除する。work item は積まない。</summary>
+    private async Task BumpGenerationLikeRecoveryAsync(Guid executionId)
+    {
+        await using var db = CreateDbContext();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE execution_runtime_checkpoints
+            SET owner_worker_id = NULL,
+                lease_until = NULL,
+                owner_generation = owner_generation + 1,
+                updated_at = now()
+            WHERE execution_id = {executionId}
+            """);
+    }
+
+    private static ExecutionCheckpointDocument NewSeed(Guid executionId) =>
+        new()
+        {
+            ExecutionId = executionId,
+            CheckpointJson = "{}",
+            SchemaVersion = 1,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+    /// <summary>定義・版・実行を入れる。世代を渡したときは、所有の行（Checkpoint は <c>{}</c>）も入れる。</summary>
+    private async Task<Guid> SeedExecutionAsync(
+        string? ownerWorkerId = null,
+        DateTime? leaseUntil = null,
+        long? ownerGeneration = null)
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var tenantId = ScenarioTenantIds.DefaultTenantId;
+        var now = DateTime.UtcNow;
+        var projectId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var versionId = Guid.NewGuid();
+        var executionId = Guid.NewGuid();
+        await using var db = CreateDbContext();
+        db.Projects.Add(new ProjectRow
+        {
+            ProjectId = projectId,
+            TenantId = tenantId,
+            Slug = $"ownership-{suffix}",
+            DisplayName = $"ownership-{suffix}",
+            CreatedAt = now
+        });
+        db.Definitions.Add(new DefinitionRow
+        {
+            DefinitionId = definitionId,
+            TenantId = tenantId,
+            ProjectId = projectId,
+            Slug = DefinitionSlug.FromName(definitionId, $"ownership-{suffix}"),
+            Name = $"ownership-{suffix}",
+            LatestVersion = 1,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+        db.DefinitionVersions.Add(new DefinitionVersionRow
+        {
+            DefinitionVersionId = versionId,
+            DefinitionId = definitionId,
+            Version = 1,
+            SourceYaml = "x",
+            CompiledJson = "{}",
+            CreatedAt = now
+        });
+        db.Executions.Add(new ExecutionRow
+        {
+            ExecutionId = executionId,
+            TenantId = tenantId,
+            DefinitionId = definitionId,
+            DefinitionVersionId = versionId,
+            Status = "Running",
+            StartedAt = now,
+            UpdatedAt = now,
+            CancelRequested = false,
+            RestartLost = false
+        });
+        if (ownerGeneration is { } generation)
+        {
+            db.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = "{}",
+                SchemaVersion = 1,
+                UpdatedAt = now,
+                OwnerWorkerId = ownerWorkerId,
+                LeaseUntil = leaseUntil,
+                OwnerGeneration = generation
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return executionId;
+    }
+
+    private async Task<ExecutionCheckpointDocument> ReadCheckpointAsync(Guid executionId)
+    {
+        await using var db = CreateDbContext();
+        return await db.ExecutionCheckpoints.AsNoTracking().SingleAsync(x => x.ExecutionId == executionId);
+    }
+
+    private CoreDbContext CreateDbContext() =>
+        new(new DbContextOptionsBuilder<CoreDbContext>().UseNpgsql(Fixture.ConnectionString).Options);
+}

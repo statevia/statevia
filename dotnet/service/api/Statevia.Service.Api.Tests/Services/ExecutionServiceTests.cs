@@ -674,15 +674,6 @@ public sealed class ExecutionServiceTests
             return Task.FromResult(AcquireGenerationToReturn);
         }
 
-        public Task<long?> TrySeizeExpiredOwnershipAsync(
-            ICoreUnitOfWork uow,
-            Guid executionId,
-            string workerId,
-            DateTime nowUtc,
-            DateTime newLeaseUntilUtc,
-            CancellationToken ct) =>
-            Task.FromResult<long?>(null);
-
         public Task<bool> TryRenewOwnershipLeaseAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
@@ -721,20 +712,6 @@ public sealed class ExecutionServiceTests
             ClearOwnershipCalls += 1;
             return Task.FromResult(true);
         }
-
-        public Task<IReadOnlyList<Guid>> ListExpiredOwnedExecutionIdsAsync(
-            ICoreUnitOfWork uow,
-            DateTime nowUtc,
-            int limit,
-            CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<Guid>>([]);
-
-        public Task<bool> TryBumpGenerationAndClearExpiredOwnerAsync(
-            ICoreUnitOfWork uow,
-            Guid executionId,
-            DateTime nowUtc,
-            CancellationToken ct) =>
-            Task.FromResult(false);
     }
 
     private sealed class FakeExecutionWaitRepository : IExecutionWaitRepository
