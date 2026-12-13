@@ -743,7 +743,6 @@ internal sealed class ExecutionLifecycleCommandService(
         var cancelApply = await engine.CancelAsync(uuid.Value.ToString(), clientEventId).ConfigureAwait(false);
         var skipCancelEventAppend = cancelApply.IsAlreadyApplied;
 
-        var (projStatus, projCancel, projGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
         var cancelPayload = JsonSerializer.Serialize(
             new { tenantId },
             JsonSerializerProfiles.CamelCase);
@@ -754,6 +753,8 @@ internal sealed class ExecutionLifecycleCommandService(
             clientEventId,
             async (uow, ctInner) =>
             {
+                // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
+                var (projStatus, projCancel, projGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
                 await executions
                     .UpdateExecutionAndSnapshotAsync(uow, uuid.Value, projStatus, projCancel, projGraphJson, ctInner)
                     .ConfigureAwait(false);
