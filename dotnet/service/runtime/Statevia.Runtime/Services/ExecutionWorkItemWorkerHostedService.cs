@@ -501,15 +501,30 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
         finally
         {
-            if (registered)
-                _ownedRegistry.Unregister(item.ExecutionId);
-
-            if (sessionStarted)
-                await EndSessionAsync(item, executions, tenantId).ConfigureAwait(false);
-
+            await ReleaseProcessAsync(item, registered, sessionStarted, executions, tenantId).ConfigureAwait(false);
             processCts.Dispose();
             heartbeatCts.Dispose();
         }
+    }
+
+    /// <summary>work item の処理の後始末として、ローカルの所有の登録を外し、始めたセッションを終える。</summary>
+    /// <param name="item">処理した work item。</param>
+    /// <param name="registered">ローカルの所有を登録したか。</param>
+    /// <param name="sessionStarted">所有つきのセッションがまだ続いているか。</param>
+    /// <param name="executions">実行のサービス。テナントの文脈を確立する前に失敗したときは null。</param>
+    /// <param name="tenantId">work item のテナント ID。分からないときは null。</param>
+    private async Task ReleaseProcessAsync(
+        ExecutionWorkItemRow item,
+        bool registered,
+        bool sessionStarted,
+        IExecutionService? executions,
+        Guid? tenantId)
+    {
+        if (registered)
+            _ownedRegistry.Unregister(item.ExecutionId);
+
+        if (sessionStarted)
+            await EndSessionAsync(item, executions, tenantId).ConfigureAwait(false);
     }
 
     /// <summary>所有つきのセッションを終える。失敗したら記録し、Engine から降ろすだけにする。</summary>
