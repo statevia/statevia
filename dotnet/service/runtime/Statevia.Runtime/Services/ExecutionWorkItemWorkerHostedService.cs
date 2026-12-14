@@ -70,6 +70,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     private readonly string _leaseOwner = $"{Environment.MachineName}:{idGenerator.NewRandomGuid():N}";
     private readonly WorkerRuntimeOptions _worker = workerOptions.Value;
     private readonly LocalOwnedExecutionRegistry _ownedRegistry = new();
+    private readonly LocalExecutionSessionSet _localSessions = new();
     private int _activeLifecycleSlots;
 
     /// <inheritdoc />
@@ -350,7 +351,70 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
     }
 
+    /// <summary>
+    /// 所有つきのセッションで work item を処理する。このプロセスの別のスロットが同じ実行のセッションを開いていれば、処理せずに戻す。
+    /// </summary>
+    /// <remarks>
+    /// 所有はプロセスで共通の Worker の識別子に付くので、同じプロセスの 2 つ目のスロットは DB の所有を取り直せてしまう。
+    /// 先に終わったスロットが所有を解放すると、もう一方が動いている間も所有の持ち主が空になるため、セッションの境界（取得から解放まで）をプロセスの中で 1 つにする。
+    /// 戻した work item は試行に数えず、<see cref="RetryDelay"/> の後にもう一度取れる（ほかの Worker が所有しているときと同じ扱い）。
+    /// Cancel も対象になる。ライフサイクルのスロットが所有を取ってからローカルの所有を登録するまでの間に届いた Cancel は、
+    /// <see cref="RetryDelay"/> だけ遅れて、取り直したときにローカルの Cancel として適用される。
+    /// </remarks>
     private async Task ProcessAsync(
+        ExecutionWorkItemRow item,
+        bool registerLocalOwnership,
+        bool awaitLoad,
+        CancellationToken ct)
+    {
+        if (!_localSessions.TryEnter(item.ExecutionId))
+        {
+            await ReleaseBusyExecutionAsync(item, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await ProcessOwnedSessionAsync(item, registerLocalOwnership, awaitLoad, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _localSessions.Exit(item.ExecutionId);
+        }
+    }
+
+    /// <summary>
+    /// このプロセスの別のスロットが同じ実行を処理中なので、work item を試行に数えずに戻す。
+    /// </summary>
+    /// <remarks>戻せなかったときは記録だけする。work item は lease が切れた後にもう一度取れる。</remarks>
+    private async Task ReleaseBusyExecutionAsync(ExecutionWorkItemRow item, CancellationToken ct)
+    {
+        logger.WorkItemExecutionBusyInWorker(item.WorkItemId, item.ExecutionId);
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var queue = scope.ServiceProvider.GetRequiredService<IExecutionWorkQueue>();
+            await queue.ReleaseWithoutCountingAttemptAsync(
+                    item.WorkItemId,
+                    _leaseOwner,
+                    DateTime.UtcNow.Add(RetryDelay),
+                    ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 打ち切りの途中。work item は lease が切れた後にほかの Worker が取る。
+        }
+#pragma warning disable CA1031 // スロットのタスクは誰も待たないので、DB のタイムアウトの取り消しも含めて記録して握る。
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.WorkItemBusyReleaseFailed(exception, item.WorkItemId, item.ExecutionId);
+        }
+    }
+
+    /// <summary>実行の所有を取り、work item を処理して、所有を解放する。<see cref="ProcessAsync"/> の中でだけ呼ぶ。</summary>
+    private async Task ProcessOwnedSessionAsync(
         ExecutionWorkItemRow item,
         bool registerLocalOwnership,
         bool awaitLoad,
