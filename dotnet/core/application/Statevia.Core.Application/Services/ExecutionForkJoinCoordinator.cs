@@ -39,12 +39,25 @@ internal sealed class ExecutionForkJoinCoordinator(
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
     /// <summary>
+    /// 同じ親の <c>child.completed</c> を、このプロセスの中で 1 つずつ処理させるゲート。
+    /// </summary>
+    /// <remarks>
+    /// 引き継いだ Worker の複数のスロットが、同じ親の <c>child.completed</c> を同時に処理すると、
+    /// 両方が親を Checkpoint から載せようとして後の 1 件が失敗し、両方が合流を進めようとする。
+    /// 後の 1 件は、先の 1 件が合流を済ませてから Engine のグラフで合流済みと判断して何もせず終える。
+    /// coordinator は scope ごとに作られるので、ゲートはプロセスで 1 つにする。
+    /// </remarks>
+    private static readonly PerExecutionGate ChildCompletedJoinGate = new();
+
+    /// <summary>
     /// 物理子終端の予約 Resume を受け、親の Join を再評価する。Join 待ち中の親は Unload する。
     /// </summary>
     /// <remarks>
-    /// 子が全部終わっていれば、親を Checkpoint から Engine に載せ、Engine の実行グラフで当該 Fork 訪問の合流が済んだかを判定する。
+    /// <para>子が全部終わっていれば、親を Checkpoint から Engine に載せ、Engine の実行グラフで当該 Fork 訪問の合流が済んだかを判定する。
     /// 合流の後の Action の途中で Worker が止まっても、Checkpoint は合流の前の断面のまま残るので、引き継いだ Worker は合流からやり直す
-    ///（合流の後の Action はもう一度動く）。合流の後に待機まで進んでいれば、Engine のグラフで合流済みとなり何もしない。
+    /// （合流の後の Action はもう一度動く）。合流の後に待機まで進んでいれば、Engine のグラフで合流済みとなり何もしない。</para>
+    /// <para>同じ親の呼び出しは、このプロセスの中で 1 つずつ動く（<see cref="ChildCompletedJoinGate"/>）。ゲートを待つ間に先の 1 件が
+    /// 親を終端まで進めることがあるので、ゲートに入った後に親の行を読み直し、終端なら何もしない。</para>
     /// </remarks>
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="execution">親の投影行。</param>
@@ -63,6 +76,34 @@ internal sealed class ExecutionForkJoinCoordinator(
         if (ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(execution.Status))
             return;
 
+        using var gate = await ChildCompletedJoinGate.EnterAsync(parentExecutionId, ct).ConfigureAwait(false);
+        var current = await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => executions.GetByIdAsync(uow, execution.TenantId, parentExecutionId, innerCt),
+                ct)
+            .ConfigureAwait(false);
+        if (current is null || ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(current.Status))
+            return;
+
+        await HandleChildCompletedResumeUnderGateAsync(parentExecutionId, current, forkNodeId, forkChildCoordinator, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="ChildCompletedJoinGate"/> に入った後の <see cref="HandleChildCompletedResumeAsync"/> の中身。
+    /// </summary>
+    /// <remarks>任意の依存である Fork 子協調を、null でないと確かめた後に引数で受け取る。</remarks>
+    /// <param name="parentExecutionId">親 execution。</param>
+    /// <param name="execution">ゲートに入った後に読み直した親の投影行。</param>
+    /// <param name="forkNodeId">Resume payload の nodeId（Fork 到達インスタンス）。</param>
+    /// <param name="forkChildCoordinator">Join 評価・展開協調。</param>
+    /// <param name="ct">キャンセル。</param>
+    private async Task HandleChildCompletedResumeUnderGateAsync(
+        Guid parentExecutionId,
+        ExecutionRow execution,
+        string forkNodeId,
+        IForkChildExecutionCoordinator forkChildCoordinator,
+        CancellationToken ct)
+    {
         var evaluation = await forkChildCoordinator
             .EvaluateJoinAsync(parentExecutionId, forkNodeId, ct)
             .ConfigureAwait(false);

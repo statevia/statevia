@@ -226,11 +226,23 @@ public sealed class ExecutionServiceTests
             IReadOnlyDictionary<string, object?> branchOutputs,
             IReadOnlyList<PhysicalJoinContextFragment>? contextMerges = null)
         {
-            CompletePhysicalJoinCalls += 1;
+            Interlocked.Increment(ref _completePhysicalJoinCalls);
+            if (GraphJsonAfterPhysicalJoin is not null)
+                GraphJsonToReturn = GraphJsonAfterPhysicalJoin;
+            OnCompletePhysicalJoin?.Invoke();
         }
 
+        /// <summary>設定時、<see cref="CompletePhysicalJoin"/> の最後に呼ぶ（合流の後に親が進んだ状態を作る）。</summary>
+        public Action? OnCompletePhysicalJoin { get; set; }
+
+        /// <summary><see cref="CompletePhysicalJoinCalls"/> の値。並行に呼ばれるので <see cref="Interlocked"/> で数える。</summary>
+        private int _completePhysicalJoinCalls;
+
         /// <summary><see cref="CompletePhysicalJoin"/> が呼ばれた回数。</summary>
-        public int CompletePhysicalJoinCalls { get; private set; }
+        public int CompletePhysicalJoinCalls => Volatile.Read(ref _completePhysicalJoinCalls);
+
+        /// <summary>設定時、<see cref="CompletePhysicalJoin"/> の後に <see cref="ExportExecutionGraph"/> がこの値を返す。</summary>
+        public string? GraphJsonAfterPhysicalJoin { get; set; }
 
         /// <summary>設定時、<see cref="ExportCheckpoint"/> がこの値を返す。</summary>
         public ExecutionRuntimeCheckpoint? CheckpointToExport { get; set; }
@@ -4718,7 +4730,19 @@ public sealed class ExecutionServiceTests
             CancellationToken ct)
         {
             EvaluateJoinCalls++;
-            return Task.FromResult(EvaluateJoinResult);
+            return EvaluateJoinDelay is { } delay
+                ? DelayedEvaluateJoinAsync(delay, ct)
+                : Task.FromResult(EvaluateJoinResult);
+        }
+
+        /// <summary>設定時、<see cref="EvaluateJoinAsync"/> はこの時間だけ待ってから返す（同時に処理される状況を作る）。</summary>
+        public TimeSpan? EvaluateJoinDelay { get; init; }
+
+        /// <summary><see cref="EvaluateJoinDelay"/> だけ待ってから <see cref="EvaluateJoinResult"/> を返す。</summary>
+        private async Task<ForkJoinEvaluation> DelayedEvaluateJoinAsync(TimeSpan delay, CancellationToken ct)
+        {
+            await Task.Delay(delay, ct);
+            return EvaluateJoinResult;
         }
 
         public Task<bool> HasPendingPhysicalJoinBranchesAsync(Guid parentExecutionId, CancellationToken ct) =>
@@ -5567,6 +5591,85 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, engine.CompletePhysicalJoinCalls);
         Assert.Empty(executionRepo.Updates);
     }
+
+    /// <summary>
+    /// 同じ親の child.completed が同時に 2 件処理されても、合流は 1 回だけ進め、後の 1 件は合流済みと判断して何もしない。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenTwoArriveConcurrently_JoinsOnce()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c7c7c7c7-c7c7-c7c7-c7c7-c7c7c7c7c7c7");
+        var engine = CreateRunningForkParentEngine(executionId, ForkParentGraphBeforeJoin);
+        engine.GraphJsonAfterPhysicalJoin = ForkParentGraphJoined;
+        var coordinator = new FakeForkChildCoordinator
+        {
+            EvaluateJoinResult = CreateJoinSatisfiedCoordinator().EvaluateJoinResult,
+            EvaluateJoinDelay = TimeSpan.FromMilliseconds(100)
+        };
+        using var firstSqlite = new SqliteTestDatabase();
+        using var secondSqlite = new SqliteTestDatabase();
+        var first = BuildChildCompletedService(firstSqlite, executionId, engine, CreateRunningExecutionRepository(executionId), coordinator);
+        var second = BuildChildCompletedService(secondSqlite, executionId, engine, CreateRunningExecutionRepository(executionId), coordinator);
+
+        // Act
+        await Task.WhenAll(
+            Task.Run(() => ResumeChildCompletedAsync(first, executionId)),
+            Task.Run(() => ResumeChildCompletedAsync(second, executionId)));
+
+        // Assert
+        Assert.Equal(1, engine.CompletePhysicalJoinCalls);
+    }
+
+    /// <summary>
+    /// 同じ親の child.completed が同時に 2 件処理され、先の 1 件の合流で親が終端になったら、
+    /// 後の 1 件はゲートに入った後に親を読み直して終端と知り、合流を評価も実行もしない。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenParentBecameTerminalWhileWaitingOnGate_DoesNothing()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c8c8c8c8-c8c8-c8c8-c8c8-c8c8c8c8c8c8");
+        var engine = CreateRunningForkParentEngine(executionId, ForkParentGraphBeforeJoin);
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        engine.OnCompletePhysicalJoin = () => engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = executionId.ToString(),
+            WorkflowName = "def",
+            ActiveStates = Array.Empty<string>(),
+            IsCompleted = true,
+            IsCancelled = false,
+            IsFailed = false
+        };
+        var coordinator = new FakeForkChildCoordinator
+        {
+            EvaluateJoinResult = CreateJoinSatisfiedCoordinator().EvaluateJoinResult,
+            EvaluateJoinDelay = TimeSpan.FromMilliseconds(100)
+        };
+        using var firstSqlite = new SqliteTestDatabase();
+        using var secondSqlite = new SqliteTestDatabase();
+        var first = BuildChildCompletedService(firstSqlite, executionId, engine, executionRepo, coordinator);
+        var second = BuildChildCompletedService(secondSqlite, executionId, engine, executionRepo, coordinator);
+
+        // Act
+        await Task.WhenAll(
+            Task.Run(() => ResumeChildCompletedAsync(first, executionId)),
+            Task.Run(() => ResumeChildCompletedAsync(second, executionId)));
+
+        // Assert
+        Assert.Equal(1, coordinator.EvaluateJoinCalls);
+        Assert.Equal(1, engine.CompletePhysicalJoinCalls);
+    }
+
+    /// <summary>親に child.completed の Resume を送る。</summary>
+    private static Task ResumeChildCompletedAsync(ExecutionService sut, Guid executionId) =>
+        sut.ResumeNodeAsync(
+            executionId.ToString("D"),
+            "fork1",
+            ExecutionWaitEventNames.ChildCompleted,
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None);
 
     /// <summary>合流の前の親のグラフ（Fork だけがあり、Join のノードが無い）。</summary>
     private const string ForkParentGraphBeforeJoin = """
