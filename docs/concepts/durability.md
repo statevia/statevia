@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.9.1 |
+| Version | 1.10.0 |
 | 更新日 | 2026-12-14 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.10.0（2026-12-14）**: 分岐の合流の後の Action の途中で止まった親を、引き継いだ Worker が合流からやり直すようにした。合流の後に実行が残る既知の制約を外した。
 
 **Version 1.9.1（2026-12-14）**: 1 つの Worker のプロセスの中で、同じ実行の所有を獲得してから解除するまでの処理を 1 つにした。同じプロセスの 2 つの並列の処理枠が同じ実行を処理すると、先に終わったほうの解放で所有の持ち主が空になっていた。
 
@@ -76,11 +78,11 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 | --- | --- | --- |
 | 開始から最初の待機（Wait）まで | Worker | 開始の work item を取り直した Worker（突然の停止では lease が切れた後。最大 1 分）が、開始をやり直さずに実行を `Failed` にする。途中だったノードは `fact` が `Failed` になり、失敗理由 `execution.interrupted` が付く。分岐の子なら、同じトランザクションで親へ知らせ、親は子の失敗と同じく未終端の兄弟をキャンセルして `Failed` になる（[fork-join.md](../specifications/execution/fork-join.md)）。Fork を展開した直後に止まった親なら、同じトランザクションで走っている子へ Cancel を積む |
 | 待機から再開した後（`POST …/nodes/{nodeId}/resume`、`POST …/events`、`POST /v1/events` の配送、Delay の期限） | Worker | 所有の lease が切れた後に `Resume mode=recovery` で別の Worker が引き継ぐ。ドレインの上限時間を過ぎたときは、手放された元の work item で引き継ぐ。どちらも、最後の待機から進め直す。待機の後で途中だった Action はもう一度動く |
-| 分岐の子が終わり、親が合流した後 | Worker | **既知の制約**: 合流の後の Action の途中で止まると、引き継いだ Worker が合流を済んだものとみなして何もせずに終え、親の実行が `Running` のまま残る。自分では進まないので、キャンセルして、必要ならもう一度開始する |
+| 分岐の子が終わり、親が合流した後 | Worker | 子の完了の通知（`Resume`）を、別の Worker が引き継ぐ（ドレインの上限時間を過ぎたときはすぐに、突然の停止では lease が切れた後に）。親を runtime checkpoint から載せ直し、合流からやり直す。合流の後に止まる前の待機まで進んでいなければ、合流の後で途中だった Action はもう一度動く |
 
 最初の待機より前の実行は runtime checkpoint の本体を持たないので、続きから再開できません。開始をやり直すと、止まる前に終わっていた Action まで二度動くので、`Failed` にして利用者に判断を委ねます。もう一度開始してよいかは、Action の副作用によります。
 
-待機の後で途中だった Action がもう一度動く経路があるので、外部に副作用を残す Action は冪等に作るか、適用済みかを確かめてから処理してください（[Action と Module の「Action が 2 回動く場合」](actions.md#action-が-2-回動く場合)）。
+待機の後や合流の後で途中だった Action がもう一度動く経路があるので、外部に副作用を残す Action は冪等に作るか、適用済みかを確かめてから処理してください（[Action と Module の「Action が 2 回動く場合」](actions.md#action-が-2-回動く場合)）。
 
 ## Wait と cursor
 

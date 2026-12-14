@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.1 |
+| Version | 1.6.0 |
 | 更新日 | 2026-12-14 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [wait-cancel.md](wait-cancel.md), [execution-graph.md](execution-graph.md), [../../concepts/durability.md](../../concepts/durability.md), [../../reference/database-schema.md](../../reference/database-schema.md) |
 
@@ -113,7 +113,8 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 - 循環で同一 Join 状態名へ戻るとき、`CompletePhysicalJoin` は前回訪問の `startedJoins` / 観測事実をクリアしてから再実行する（残ると Join が無動作のまま Unload され停滞する）。
 - Join 直後の Unload で in-process 投影が欠落しても、checkpoint に Wait / 終端が進んでいれば冪等完了。進んでいなければ一時失敗して `child.completed` を再処理する。
 - `CompletePhysicalJoin` 後は `ActiveStates==0` ですぐ投影しない。durable Wait 登録または Suspend Unload まで待ち、decide Wait 無しの古い graph snapshot を残さない。
-- `child.completed` 再送の冪等は、当該 Fork 訪問に対応する Join ノードが既に `fact=Joined`（または `completedAt`）なら Join 再実行しない。投影の `status` だけ見ると取りこぼし、同一訪問の Join が多重実行されて `pendingWaits` が積み上がる。
+- `child.completed` 再送の冪等は、親を runtime checkpoint から Engine に載せ、Engine の実行グラフで当該 Fork 訪問に対応する Join ノードが既に `fact=Joined`（または `completedAt`）なら Join 再実行しない。投影の `status` だけ見ると取りこぼし、同一訪問の Join が多重実行されて `pendingWaits` が積み上がる。投影のグラフでは判定しない。投影は Join の後の Action が終わる前に `Joined` になるが、checkpoint は Join の前の断面のまま残るので、その間に Worker が止まると引き継いだ Worker が何もせず終え、親が `Running` のまま残る。Engine のグラフで判定すれば Join からやり直し、Join の後の Action はもう一度動く。
+- 同じ親の `child.completed` は、1 つの Worker プロセスの中で 1 件ずつ処理する。後の 1 件は先の 1 件の Join の後に、Engine のグラフで Join 済みと判断して何もしない。
 - Resume（Again → Fork）後に Suspend Unload した場合、in-process 投影が欠けても SuspendHandler が書いた DB 断面を使い 500 にしない。
 - 同一実行の checkpoint Persist/Unload は直列化する。加えて、永続済みよりグラフのノードが少ない断面と、ノード数が同じで永続済みに `pendingWaits` があるのに空の Fork 待ち断面で上書きしようとした Persist は拒否する（遅延 Fork Unload が decide Wait を消す競合の防止）。ノードが増えた断面は拒否しない。循環で同じ Fork を 2 回訪れたときの 2 回目の Fork 展開は、decide Wait を再開して進んだ断面なので、この保存を拒むと 2 回目の Join が起きず `ACTIVE` のまま止まる。
 - Fork 展開通知は非同期のため、`ExpandFork` 完了後の Persist が Join→decide より遅れることがある。Persist 開始時に加え、DB 書き込みのあと Unload の直前にもう一度見て、Engine に `activeStates` / `pendingWaits` がある、または当該 Fork 以降の Join が既に `Joined` なら **Unload しない**。書き込み中に進んだ次の Wait は残し、その後の Persist が古い断面を上書きする。既に Wait が無い Join 済みの実行を、この判定だけで decide まで進めることはしない。
