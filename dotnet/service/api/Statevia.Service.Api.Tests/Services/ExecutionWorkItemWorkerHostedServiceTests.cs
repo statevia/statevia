@@ -1268,6 +1268,157 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, queue.ReleaseCallCount);
     }
 
+    /// <summary>
+    /// 同じ親への child.completed の Resume が 2 件同時に取れても、このプロセスで所有のセッションを重ねず、
+    /// 2 件目を試行に数えずに戻し、1 件目のセッションが終わった後に処理する
+    /// （先に終わったセッションの解放で、動いているもう一方の所有が消えないようにする）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenTwoResumesForSameExecutionClaimed_ProcessesSecondAfterFirstSessionEnds()
+    {
+        // Arrange
+        var parentExecutionId = Guid.Parse("31313131-3131-3131-3131-313131313131");
+        var firstWorkItemId = Guid.Parse("31313131-0000-0000-0000-000000000001");
+        var secondWorkItemId = Guid.Parse("31313131-0000-0000-0000-000000000002");
+        var payload = JsonSerializer.Serialize(
+            new ExecutionResumeWorkItemPayload(
+                ExecutionResumeWorkItemModes.Event,
+                NodeId: "join-1",
+                EventName: "child.completed",
+                IdempotencyKey: null),
+            ExecutionWorkItemPayloadJson.Options);
+        var secondItem = new ExecutionWorkItemRow
+        {
+            WorkItemId = secondWorkItemId,
+            ExecutionId = parentExecutionId,
+            Kind = ExecutionWorkItemKinds.Resume,
+            Payload = payload,
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+        // 偽のキューは戻した時刻（available_at）を見ないので、戻した 2 件目はすぐに取り直される。
+        var queue = new FakeWorkerQueue
+        {
+            RequeueOnReleaseWithoutCountingAttempt = true,
+            ItemsToClaim =
+            [
+                new ExecutionWorkItemRow
+                {
+                    WorkItemId = firstWorkItemId,
+                    ExecutionId = parentExecutionId,
+                    Kind = ExecutionWorkItemKinds.Resume,
+                    Payload = payload,
+                    AvailableAt = DateTime.UtcNow,
+                    Attempts = 0,
+                    CreatedAt = DateTime.UtcNow
+                },
+                secondItem
+            ]
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService
+        {
+            BeginGenerationToReturn = 1,
+            AwaitLocalLoadGate = gate
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 });
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(
+            () => executions.AwaitLocalLoadCalls >= 1 && queue.ReleaseWithoutCountingAttemptCallCount >= 1,
+            TimeSpan.FromSeconds(5));
+        var beginCallsWhileFirstInFlight = executions.BeginOwnedSessionCalls;
+        var endCallsWhileFirstInFlight = executions.EndOwnedSessionCalls;
+        gate.TrySetResult();
+        await WaitUntilAsync(() => queue.CompleteCallCount >= 2, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, beginCallsWhileFirstInFlight);
+        Assert.Equal(0, endCallsWhileFirstInFlight);
+        Assert.True(queue.ReleaseWithoutCountingAttemptCallCount >= 1);
+        Assert.Equal(1, secondItem.Attempts);
+        Assert.Equal(2, executions.ResumeCalls);
+        Assert.Equal(2, executions.BeginOwnedSessionCalls);
+        Assert.Equal(2, executions.EndOwnedSessionCalls);
+        Assert.Equal(1, executions.OpenSessionPeak);
+        Assert.Equal(2, queue.CompleteCallCount);
+    }
+
+    /// <summary>
+    /// 同じ実行を処理中なので戻そうとした work item を戻せなくても、例外をスロットの外へ出さず、
+    /// 処理中の 1 件目はそのまま終える（2 件目は処理せず、lease が切れた後の取り直しに任せる）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenBusyExecutionReleaseThrows_KeepsFirstSessionAndSkipsSecond()
+    {
+        // Arrange
+        var parentExecutionId = Guid.Parse("32323232-3232-3232-3232-323232323232");
+        var payload = JsonSerializer.Serialize(
+            new ExecutionResumeWorkItemPayload(
+                ExecutionResumeWorkItemModes.Event,
+                NodeId: "join-1",
+                EventName: "child.completed",
+                IdempotencyKey: null),
+            ExecutionWorkItemPayloadJson.Options);
+        var queue = new FakeWorkerQueue
+        {
+            ReleaseWithoutCountingAttemptException = new InvalidOperationException("release failed"),
+            ItemsToClaim =
+            [
+                new ExecutionWorkItemRow
+                {
+                    WorkItemId = Guid.Parse("32323232-0000-0000-0000-000000000001"),
+                    ExecutionId = parentExecutionId,
+                    Kind = ExecutionWorkItemKinds.Resume,
+                    Payload = payload,
+                    AvailableAt = DateTime.UtcNow,
+                    Attempts = 0,
+                    CreatedAt = DateTime.UtcNow
+                },
+                new ExecutionWorkItemRow
+                {
+                    WorkItemId = Guid.Parse("32323232-0000-0000-0000-000000000002"),
+                    ExecutionId = parentExecutionId,
+                    Kind = ExecutionWorkItemKinds.Resume,
+                    Payload = payload,
+                    AvailableAt = DateTime.UtcNow,
+                    Attempts = 0,
+                    CreatedAt = DateTime.UtcNow
+                }
+            ]
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService
+        {
+            BeginGenerationToReturn = 1,
+            AwaitLocalLoadGate = gate
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 });
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(
+            () => executions.AwaitLocalLoadCalls >= 1 && queue.ReleaseWithoutCountingAttemptCallCount >= 1,
+            TimeSpan.FromSeconds(5));
+        gate.TrySetResult();
+        await WaitUntilAsync(() => queue.CompleteCallCount >= 1, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(1, executions.BeginOwnedSessionCalls);
+        Assert.Equal(1, executions.EndOwnedSessionCalls);
+        Assert.Equal(1, executions.ResumeCalls);
+        Assert.Equal(1, queue.CompleteCallCount);
+    }
+
     /// <summary>Start 所有中の Cancel は Engine CancelAsync を先に呼び、その後に Cancel item を Complete する。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenCancelClaimedWhileStartOwned_CancelsProcessCtsWithoutSecondSession()
@@ -1963,6 +2114,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public int ReleaseCallCount => Volatile.Read(ref _releaseCallCount);
         public int ReleaseWithoutCountingAttemptCallCount => Volatile.Read(ref _releaseWithoutCountingAttemptCallCount);
         public bool RequeueOnReleaseWithoutCountingAttempt { get; set; }
+
+        /// <summary>設定すると、試行に数えずに戻す呼び出しがこの例外で失敗する。</summary>
+        public Exception? ReleaseWithoutCountingAttemptException { get; set; }
         public bool RenewLeaseResult { get; set; } = true;
         public bool ThrowOnClaim { get; set; }
         public Exception? RenewLeaseException { get; set; }
@@ -2093,6 +2247,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         {
             ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _releaseWithoutCountingAttemptCallCount);
+            if (ReleaseWithoutCountingAttemptException is { } releaseException)
+                return Task.FromException(releaseException);
             AbandonLog?.Enqueue("release");
             Interlocked.Increment(ref _releaseCallCount);
             var item = ItemsToClaim.Find(row => row.WorkItemId == workItemId);
@@ -2132,10 +2288,15 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         private int _markUnstartedPermanentFailureCalls;
         private int _markUnclassifiedAttemptLimitCalls;
         private int _concurrentAwaitLocalLoadPeak;
+        private int _openSessions;
+        private int _openSessionPeak;
 
         public long? BeginGenerationToReturn { get; set; } = 1;
         public int BeginOwnedSessionCalls => Volatile.Read(ref _beginOwnedSessionCalls);
         public int EndOwnedSessionCalls => Volatile.Read(ref _endOwnedSessionCalls);
+
+        /// <summary>所有つきのセッションが同時に開いていた数の最大（開始の成功で増やし、終了で減らす）。</summary>
+        public int OpenSessionPeak => Volatile.Read(ref _openSessionPeak);
         public int ExecuteQueuedStartCalls => Volatile.Read(ref _executeQueuedStartCalls);
         public int AwaitLocalLoadCalls => Volatile.Read(ref _awaitLocalLoadCalls);
         public int ConcurrentAwaitLocalLoad { get; private set; }
@@ -2185,6 +2346,12 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct)
         {
             Interlocked.Increment(ref _beginOwnedSessionCalls);
+            if (BeginGenerationToReturn is not null)
+            {
+                var open = Interlocked.Increment(ref _openSessions);
+                UpdatePeak(ref _openSessionPeak, open);
+            }
+
             return Task.FromResult(BeginGenerationToReturn);
         }
 
@@ -2198,6 +2365,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         {
             ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _endOwnedSessionCalls);
+            Interlocked.Decrement(ref _openSessions);
             AbandonLog?.Enqueue("end-ownership");
             if (EndOwnedSessionException is { } endEx)
                 throw endEx;
@@ -2236,12 +2404,16 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         }
 
         /// <summary>同時実行数の最大値を記録する。並行する呼び出しが小さい値で上書きしないよう、比較と交換で更新する。</summary>
-        private void RecordConcurrentAwaitLocalLoadPeak(int inFlight)
+        private void RecordConcurrentAwaitLocalLoadPeak(int inFlight) =>
+            UpdatePeak(ref _concurrentAwaitLocalLoadPeak, inFlight);
+
+        /// <summary>最大値を記録する。並行する呼び出しが小さい値で上書きしないよう、比較と交換で更新する。</summary>
+        private static void UpdatePeak(ref int peak, int inFlight)
         {
-            var observed = Volatile.Read(ref _concurrentAwaitLocalLoadPeak);
+            var observed = Volatile.Read(ref peak);
             while (inFlight > observed)
             {
-                var previous = Interlocked.CompareExchange(ref _concurrentAwaitLocalLoadPeak, inFlight, observed);
+                var previous = Interlocked.CompareExchange(ref peak, inFlight, observed);
                 if (previous == observed)
                     return;
                 observed = previous;

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.9.0 |
-| 更新日 | 2026-12-13 |
+| Version | 1.9.1 |
+| 更新日 | 2026-12-14 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.9.1（2026-12-14）**: 1 つの Worker のプロセスの中で、同じ実行の所有を獲得してから解除するまでの処理を 1 つにした。同じプロセスの 2 つの並列の処理枠が同じ実行を処理すると、先に終わったほうの解放で所有の持ち主が空になっていた。
 
 **Version 1.9.0（2026-12-13）**: 所有の獲得・延長・checkpoint の保存・解除を、世代を条件にした DB 上の 1 文にした。同じ世代で 2 つの Worker が所有しうる不具合を直し、所有を失った Worker が実行の状態を書かないようにした。
 
@@ -88,7 +90,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 実行中の所有正本は `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation` です。`lease_until` は recovery 検討のトリガに過ぎず、排他は **`owner_generation`（世代）を条件にした更新（fencing）** で担保します。所有の操作は、どれも DB 上の条件付きの 1 文です。
 
-- **獲得**: 所有者がいない、自分が所有者、または lease が切れているときだけ所有者を書き、世代を 1 上げる。2 つの Worker が同時に獲得しようとしても、後の文は先の文のコミットを待ってから条件を評価し直すので、同じ世代で 2 つの Worker が所有することはありません
+- **獲得**: 所有者がいない、自分が所有者、または lease が切れているときだけ所有者を書き、世代を 1 上げる。2 つの Worker が同時に獲得しようとしても、後の文は先の文のコミットを待ってから条件を評価し直すので、同じ世代で 2 つの Worker が所有することはありません。所有者はプロセスで共通の Worker の識別子なので、同じプロセスの中の重なりは DB では止められません。Worker はプロセスの中で、同じ実行の所有を獲得してから解除するまでの処理を 1 つだけにし、同じプロセスのほかの並列の処理枠（`MaxConcurrency` で決まる）が同じ実行を処理中なら、獲得せずに work item を試行回数に数えずに戻します（ログ `70017`。同じ親への `child.completed` が続けて届いたときなど）
 - **延長・checkpoint の保存・解除**: 手元の世代と DB の世代が一致するときだけ書く。一致しなければ何も書かず、失敗として返す
 - **recovery**: `ExecutionOwnershipRecoveryHostedService` が、lease の切れた所有を `FOR UPDATE SKIP LOCKED` で取り、同じ文で所有者を外して世代を 1 上げ、`Resume mode=recovery` を enqueue します（Wait イベントは消費しない）
 

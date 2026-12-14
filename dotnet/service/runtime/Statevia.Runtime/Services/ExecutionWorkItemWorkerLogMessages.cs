@@ -256,4 +256,38 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Level = LogLevel.Warning,
         Message = "Execution work item {WorkItemId} found the worker had lost ownership of execution {ExecutionId}; discarded local state without writing. TenantId={tenantId}")]
     public static partial void WorkItemOwnershipLost(this ILogger logger, Guid workItemId, Guid executionId, Guid? tenantId);
+
+    /// <summary>
+    /// このプロセスの別のスロットが同じ実行のセッションを開いているので、work item を処理せずに試行に数えずに戻すことを記録する。
+    /// </summary>
+    /// <remarks>
+    /// 同じ親への <c>child.completed</c> の Resume が続けて届いたときなどに出る。異常ではない。
+    /// テナントを引く前に戻すので、<c>TenantId</c> は載せない。
+    /// </remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 70017,
+        Level = LogLevel.Information,
+        Message = "Execution work item {WorkItemId} was released without counting an attempt because execution {ExecutionId} already has an owned session in this worker")]
+    public static partial void WorkItemExecutionBusyInWorker(this ILogger logger, Guid workItemId, Guid executionId);
+
+    /// <summary>
+    /// 同じ実行を処理中なので戻そうとした work item を、戻せなかったことを記録する。
+    /// </summary>
+    /// <remarks>work item は処理していない。lease が切れた後にもう一度取れるので、取り残されない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 70018,
+        Level = LogLevel.Warning,
+        Message = "Execution work item {WorkItemId} for busy execution {ExecutionId} could not be released; it will be claimable after its lease expires")]
+    public static partial void WorkItemBusyReleaseFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid workItemId,
+        Guid executionId);
 }
