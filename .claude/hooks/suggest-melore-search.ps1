@@ -15,18 +15,18 @@
 
   反応しない条件:
   - Grep ツールの path、または grep 等の検索対象がすべて単一ファイル（ファイルの中を探すだけで場所探しではない）。
-  - 同じエージェントが既に Melore の search / get / references を呼んでいる。
+  - サブエージェントの中のツール呼び出し（入力に agent_id がある）。
+  - 同じセッションで既に Melore の search / get / references を呼んでいる。
     status や explain、ToolSearch での読み込みは「使った」とみなさない。
     記録にはツール定義（api-request や deferred_tools_record）にも mcp__melore__ の名前が出るので、
     tool_use の要素だけを見る。
-  - 同じエージェントで既に上限回数（$MaxHintsPerSession）だけ勧めている。回数は一時ファイルに残す。
+  - 同じセッションで既に上限回数（$MaxHintsPerSession）だけ勧めている。回数は一時ファイルに残す。
 
-  エージェントの単位:
-  フックの入力は、サブエージェントの中のツール呼び出しでは agent_id（と agent_type）を持ち、
-  transcript_path は親のセッションの記録を指す。そこで session_id + agent_id ごとに回数を数え、
-  Melore の呼び出しの有無はサブエージェント自身の記録
-  （<transcript_path の拡張子を除いたパス>/subagents/agent-<agent_id>.jsonl）で判定する。
-  親のエージェントの判定には親の記録だけを使う（サブエージェントの呼び出しは親の記録に入らない）。
+  親のセッションだけに出す理由:
+  2026-12-06〜12-13 の集計で、サブエージェントでの発火 84 回のうち直後に Melore へ切り替えた例は 0 だった。
+  対象のサブエージェントはすべて /review-changes のレビュー役で、tools に Melore を持たず呼べない。
+  一方、親では MCP サーバーの instructions 経由で Melore が自発的に使われていた。
+  そこでサブエージェントでは勧めず、親の判定には親の記録（transcript_path）だけを使う。
 
   ツールの実行は止めない。permissionDecision は返さず、hookSpecificOutput.additionalContext だけを返す。
   入力が読めない・想定外の形のときは何も出力せずに終了する（grep を妨げない側に倒す）。
@@ -35,7 +35,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# 1 エージェント（親またはサブエージェント）で勧める回数の上限。毎回出すと呼び出し元探しの grep でも煩くなるため、数回に絞る。
+# 1 セッション（親のエージェント）で勧める回数の上限。毎回出すと呼び出し元探しの grep でも煩くなるため、数回に絞る。
 $MaxHintsPerSession = 3
 
 $HintText = '場所探しなら先に Melore: ToolSearch で select:mcp__melore__search,mcp__melore__get を読み込み search を使う。呼び出し元・リテラルの探索ならこのまま grep でよい。'
@@ -144,20 +144,6 @@ function Test-RecursiveSearchCommand {
   return $false
 }
 
-function Get-AgentTranscriptPath {
-  <#
-    Melore の呼び出しの有無を判定する記録のパスを返す。
-    親のエージェントは transcript_path、サブエージェントは
-    <transcript_path の拡張子を除いたパス>/subagents/agent-<agent_id>.jsonl。
-  #>
-  param([string]$TranscriptPath, [string]$AgentId)
-  if ([string]::IsNullOrWhiteSpace($TranscriptPath)) { return $null }
-  if ([string]::IsNullOrWhiteSpace($AgentId)) { return $TranscriptPath }
-  $safeAgentId = $AgentId -replace '[^A-Za-z0-9_-]', '_'
-  $sessionDirectory = [System.IO.Path]::ChangeExtension($TranscriptPath, $null).TrimEnd('.')
-  return (Join-Path (Join-Path $sessionDirectory 'subagents') "agent-$safeAgentId.jsonl")
-}
-
 function Test-MeloreAlreadyUsed {
   <#
     記録に Melore の search / get / references の tool_use があるかを返す。読めないときは「未使用」とみなす。
@@ -180,10 +166,12 @@ try {
   exit 0
 }
 
+# サブエージェントの中のツール呼び出しには勧めない（理由は冒頭の説明）。
+if (-not [string]::IsNullOrWhiteSpace([string](Get-PropertyValue $payload 'agent_id'))) { exit 0 }
+
 $toolName = [string](Get-PropertyValue $payload 'tool_name')
 $toolInput = Get-PropertyValue $payload 'tool_input'
 $workingDirectory = [string](Get-PropertyValue $payload 'cwd')
-$agentId = [string](Get-PropertyValue $payload 'agent_id')
 
 $shouldHint = switch ($toolName) {
   'Grep' { Test-IndexedSearchRoot -SearchPath ([string](Get-PropertyValue $toolInput 'path')) -WorkingDirectory $workingDirectory }
@@ -192,15 +180,13 @@ $shouldHint = switch ($toolName) {
 }
 if (-not $shouldHint) { exit 0 }
 
-$agentTranscriptPath = Get-AgentTranscriptPath -TranscriptPath ([string](Get-PropertyValue $payload 'transcript_path')) -AgentId $agentId
-if (Test-MeloreAlreadyUsed -TranscriptPath $agentTranscriptPath) { exit 0 }
+if (Test-MeloreAlreadyUsed -TranscriptPath ([string](Get-PropertyValue $payload 'transcript_path'))) { exit 0 }
 
 $sessionId = [string](Get-PropertyValue $payload 'session_id')
 if (-not [string]::IsNullOrWhiteSpace($sessionId)) {
-  $counterKey = if ([string]::IsNullOrWhiteSpace($agentId)) { $sessionId } else { "$sessionId.$agentId" }
-  $safeCounterKey = $counterKey -replace '[^A-Za-z0-9_.-]', '_'
+  $safeSessionId = $sessionId -replace '[^A-Za-z0-9_.-]', '_'
   $counterDirectory = Join-Path ([System.IO.Path]::GetTempPath()) 'statevia-melore-hint'
-  $counterPath = Join-Path $counterDirectory "$safeCounterKey.count"
+  $counterPath = Join-Path $counterDirectory "$safeSessionId.count"
   try {
     if (-not (Test-Path -LiteralPath $counterDirectory)) { New-Item -ItemType Directory -Path $counterDirectory -Force | Out-Null }
     $count = 0
