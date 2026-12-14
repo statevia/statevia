@@ -1349,6 +1349,76 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(2, queue.CompleteCallCount);
     }
 
+    /// <summary>
+    /// 同じ実行を処理中なので戻そうとした work item を戻せなくても、例外をスロットの外へ出さず、
+    /// 処理中の 1 件目はそのまま終える（2 件目は処理せず、lease が切れた後の取り直しに任せる）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenBusyExecutionReleaseThrows_KeepsFirstSessionAndSkipsSecond()
+    {
+        // Arrange
+        var parentExecutionId = Guid.Parse("32323232-3232-3232-3232-323232323232");
+        var payload = JsonSerializer.Serialize(
+            new ExecutionResumeWorkItemPayload(
+                ExecutionResumeWorkItemModes.Event,
+                NodeId: "join-1",
+                EventName: "child.completed",
+                IdempotencyKey: null),
+            ExecutionWorkItemPayloadJson.Options);
+        var queue = new FakeWorkerQueue
+        {
+            ReleaseWithoutCountingAttemptException = new InvalidOperationException("release failed"),
+            ItemsToClaim =
+            [
+                new ExecutionWorkItemRow
+                {
+                    WorkItemId = Guid.Parse("32323232-0000-0000-0000-000000000001"),
+                    ExecutionId = parentExecutionId,
+                    Kind = ExecutionWorkItemKinds.Resume,
+                    Payload = payload,
+                    AvailableAt = DateTime.UtcNow,
+                    Attempts = 0,
+                    CreatedAt = DateTime.UtcNow
+                },
+                new ExecutionWorkItemRow
+                {
+                    WorkItemId = Guid.Parse("32323232-0000-0000-0000-000000000002"),
+                    ExecutionId = parentExecutionId,
+                    Kind = ExecutionWorkItemKinds.Resume,
+                    Payload = payload,
+                    AvailableAt = DateTime.UtcNow,
+                    Attempts = 0,
+                    CreatedAt = DateTime.UtcNow
+                }
+            ]
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService
+        {
+            BeginGenerationToReturn = 1,
+            AwaitLocalLoadGate = gate
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxConcurrency = 2 });
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(
+            () => executions.AwaitLocalLoadCalls >= 1 && queue.ReleaseWithoutCountingAttemptCallCount >= 1,
+            TimeSpan.FromSeconds(5));
+        gate.TrySetResult();
+        await WaitUntilAsync(() => queue.CompleteCallCount >= 1, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(1, executions.BeginOwnedSessionCalls);
+        Assert.Equal(1, executions.EndOwnedSessionCalls);
+        Assert.Equal(1, executions.ResumeCalls);
+        Assert.Equal(1, queue.CompleteCallCount);
+    }
+
     /// <summary>Start 所有中の Cancel は Engine CancelAsync を先に呼び、その後に Cancel item を Complete する。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenCancelClaimedWhileStartOwned_CancelsProcessCtsWithoutSecondSession()
@@ -2044,6 +2114,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public int ReleaseCallCount => Volatile.Read(ref _releaseCallCount);
         public int ReleaseWithoutCountingAttemptCallCount => Volatile.Read(ref _releaseWithoutCountingAttemptCallCount);
         public bool RequeueOnReleaseWithoutCountingAttempt { get; set; }
+
+        /// <summary>設定すると、試行に数えずに戻す呼び出しがこの例外で失敗する。</summary>
+        public Exception? ReleaseWithoutCountingAttemptException { get; set; }
         public bool RenewLeaseResult { get; set; } = true;
         public bool ThrowOnClaim { get; set; }
         public Exception? RenewLeaseException { get; set; }
@@ -2174,6 +2247,8 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         {
             ct.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _releaseWithoutCountingAttemptCallCount);
+            if (ReleaseWithoutCountingAttemptException is { } releaseException)
+                return Task.FromException(releaseException);
             AbandonLog?.Enqueue("release");
             Interlocked.Increment(ref _releaseCallCount);
             var item = ItemsToClaim.Find(row => row.WorkItemId == workItemId);
