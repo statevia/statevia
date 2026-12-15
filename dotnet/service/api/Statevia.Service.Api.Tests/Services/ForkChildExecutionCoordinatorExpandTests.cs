@@ -190,6 +190,75 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Equal(childA, workQueue.Items[0].ExecutionId);
     }
 
+    /// <summary>
+    /// 展開が上限まで失敗した親が外側の Fork の子なら（ネストした Fork）、外側の枝を Failed にし、外側の親へ child.completed の Resume を積む。
+    /// </summary>
+    [Fact]
+    public async Task ExpandForkAsync_WhenAttemptsExhaustedInNestedFork_NotifiesOuterParent()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var outerParentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, Guid.NewGuid(), now);
+        await SeedOuterParentAsync(db, outerParentId, parentId, definitionId, definitionVersionId, now);
+        var workQueue = new CapturingWorkQueue();
+        var sut = CreateSut(
+            db.Factory,
+            workQueue,
+            new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
+            branches: new ThrowingBranchRepository());
+
+        // Act
+        await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var outerBranch = await verify.ExecutionBranches.SingleAsync(x => x.ParentExecutionId == outerParentId);
+        Assert.Equal(ExecutionProjectionStatuses.Failed, outerBranch.Status);
+        var resume = Assert.Single(workQueue.Items, item => item.Kind == ExecutionWorkItemKinds.Resume);
+        Assert.Equal(outerParentId, resume.ExecutionId);
+        Assert.Contains(ExecutionWaitEventNames.ChildCompleted, resume.Payload, StringComparison.Ordinal);
+    }
+
+    /// <summary>展開のリトライ中に Cancel されて終端になった親は、上限に達しても Failed で上書きせず、残りの子への Cancel だけを積む。</summary>
+    [Fact]
+    public async Task ExpandForkAsync_WhenAttemptsExhaustedButParentAlreadyCancelled_KeepsCancelled()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        var childA = Guid.NewGuid();
+        await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, childA, DateTime.UtcNow);
+        await using (var seed = new CoreDbContext(db.Options))
+        {
+            (await seed.Executions.SingleAsync(x => x.ExecutionId == parentId)).Status = ExecutionProjectionStatuses.Cancelled;
+            await seed.SaveChangesAsync();
+        }
+
+        var workQueue = new CapturingWorkQueue();
+        var sut = CreateSut(
+            db.Factory,
+            workQueue,
+            new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
+            branches: new ThrowingBranchRepository());
+
+        // Act
+        await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var parent = await verify.Executions.SingleAsync(x => x.ExecutionId == parentId);
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, parent.Status);
+        var cancel = Assert.Single(workQueue.Items);
+        Assert.Equal((ExecutionWorkItemKinds.Cancel, childA), (cancel.Kind, cancel.ExecutionId));
+    }
+
     /// <summary>分岐が空のとき ArgumentException になる。</summary>
     [Fact]
     public async Task ExpandForkAsync_EmptyBranches_Throws()
@@ -469,6 +538,42 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             ForkNodeId = "fork-node-1",
             JoinState = "Join1",
             BranchState = "A",
+            Status = ExecutionBranchStatuses.Running,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+        await ctx.SaveChangesAsync();
+    }
+
+    /// <summary>外側の親と、<paramref name="childId"/> を子に持つ外側の枝を作る（ネストした Fork）。</summary>
+    private static async Task SeedOuterParentAsync(
+        SqliteTestDatabase db,
+        Guid outerParentId,
+        Guid childId,
+        Guid definitionId,
+        Guid definitionVersionId,
+        DateTime now)
+    {
+        await using var ctx = db.Factory.CreateDbContext();
+        ctx.Executions.Add(new ExecutionRow
+        {
+            ExecutionId = outerParentId,
+            TenantId = TestTenantIds.T1TenantId,
+            DefinitionId = definitionId,
+            DefinitionVersionId = definitionVersionId,
+            Status = ExecutionProjectionStatuses.Running,
+            StartedAt = now,
+            UpdatedAt = now,
+            CancelRequested = false,
+            RestartLost = false
+        });
+        ctx.ExecutionBranches.Add(new ExecutionBranchRow
+        {
+            ParentExecutionId = outerParentId,
+            ExecutionId = childId,
+            ForkNodeId = "outer-fork-node",
+            JoinState = "OuterJoin",
+            BranchState = "Mid",
             Status = ExecutionBranchStatuses.Running,
             CreatedAt = now,
             UpdatedAt = now

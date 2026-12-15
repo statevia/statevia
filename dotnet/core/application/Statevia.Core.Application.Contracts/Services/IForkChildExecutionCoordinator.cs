@@ -148,7 +148,7 @@ public interface IForkChildExecutionCoordinator
     /// 子 execution 終端を、呼び出し側のトランザクションの中で <c>execution_branches</c> へ反映し、親へ予約 Resume を enqueue する。
     /// </summary>
     /// <remarks>
-    /// <para>子の状態の書き込みと同じトランザクションで親へ知らせたいときに使う（開始できなかった子や、プロセスの停止で中断した子の <c>Failed</c>）。
+    /// <para>子の状態の書き込みと同じトランザクションで親へ知らせたいときに使う（投影の更新を通らずに終端になる子。開始できなかった子、中断した子、内側の Join や Fork の展開に失敗した子、Cancel した子など）。
     /// 状態の書き込みが巻き戻れば通知も巻き戻るので、子だけが終端で親が待ち続ける状態を作らない。</para>
     /// <para>分岐が Running のときだけ状態を書く。すでに終端なら状態は変えずに Resume だけを積む。子でない execution では何もしない。</para>
     /// </remarks>

@@ -252,8 +252,11 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// 親の Join が再評価されても、親は既に終端なので <see cref="HandleChildCompletedResumeAsync"/> の入口で何もしない。</para>
     /// <para>取り消しを親の更新より先に行う。親の更新が失敗しても再試行で再評価され、取り残しが起きない
     /// （Cancel の enqueue は重複しても害がない）。</para>
+    /// <para>親自身も外側の Fork の子なら（ネストした Fork）、親を終端にする同じトランザクションで外側の枝を終端にし、外側の親へ知らせる。
+    /// この終端は Engine の投影を通らないので、知らせないと外側の枝が Running のまま残り、外側の合流が待ち続ける。
+    /// 終端は失敗か取り消しなので、output・states・vars は渡さない。分岐の子でなければ通知は何もしない。</para>
     /// </remarks>
-    /// <param name="childCoordinator">兄弟の取り消しに使う Fork 子協調。</param>
+    /// <param name="childCoordinator">兄弟の取り消しと、外側の親への通知に使う Fork 子協調。</param>
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="forkNodeId">Fork ノード ID。</param>
     /// <param name="failureStatus">親へ載せる失敗 status。</param>
@@ -300,6 +303,17 @@ internal sealed class ExecutionForkJoinCoordinator(
                             uow,
                             parentExecutionId.ToString(),
                             parentExecutionId,
+                            innerCt)
+                        .ConfigureAwait(false);
+
+                    await childCoordinator
+                        .NotifyChildTerminalAsync(
+                            uow,
+                            parentExecutionId,
+                            failureStatus,
+                            outputJson: null,
+                            statesJson: null,
+                            varsJson: null,
                             innerCt)
                         .ConfigureAwait(false);
                 },
