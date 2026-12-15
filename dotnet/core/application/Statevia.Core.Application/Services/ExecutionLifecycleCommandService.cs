@@ -594,7 +594,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// 例外でトランザクション全体がロールバックされるので、所有を失った Worker は実行の記録・監査イベント・重複抑止の記録を残さない。
     /// ロックできれば、コミットまで回復は世代を上げられず、後の世代付きの Checkpoint の保存も成功する。</para>
     /// <para>ロックの順序を、投影の更新（<c>executions</c> → 所有の行）とそろえるため、トランザクションの最初では呼ばない。
-    /// 逆順にするとデッドロック（40P01）になる。この直列化は <c>executions</c> の更新が 1 行以上のときに効く（終端の後の Running の書き込みは 0 行で、行ロックを取らない）。Checkpoint の破棄より前に呼ぶのは、同じトランザクションで終端の Checkpoint を消した後に、
+    /// 逆順にするとデッドロック（40P01）になる。先に <c>executions</c> の行をロックした経路（開始前の Cancel）では、書く前に呼んでよい。この直列化は <c>executions</c> の更新が 1 行以上のときに効く（終端の後の Running の書き込みは 0 行で、行ロックを取らない）。Checkpoint の破棄より前に呼ぶのは、同じトランザクションで終端の Checkpoint を消した後に、
     /// 所有を失ったと誤って判定しないためである。</para>
     /// <para>所有を持たない経路（Service API の同期経路など）では何もしない。</para>
     /// </remarks>
@@ -734,9 +734,26 @@ internal sealed class ExecutionLifecycleCommandService(
         if (await idempotency.TryBeginEventDeliveryOrAbortIfAlreadyAppliedAsync(uuid.Value, clientEventId, ct).ConfigureAwait(false))
             return;
 
-        if (await TryTerminateUnstartedCancelAsync(uuid.Value, execution, clientEventId, dedupKey, auditOrigin, ct)
-            .ConfigureAwait(false))
+        var unstartedCancel = await TryTerminateUnstartedCancelAsync(
+                uuid.Value,
+                execution,
+                clientEventId,
+                dedupKey,
+                auditOrigin,
+                ct)
+            .ConfigureAwait(false);
+        if (unstartedCancel == UnstartedCancelOutcome.Terminated)
             return;
+
+        if (unstartedCancel == UnstartedCancelOutcome.NoLongerUnstarted)
+        {
+            // 入口で読んだ行は古い。終端になっていたら、入口で終端と読めた場合と同じ扱いにするために読み直す。
+            execution = await executor.ExecuteReadOnlyAsync(
+                    (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, uuid.Value, innerCt),
+                    ct)
+                .ConfigureAwait(false)
+                ?? throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
+        }
 
         await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
 
@@ -1285,17 +1302,31 @@ internal sealed class ExecutionLifecycleCommandService(
         Failed
     }
 
+    /// <summary>開始前の Cancel の結果。</summary>
+    private enum UnstartedCancelOutcome
+    {
+        /// <summary>判定の時点で開始前でなかった（Engine に載っている、終端、正当な checkpoint がある）。</summary>
+        NotUnstarted,
+
+        /// <summary>開始前と判定したが、書き込みのトランザクションで確かめ直すと開始前でなくなっていた。何も書いていない。</summary>
+        NoLongerUnstarted,
+
+        /// <summary>開始前として Cancelled にした。</summary>
+        Terminated
+    }
+
     /// <summary>
     /// 未 Start（正当な runtime checkpoint が無い）なら hydrate せず Cancelled 終端する。
     /// </summary>
+    /// <remarks>ここでの判定は書き込みの前の絞り込みで、確定はしない。書き込みのトランザクションで確かめ直す（<see cref="TerminateUnstartedAsCancelledAsync"/>）。</remarks>
     /// <param name="executionId">対象実行 ID。</param>
     /// <param name="execution">終端前の実行行。</param>
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
     /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>未 Start として終端したとき <see langword="true"/>。協調 Cancel へ進むときは <see langword="false"/>。</returns>
-    private async Task<bool> TryTerminateUnstartedCancelAsync(
+    /// <returns>結果。<see cref="UnstartedCancelOutcome.Terminated"/> 以外は協調 Cancel へ進む。</returns>
+    private async Task<UnstartedCancelOutcome> TryTerminateUnstartedCancelAsync(
         Guid executionId,
         ExecutionRow execution,
         Guid clientEventId,
@@ -1304,21 +1335,18 @@ internal sealed class ExecutionLifecycleCommandService(
         CancellationToken ct)
     {
         if (engine.GetSnapshot(executionId.ToString()) is not null)
-            return false;
+            return UnstartedCancelOutcome.NotUnstarted;
         if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
-            return false;
+            return UnstartedCancelOutcome.NotUnstarted;
 
         var checkpointDocument = await executor.ExecuteReadOnlyAsync(
                 (uow, innerCt) => checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt),
                 ct)
             .ConfigureAwait(false);
-        if (ExecutionEngineSession.TryParseRuntimeCheckpoint(
-                checkpointDocument?.CheckpointJson,
-                out _,
-                out _))
-            return false;
+        if (HasValidRuntimeCheckpoint(checkpointDocument?.CheckpointJson))
+            return UnstartedCancelOutcome.NotUnstarted;
 
-        await TerminateUnstartedAsCancelledAsync(
+        var terminated = await TerminateUnstartedAsCancelledAsync(
                 executionId,
                 execution,
                 clientEventId,
@@ -1326,7 +1354,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 auditOrigin,
                 ct)
             .ConfigureAwait(false);
-        return true;
+        return terminated ? UnstartedCancelOutcome.Terminated : UnstartedCancelOutcome.NoLongerUnstarted;
     }
 
     /// <summary>
@@ -1343,8 +1371,15 @@ internal sealed class ExecutionLifecycleCommandService(
     /// HTTP 204 時点では呼ばない（Cancelled 事実は本終端時）。</para>
     /// <para>分岐の子なら、同じ UoW で枝を Cancelled にして親へ知らせる（<see cref="NotifyUnstartedChildTerminalAsync"/>）。
     /// 知らせないと枝が Running のまま残り、親の合流が待ち続ける。さらに下の子への Cancel は、<see cref="CancelAsync"/> がこの判定より前に積むので、ここでは積まない。</para>
+    /// <para>呼び出し元の判定は別のトランザクションの読み取りなので、書く前に同じトランザクションで確かめ直す。順に、
+    /// 終端でない実行の行のロック（<see cref="IExecutionRepository.TryLockActiveAsync"/>）、所有の確認（<see cref="EnsureOwnershipHeldAsync"/>）、
+    /// checkpoint の読み直しを行う。終端になっていたか正当な checkpoint があれば、何も書かずに <see langword="false"/> を返す。
+    /// 判定のあとに所有を失った Worker が、別の Worker の進めた実行を Cancelled で上書きし、checkpoint を消すことを防ぐ。</para>
+    /// <para>ロックの順序は、投影の更新と同じ <c>executions</c> → 所有の行である。逆にするとデッドロックになる。</para>
     /// </remarks>
-    private async Task TerminateUnstartedAsCancelledAsync(
+    /// <returns>Cancelled にしたとき <see langword="true"/>。開始前でなくなっていて何も書かなかったとき <see langword="false"/>。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。トランザクション全体が戻る。</exception>
+    private async Task<bool> TerminateUnstartedAsCancelledAsync(
         Guid executionId,
         ExecutionRow execution,
         Guid clientEventId,
@@ -1356,9 +1391,19 @@ internal sealed class ExecutionLifecycleCommandService(
             new { tenantId = execution.TenantId },
             JsonSerializerProfiles.CamelCase);
 
-        await executor.ExecuteReadCommittedAsync(
+        var terminated = await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
+                if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
+                    return false;
+
+                await EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
+
+                var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt)
+                    .ConfigureAwait(false);
+                if (HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson))
+                    return false;
+
                 var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
                     .ConfigureAwait(false);
                 var graphJson = snapshot?.GraphJson ?? EmptyGraphJson;
@@ -1436,10 +1481,16 @@ internal sealed class ExecutionLifecycleCommandService(
                         AppliedAt: nowUtc,
                         ErrorCode: null),
                     innerCt).ConfigureAwait(false);
+                return true;
             },
             ct).ConfigureAwait(false);
 
-        logger.UnstartedCancelTerminated(executionId, execution.TenantId);
+        if (terminated)
+            logger.UnstartedCancelTerminated(executionId, execution.TenantId);
+        else
+            logger.UnstartedCancelNoLongerUnstarted(executionId, execution.TenantId);
+
+        return terminated;
     }
 
     /// <summary>

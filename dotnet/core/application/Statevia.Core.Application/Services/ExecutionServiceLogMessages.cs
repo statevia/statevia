@@ -572,4 +572,17 @@ internal static partial class ExecutionServiceLogMessages
         string nodeId,
         string eventName,
         WaitDeliveryOutcome skipReason);
+
+    /// <summary>
+    /// 開始前と判定した Cancel が、書き込みのトランザクションで確かめ直すと開始前でなくなっていたので、開始前の終端として書かなかったことを記録する。
+    /// </summary>
+    /// <remarks>判定のあとに実行が終端になったか、正当な runtime checkpoint が保存された。この後は開始済みの実行と同じ Cancel の経路へ進む。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    [LoggerMessage(
+        EventId = 30030,
+        Level = LogLevel.Information,
+        Message = "Skipped unstarted cancel because the execution is no longer unstarted. ExecutionId={executionId} TenantId={tenantId}")]
+    public static partial void UnstartedCancelNoLongerUnstarted(this ILogger logger, Guid executionId, Guid tenantId);
 }

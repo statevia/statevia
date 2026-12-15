@@ -271,6 +271,9 @@ public sealed class ForkExpansionHostHandlerTests
 
         public Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
+
+        public Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
+            throw new NotImplementedException();
     }
 
     private sealed class StubDefinitionRepository(DefinitionVersionRow? version) : IDefinitionRepository

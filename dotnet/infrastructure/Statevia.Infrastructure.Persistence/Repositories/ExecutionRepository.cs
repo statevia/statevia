@@ -195,6 +195,20 @@ internal sealed class ExecutionRepository : IExecutionRepository
     }
 
     /// <inheritdoc />
+    /// <remarks>テナント query filter を無視することと、<c>updated_at</c> を同じ値で書き直すことは
+    /// <see cref="TryLockActiveUncancelledAsync"/> と同じ。</remarks>
+    public async Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var updatedRows = await uow.GetDb().Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId
+                && !TerminalProjectionStatuses.Contains(x.Status))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, x => x.UpdatedAt), ct)
+            .ConfigureAwait(false);
+        return updatedRows > 0;
+    }
+
+    /// <inheritdoc />
     public async Task MarkRestartLostAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
         var row = await uow.GetDb().Executions

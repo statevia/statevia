@@ -107,6 +107,20 @@ public interface IExecutionRepository
     /// <returns>ロックできた（終端でなく Cancel も受け付けていない）とき <see langword="true"/>。</returns>
     Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
 
+    /// <summary>
+    /// 終端でない実行の行を、参加中のトランザクションでロックする（値を変えない条件つき UPDATE）。Cancel を受け付け済みでもロックする。
+    /// </summary>
+    /// <remarks>
+    /// 開始前の実行を Cancelled にする前に使い、判定のあとに終端になった実行を上書きしない。Cancel の受け付けは <c>cancel_requested=true</c> を
+    /// 先に書くので、<see cref="TryLockActiveUncancelledAsync"/> と違って Cancel の受け付けを条件にしない。
+    /// 条件を UPDATE に含める理由と、コミットまで同じ行への書き込みを待たせることは <see cref="TryLockActiveUncancelledAsync"/> と同じ。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>ロックできた（終端でない）とき <see langword="true"/>。行が無いか終端なら <see langword="false"/>。</returns>
+    Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
+
     /// <summary>載荷済み試行上限の観測印として <c>restart_lost</c> を立てる。status は変えない。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
