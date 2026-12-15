@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6.0 |
-| 更新日 | 2026-12-10 |
+| Version | 1.6.1 |
+| 更新日 | 2026-12-14 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [fork-join.md](fork-join.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
 
 ---
@@ -21,6 +21,8 @@
 - **禁止**: 利用者向け文書に `exit` 語彙を出さない。
 
 ---
+
+**Version 1.6.1（2026-12-14）**: 開始前に Cancel した実行が分岐の子なら、同じトランザクションで枝を `Cancelled` にして親へ知らせることを書いた。
 
 **Version 1.6.0（2026-12-10）**: HTTP の再開（`POST …/nodes/{nodeId}/resume`）とイベント送信（`POST …/events`）を「受け付け」に変えた。永続化した待機と照合して `Resume`（`mode=event`）の work item を積み、204 を返す。Engine での適用は Worker が行い、Service API が止まっても実行は残らない。Worker は適用の直前に照合をやり直し、待機がもう無ければ何もせずに終える。終端済みの実行へのイベント送信は 422 から 204 に変わった。
 
@@ -90,7 +92,7 @@ Subscribe は入れ子ワークフローの **公式な子→親 Resume では�
 - Hosted で親を Cancel した場合、未終端の物理子へ Cancel work item をカスケードする（[fork-join.md](fork-join.md)）。
 - `POST /v1/executions/{id}/cancel` は受理のみで **204** を返す（enqueue）。新パスは無い。投影の `cancelRequested` は **受理時点**で立ち、`CANCELED`（投影は `Cancelled`）は Worker の適用後になる。Engine に実行が無くても、未開始でも、HTTP の Cancel は 422 にならない（[../api-http.md](../api-http.md) §3.8）。
 - 同一プロセスが Engine に載荷済みのとき、Worker は Engine `CancelAsync` を先に呼び、その後 AwaitLoad を IRQ する。IRQ だけでは完走させない。
-- HTTP Start のあと Engine Start 前（正当な runtime checkpoint が無い）でも、Worker は hydrate せず投影を `Cancelled` にし、Cancelled 事実を発行する。残 Start work item は Complete し、後続の `engine.Start` は走らない。未 Start 終端と実行中停止は別契約である。
+- HTTP Start のあと Engine Start 前（正当な runtime checkpoint が無い）でも、Worker は hydrate せず投影を `Cancelled` にし、Cancelled 事実を発行する。残 Start work item は Complete し、後続の `engine.Start` は走らない。分岐の子なら、同じトランザクションで枝を `Cancelled` にして親へ子の終端を知らせる（[fork-join.md](fork-join.md)「Hosted での集約」）。未 Start 終端と実行中停止は別契約である。
 - 204 時点では Cancelled 事実を発行しない。
 
 ## 状態

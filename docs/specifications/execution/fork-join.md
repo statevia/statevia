@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6.0 |
+| Version | 1.7.0 |
 | 更新日 | 2026-12-14 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [wait-cancel.md](wait-cancel.md), [execution-graph.md](execution-graph.md), [../../concepts/durability.md](../../concepts/durability.md), [../../reference/database-schema.md](../../reference/database-schema.md) |
 
@@ -105,6 +105,7 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 
 - Join 充足の正本は **`execution_branches`**（親を Engine の durable Wait に載せない）。
 - 子が終端すると、親向け `Resume`（`mode=event`）に予約イベント名 **`statevia.event.child.completed`** を載せて enqueue する。
+- 子の終端の通知は、Engine の投影を通って終端になる子に加え、Engine を通らずに終端になる次の子でも行う。開始前に Cancel された子は `Cancelled`、開始できなかった子と中断した子は `Failed` として、子を終端にするのと同じトランザクションで枝の `status` を書き、親へ `child.completed` を enqueue する。親の Cancel が開始前の子へカスケードした場合も同じで、枝は `Running` のまま残らない。
 - Worker は当該予約イベントを Engine の通常 Wait Resume ではなく **Join 再評価**へ振る。
 - 全必須分岐が Completed → Join 充足。いずれかが Failed / Cancelled → 親へ失敗／キャンセル伝播。伝える状態は、Failed の枝があれば Failed、無ければ Cancelled（兄弟の取り消しで失敗が取り消しに見えないようにする）。
 - Join が失敗したら、当該親の未終端（Running）の子へ Cancel をカスケードしてから親を終端にする（親 Cancel と同じ経路）。取り消された兄弟の終端通知は、親が終端済みなので Join 再評価をしない。
