@@ -66,7 +66,7 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
 
         // Assert
         Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
-        await AssertGrandparentSettlesAsync(arrangement, root, midId, CanceledStatus, "Cancelled");
+        await AssertGrandparentSettlesAsync(arrangement, root, CanceledStatus, "Cancelled");
     }
 
     /// <summary>
@@ -85,8 +85,7 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
         var root = await StartAsync(arrangement);
 
         // Assert
-        var midId = await WaitForBranchStatusAsync(root.ResourceId, MidBranchState, "Running");
-        await AssertGrandparentSettlesAsync(arrangement, root, midId, FailedStatus, "Failed");
+        await AssertGrandparentSettlesAsync(arrangement, root, FailedStatus, "Failed");
     }
 
     /// <summary>
@@ -111,7 +110,7 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
 
         // Assert
         Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
-        await AssertGrandparentSettlesAsync(arrangement, root, midId, CanceledStatus, "Cancelled");
+        await AssertGrandparentSettlesAsync(arrangement, root, CanceledStatus, "Cancelled");
     }
 
     /// <summary>
@@ -119,13 +118,11 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
     /// </summary>
     /// <param name="arrangement">クライアントと定義。</param>
     /// <param name="root">祖父の実行。</param>
-    /// <param name="midId">中間の子の実行 ID。</param>
     /// <param name="apiStatus">祖父に期待する API の状態。</param>
     /// <param name="persistedStatus">中間の子の実行と枝に期待する、保存された状態。</param>
     private async Task AssertGrandparentSettlesAsync(
         Arrangement arrangement,
         StartedExecution root,
-        Guid midId,
         string apiStatus,
         string persistedStatus)
     {
@@ -136,8 +133,9 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
             "祖父が終端",
             SettleTimeout);
         Assert.Equal(apiStatus, settled.Status);
-        Assert.Equal(persistedStatus, (await ReadBranchAsync(root.ResourceId, MidBranchState)).Status);
-        Assert.Equal(persistedStatus, await ReadExecutionStatusAsync(midId));
+        var midBranch = await ReadBranchAsync(root.ResourceId, MidBranchState);
+        Assert.Equal(persistedStatus, midBranch.Status);
+        Assert.Equal(persistedStatus, await ReadExecutionStatusAsync(midBranch.ExecutionId));
     }
 
     /// <summary>保存された実行の状態を読む。</summary>

@@ -106,7 +106,7 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 - Join 充足の正本は **`execution_branches`**（親を Engine の durable Wait に載せない）。
 - 子が終端すると、親向け `Resume`（`mode=event`）に予約イベント名 **`statevia.event.child.completed`** を載せて enqueue する。
 - 子の終端の通知は、Engine の投影を通って終端になる子に加え、Engine を通らずに終端になる次の子でも行う。開始前に Cancel された子は `Cancelled`、開始できなかった子と中断した子は `Failed` として、子を終端にするのと同じトランザクションで枝の `status` を書き、親へ `child.completed` を enqueue する。親の Cancel が開始前の子へカスケードした場合も同じで、枝は `Running` のまま残らない。
-- ネストした Fork では、子が自分の枝の親でもある。子が次の終わり方をしたときも、同じトランザクションで外側の枝の `status` を書き、外側の親へ `child.completed` を enqueue する。内側の Join が失敗した子は `Failed` / `Cancelled`、Fork の展開が試行上限を超えた子は `Failed`、実行中または物理 Join 待ちで Cancel された子は `Cancelled`（Cancel の適用時に既に失敗していれば `Failed`）。
+- ネストした Fork では、子が自分の枝の親でもある。子が次の終わり方をしたときも、同じトランザクションで外側の枝の `status` を書き、外側の親へ `child.completed` を enqueue する。内側の Join が失敗した子は `Failed` / `Cancelled`、Fork の展開が試行上限を超えた子は `Failed`、実行中または物理 Join 待ちで Cancel された子は `Cancelled`。
 - 通知は重なることがある（Cancel のトランザクションと、後に続く投影の更新の両方から届く場合など）。終端になった枝の行は書き直さず、重なった Resume は Join を二重に進めない。
 - Worker は当該予約イベントを Engine の通常 Wait Resume ではなく **Join 再評価**へ振る。
 - 全必須分岐が Completed → Join 充足。いずれかが Failed / Cancelled → 親へ失敗／キャンセル伝播。伝える状態は、Failed の枝があれば Failed、無ければ Cancelled（兄弟の取り消しで失敗が取り消しに見えないようにする）。

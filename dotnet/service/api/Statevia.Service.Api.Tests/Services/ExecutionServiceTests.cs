@@ -4352,15 +4352,14 @@ public sealed class ExecutionServiceTests
     }
 
     /// <summary>
-    /// Engine に載った実行の Cancel で、投影が Cancelled か Failed なら、同じトランザクションで親へ知らせる（合流を待つ子は投影の更新からは知らされない）。
+    /// Engine に載った実行の Cancel で、投影が Cancelled なら、同じトランザクションで親へ知らせる（合流を待つ子は投影の更新からは知らされない）。
     /// Completed は output を渡せる投影の更新の側に任せ、Running は終端でないので、知らせない。
     /// </summary>
     [Theory]
     [InlineData(ExecutionProjectionStatuses.Cancelled, true)]
-    [InlineData(ExecutionProjectionStatuses.Failed, true)]
     [InlineData(ExecutionProjectionStatuses.Completed, false)]
     [InlineData(ExecutionProjectionStatuses.Running, false)]
-    public async Task CancelAsync_WhenEngineLoaded_NotifiesParentOnlyWhenCancelledOrFailed(string status, bool notifies)
+    public async Task CancelAsync_WhenEngineLoaded_NotifiesParentOnlyWhenCancelled(string status, bool notifies)
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -4375,7 +4374,7 @@ public sealed class ExecutionServiceTests
                 ActiveStates = [],
                 IsCompleted = status == ExecutionProjectionStatuses.Completed,
                 IsCancelled = status == ExecutionProjectionStatuses.Cancelled,
-                IsFailed = status == ExecutionProjectionStatuses.Failed
+                IsFailed = false
             }
         };
         var sut = BuildChildCompletedService(

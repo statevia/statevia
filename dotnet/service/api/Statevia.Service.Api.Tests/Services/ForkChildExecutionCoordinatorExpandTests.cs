@@ -224,6 +224,41 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Contains(ExecutionWaitEventNames.ChildCompleted, resume.Payload, StringComparison.Ordinal);
     }
 
+    /// <summary>展開のリトライ中に Cancel されて終端になった親は、上限に達しても Failed で上書きせず、残りの子への Cancel だけを積む。</summary>
+    [Fact]
+    public async Task ExpandForkAsync_WhenAttemptsExhaustedButParentAlreadyCancelled_KeepsCancelled()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        var childA = Guid.NewGuid();
+        await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, childA, DateTime.UtcNow);
+        await using (var seed = new CoreDbContext(db.Options))
+        {
+            (await seed.Executions.SingleAsync(x => x.ExecutionId == parentId)).Status = ExecutionProjectionStatuses.Cancelled;
+            await seed.SaveChangesAsync();
+        }
+
+        var workQueue = new CapturingWorkQueue();
+        var sut = CreateSut(
+            db.Factory,
+            workQueue,
+            new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
+            branches: new ThrowingBranchRepository());
+
+        // Act
+        await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var parent = await verify.Executions.SingleAsync(x => x.ExecutionId == parentId);
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, parent.Status);
+        var cancel = Assert.Single(workQueue.Items);
+        Assert.Equal((ExecutionWorkItemKinds.Cancel, childA), (cancel.Kind, cancel.ExecutionId));
+    }
+
     /// <summary>分岐が空のとき ArgumentException になる。</summary>
     [Fact]
     public async Task ExpandForkAsync_EmptyBranches_Throws()

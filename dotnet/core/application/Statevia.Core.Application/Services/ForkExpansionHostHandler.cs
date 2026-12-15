@@ -9,7 +9,7 @@ namespace Statevia.Core.Application.Services;
 /// <remarks>
 /// <para>成功時は親を checkpoint 保存のうえ Unload し、Join 待ち中はメモリに常駐させない。</para>
 /// <para>展開が上限まで失敗したときは、展開の処理が親を Failed にしてある。checkpoint を保存すると、Engine に残る Running の断面を投影へ書き、
-/// Failed を上書きして親を取り残すので、保存せずに所有を解放して Unload する。</para>
+/// Failed を上書きして親を取り残すので、保存せずに Unload だけする。所有の解放は、Unload を見て終わる Worker のセッションが行う。</para>
 /// </remarks>
 public sealed class ForkExpansionHostHandler(
     ICoreTransactionExecutor executor,
@@ -18,6 +18,7 @@ public sealed class ForkExpansionHostHandler(
     IDefinitionCompilerService compiler,
     IForkChildExecutionCoordinator coordinator,
     IExecutionService executionService,
+    IExecutionEngine engine,
     ILogger<ForkExpansionHostHandler> logger) : IForkExpansionHostHandler
 {
     /// <inheritdoc />
@@ -79,16 +80,8 @@ public sealed class ForkExpansionHostHandler(
         if (!result.Succeeded)
         {
             logger.ForkExpansionFailedParentMarkedFailed(parentExecutionId, evt.SourceNodeId, parent.TenantId);
-            try
-            {
-                await executionService.EndOwnedSessionAsync(parentExecutionId, ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                // 所有の解放に失敗しても Engine に Running の断面を残さない（後の投影の更新が Failed を上書きする）。
-                await executionService.AbandonLocalOwnedSessionAsync(parentExecutionId).ConfigureAwait(false);
-            }
-
+            // 先に DB へ触れず、すぐ Unload する。Running の断面が残る間に投影の更新が動くと、Failed を上書きする。
+            engine.Unload(evt.ExecutionId);
             return;
         }
 

@@ -603,7 +603,8 @@ public sealed class ForkChildExecutionCoordinator(
     /// <remarks>
     /// 親自身も外側の Fork の子なら（ネストした Fork）、同じトランザクションで外側の枝を Failed にして外側の親へ知らせる。
     /// この終端は Engine の投影を通らないので、知らせないと外側の合流が待ち続ける。
-    /// 親の Engine の Unload と所有の解放は、呼び出し側の <see cref="ForkExpansionHostHandler"/> が行う。
+    /// 展開のリトライ中に Cancel されるなどして親が既に終端なら、その状態と通知を変えず、残りの子への Cancel だけを積む。
+    /// 親の Engine の Unload は、呼び出し側の <see cref="ForkExpansionHostHandler"/> が行う。
     /// </remarks>
     private async Task FailParentAfterExhaustionAsync(
         ForkExpansionRequest request,
@@ -628,6 +629,13 @@ public sealed class ForkChildExecutionCoordinator(
                             innerCt)
                         .ConfigureAwait(false);
 
+                    await EnqueueCancelForRunningBranchesAsync(uow, rows, now, innerCt).ConfigureAwait(false);
+
+                    var parent = await executions.GetByExecutionIdAsync(uow, request.ParentExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    if (parent is not null && ExecutionProjectionStatuses.IsTerminal(parent.Status))
+                        return;
+
                     var snapshot = await executions.GetSnapshotByExecutionIdAsync(
                             uow,
                             request.ParentExecutionId,
@@ -644,8 +652,6 @@ public sealed class ForkChildExecutionCoordinator(
                             graphJson,
                             innerCt)
                         .ConfigureAwait(false);
-
-                    await EnqueueCancelForRunningBranchesAsync(uow, rows, now, innerCt).ConfigureAwait(false);
 
                     await NotifyChildTerminalAsync(
                             uow,

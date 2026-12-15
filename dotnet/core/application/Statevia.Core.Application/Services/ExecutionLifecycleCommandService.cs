@@ -769,8 +769,8 @@ internal sealed class ExecutionLifecycleCommandService(
                     .ConfigureAwait(false);
 
                 // 合流を待つ分岐の子は Cancel の後に Engine の投影の更新が走らないので、ここで親へ知らせる。
-                // Completed は知らせない。output などを持つので、それらを渡せる投影の更新の側に任せる（ここで null で知らせると失う）。
-                if (projStatus is ExecutionProjectionStatuses.Cancelled or ExecutionProjectionStatuses.Failed)
+                // 既に完了していた（Completed）なら知らせない。output などを持つので、それらを渡せる投影の更新の側に任せる（ここで null で知らせると失う）。
+                if (projStatus is ExecutionProjectionStatuses.Cancelled)
                 {
                     await NotifyChildTerminalInTransactionAsync(uow, uuid.Value, projStatus, ctInner)
                         .ConfigureAwait(false);
