@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.10.0 |
-| 更新日 | 2026-12-14 |
+| Version | 1.10.1 |
+| 更新日 | 2026-12-16 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.10.1（2026-12-16）**: 開始前の実行を `Cancelled` か `Failed` にするときも、所有を確かめるようにした。確かめていなかったので、所有を失った Worker が、ほかの Worker の進めた実行を終端にしうる不具合があった。
 
 **Version 1.10.0（2026-12-14）**: 分岐の合流の後の Action の途中で止まった親を、引き継いだ Worker が合流からやり直すようにした。合流の後に実行が残る既知の制約を外した。
 
@@ -96,7 +98,9 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - **延長・checkpoint の保存・解除**: 手元の世代と DB の世代が一致するときだけ書く。一致しなければ何も書かず、失敗として返す
 - **recovery**: `ExecutionOwnershipRecoveryHostedService` が、lease の切れた所有を `FOR UPDATE SKIP LOCKED` で取り、同じ文で所有者を外して世代を 1 上げ、`Resume mode=recovery` を enqueue します（Wait イベントは消費しない）
 
-ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。所有を持ち続けている間に世代が変わった場合、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。
+ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。所有を持ち続けている間に世代が変わった場合、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。
+
+開始前の Cancel では、同じトランザクションで、実行が終端でないことと、正当な runtime checkpoint が無いことも確かめ直します。開始前でなくなっていれば何も書かず、終端ならその扱いに、動いていれば Engine に載せてから行う Cancel に進みます（ログ `30030`）。
 
 DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKED` で wait を排他 claim し、同一トランザクションで wait 削除と `Resume mode=event` を投入します。これらの HostedService は既定では Service API 内で動きますが、`Statevia:Runtime` で無効化し `dotnet/service/runtime` の Scheduler / Worker へ分離できます。
 

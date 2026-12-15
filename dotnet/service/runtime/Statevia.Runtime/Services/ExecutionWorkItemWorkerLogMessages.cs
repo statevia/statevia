@@ -244,7 +244,7 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
     public static partial void WorkerLocalCancelAlreadyTerminal(this ILogger logger, Guid executionId, Guid? tenantId);
 
     /// <summary>
-    /// 実行の記録を書くトランザクションの最初で、Worker が実行の所有を失っていた（所有の世代が上がっていた）ことを記録する。
+    /// 実行の記録を書くトランザクションで、コミットの前に、Worker が実行の所有を失っていた（所有の世代が上がっていた）ことを記録する。
     /// </summary>
     /// <remarks>トランザクションはロールバック済み。ローカルの所有を捨てて Unload し、work item は試行に数えずに戻す。</remarks>
     /// <param name="logger">ロガー。</param>
