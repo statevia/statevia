@@ -8,6 +8,8 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para>成功時は親を checkpoint 保存のうえ Unload し、Join 待ち中はメモリに常駐させない。</para>
+/// <para>展開が上限まで失敗したときは、展開の処理が親を Failed にしてある。checkpoint を保存すると、Engine に残る Running の断面を投影へ書き、
+/// Failed を上書きして親を取り残すので、保存せずに所有を解放して Unload する。</para>
 /// </remarks>
 public sealed class ForkExpansionHostHandler(
     ICoreTransactionExecutor executor,
@@ -75,9 +77,22 @@ public sealed class ForkExpansionHostHandler(
 
         var result = await coordinator.ExpandForkAsync(request, ct).ConfigureAwait(false);
         if (!result.Succeeded)
+        {
             logger.ForkExpansionFailedParentMarkedFailed(parentExecutionId, evt.SourceNodeId, parent.TenantId);
+            try
+            {
+                await executionService.EndOwnedSessionAsync(parentExecutionId, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                // 所有の解放に失敗しても Engine に Running の断面を残さない（後の投影の更新が Failed を上書きする）。
+                await executionService.AbandonLocalOwnedSessionAsync(parentExecutionId).ConfigureAwait(false);
+            }
 
-        // 成功時も Join 待ちで Engine に常駐させない。失敗時は Coordinator が親 Failed 済み。
+            return;
+        }
+
+        // Join 待ちの間、親を Engine に常駐させない。
         await executionService
             .PersistCheckpointAndUnloadByEngineIdAsync(evt.ExecutionId, evt.SourceNodeId, ct)
             .ConfigureAwait(false);

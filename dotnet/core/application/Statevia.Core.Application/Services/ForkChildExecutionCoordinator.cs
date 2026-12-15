@@ -11,7 +11,7 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para>子作成・execution_branches・Start enqueue を同一 ReadCommitted で行い、一時失敗は Options に従い再試行する（展開リトライ）。</para>
-/// <para>上限超過時は作成済みの未終端子へ Cancel を enqueue し、親を Failed にする。</para>
+/// <para>上限超過時は作成済みの未終端子へ Cancel を enqueue し、親を Failed にする。親自身も外側の Fork の子なら、同じトランザクションで外側の親へ知らせる。</para>
 /// <para>親 Cancel カスケードと分岐 Wait の子配送解決も担う。</para>
 /// <para>親 graph 読み取り時の論理 Fork/Join 合成と、イベント合成用の子孫列挙も担う。</para>
 /// </remarks>
@@ -599,6 +599,12 @@ public sealed class ForkChildExecutionCoordinator(
         return int.MaxValue;
     }
 
+    /// <summary>展開の上限に達した親を Failed にし、作成済みの未終端の子へ Cancel を積む。</summary>
+    /// <remarks>
+    /// 親自身も外側の Fork の子なら（ネストした Fork）、同じトランザクションで外側の枝を Failed にして外側の親へ知らせる。
+    /// この終端は Engine の投影を通らないので、知らせないと外側の合流が待ち続ける。
+    /// 親の Engine の Unload と所有の解放は、呼び出し側の <see cref="ForkExpansionHostHandler"/> が行う。
+    /// </remarks>
     private async Task FailParentAfterExhaustionAsync(
         ForkExpansionRequest request,
         string joinState,
@@ -640,6 +646,16 @@ public sealed class ForkChildExecutionCoordinator(
                         .ConfigureAwait(false);
 
                     await EnqueueCancelForRunningBranchesAsync(uow, rows, now, innerCt).ConfigureAwait(false);
+
+                    await NotifyChildTerminalAsync(
+                            uow,
+                            request.ParentExecutionId,
+                            ExecutionProjectionStatuses.Failed,
+                            outputJson: null,
+                            statesJson: null,
+                            varsJson: null,
+                            innerCt)
+                        .ConfigureAwait(false);
                 },
                 ct)
             .ConfigureAwait(false);

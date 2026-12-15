@@ -66,7 +66,7 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
 
         // Assert
         Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
-        await AssertGrandparentSettlesAsync(arrangement, root, midId);
+        await AssertGrandparentSettlesAsync(arrangement, root, midId, CanceledStatus, "Cancelled");
     }
 
     /// <summary>
@@ -86,7 +86,7 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
 
         // Assert
         var midId = await WaitForBranchStatusAsync(root.ResourceId, MidBranchState, "Running");
-        await AssertGrandparentSettlesAsync(arrangement, root, midId);
+        await AssertGrandparentSettlesAsync(arrangement, root, midId, FailedStatus, "Failed");
     }
 
     /// <summary>
@@ -111,63 +111,49 @@ public sealed class ExecutionNestedForkMiddleChildTerminalScenarioTests : Scenar
 
         // Assert
         Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
-        await AssertGrandparentSettlesAsync(arrangement, root, midId);
+        await AssertGrandparentSettlesAsync(arrangement, root, midId, CanceledStatus, "Cancelled");
     }
 
     /// <summary>
-    /// 祖父が終端になり、中間の子の枝が Running でないことを確かめる。収束しなければ、実行と枝の状態を出力してから失敗させる。
+    /// 祖父が期待する状態で終端になり、中間の子の実行と、祖父が持つその枝も同じ状態になったことを確かめる。
     /// </summary>
     /// <param name="arrangement">クライアントと定義。</param>
     /// <param name="root">祖父の実行。</param>
     /// <param name="midId">中間の子の実行 ID。</param>
-    private async Task AssertGrandparentSettlesAsync(Arrangement arrangement, StartedExecution root, Guid midId)
+    /// <param name="apiStatus">祖父に期待する API の状態。</param>
+    /// <param name="persistedStatus">中間の子の実行と枝に期待する、保存された状態。</param>
+    private async Task AssertGrandparentSettlesAsync(
+        Arrangement arrangement,
+        StartedExecution root,
+        Guid midId,
+        string apiStatus,
+        string persistedStatus)
     {
-        try
-        {
-            var settled = await ExecutionSettleProbe.WaitUntilAsync(
-                arrangement.Client,
-                root.DisplayId,
-                snapshot => snapshot.Status is CanceledStatus or FailedStatus,
-                "祖父が終端",
-                SettleTimeout);
-            Assert.Contains(settled.Status, new[] { CanceledStatus, FailedStatus });
-            Assert.NotEqual("Running", (await ReadBranchAsync(root.ResourceId, MidBranchState)).Status);
-        }
-        finally
-        {
-            await DumpTreeAsync(root.ResourceId, midId);
-        }
+        var settled = await ExecutionSettleProbe.WaitUntilAsync(
+            arrangement.Client,
+            root.DisplayId,
+            snapshot => snapshot.Status is CanceledStatus or FailedStatus,
+            "祖父が終端",
+            SettleTimeout);
+        Assert.Equal(apiStatus, settled.Status);
+        Assert.Equal(persistedStatus, (await ReadBranchAsync(root.ResourceId, MidBranchState)).Status);
+        Assert.Equal(persistedStatus, await ReadExecutionStatusAsync(midId));
     }
 
-    /// <summary>祖父・中間の子・孫の実行の状態と枝の行をテスト出力に書く（再現の記録用）。</summary>
-    /// <param name="rootId">祖父の実行 ID。</param>
-    /// <param name="midId">中間の子の実行 ID。</param>
-    private async Task DumpTreeAsync(Guid rootId, Guid midId)
+    /// <summary>保存された実行の状態を読む。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <returns>実行の状態。</returns>
+    private async Task<string> ReadExecutionStatusAsync(Guid executionId)
     {
         using var scope = Fixture.Factory!.Services.CreateScope();
         var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<CoreDbContext>>();
         await using var context = await dbFactory.CreateDbContextAsync();
-        var branchRows = await context.ExecutionBranches
-            .AsNoTracking()
-            .Where(row => row.ParentExecutionId == rootId || row.ParentExecutionId == midId)
-            .ToListAsync();
-        var ids = branchRows.Select(row => row.ExecutionId).Append(rootId).Distinct().ToList();
-        var executionRows = await context.Executions
+        return await context.Executions
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(row => ids.Contains(row.ExecutionId))
-            .ToListAsync();
-        foreach (var execution in executionRows)
-        {
-            var role = execution.ExecutionId == rootId ? "root" : execution.ExecutionId == midId ? "mid" : "child";
-            Output.WriteLine($"execution {role} {execution.ExecutionId} status={execution.Status}");
-        }
-
-        foreach (var branch in branchRows)
-        {
-            var parentRole = branch.ParentExecutionId == rootId ? "root" : "mid";
-            Output.WriteLine($"branch parent={parentRole} state={branch.BranchState} child={branch.ExecutionId} status={branch.Status}");
-        }
+            .Where(row => row.ExecutionId == executionId)
+            .Select(row => row.Status)
+            .SingleAsync();
     }
 
     /// <summary>

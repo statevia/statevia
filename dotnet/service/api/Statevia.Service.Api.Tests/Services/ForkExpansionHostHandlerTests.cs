@@ -85,9 +85,11 @@ public sealed class ForkExpansionHostHandlerTests
         Assert.Same(evt.WorkflowInput, coordinator.LastRequest.WorkflowInput);
     }
 
-    /// <summary>展開失敗時も親を Unload する。</summary>
+    /// <summary>
+    /// 展開失敗時は、checkpoint を保存せずに（保存すると Failed を Running で上書きする）、所有を解放してから親を Unload する。
+    /// </summary>
     [Fact]
-    public async Task HandleAsync_ExpandFailed_StillUnloadsParent()
+    public async Task HandleAsync_ExpandFailed_ReleasesOwnershipAndUnloadsWithoutPersisting()
     {
         // Arrange
         var parentId = Guid.NewGuid();
@@ -103,7 +105,29 @@ public sealed class ForkExpansionHostHandlerTests
 
         // Assert
         Assert.True(coordinator.Called);
-        Assert.True(executions.UnloadCalled);
+        Assert.False(executions.UnloadCalled);
+        Assert.Equal([("end", parentId), ("abandon", parentId)], executions.SessionCalls);
+    }
+
+    /// <summary>所有の解放に失敗しても、Engine に Running の断面を残さないよう親を Unload する。</summary>
+    [Fact]
+    public async Task HandleAsync_ExpandFailedAndReleaseThrows_StillUnloadsParent()
+    {
+        // Arrange
+        var parentId = Guid.NewGuid();
+        var coordinator = new RecordingCoordinator
+        {
+            Result = new ForkExpansionResult(false, [], "Join1")
+        };
+        var executions = new RecordingExecutionService { EndOwnedSessionException = new InvalidOperationException("db down") };
+        var sut = CreateSut(coordinator, executions, CreateParent(parentId));
+
+        // Act
+        var act = () => sut.HandleAsync(CreateEvent(parentId.ToString("D")), CancellationToken.None);
+
+        // Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(act);
+        Assert.Contains(("abandon", parentId), executions.SessionCalls);
     }
 
     /// <summary>親に security snapshot が無いとき例外になる。</summary>
@@ -453,6 +477,12 @@ public sealed class ForkExpansionHostHandlerTests
         public string? LastEngineExecutionId { get; private set; }
         public string? LastNodeId { get; private set; }
 
+        /// <summary>所有の解放（end）とローカルの放棄・Unload（abandon）の呼び出し順。</summary>
+        public List<(string Call, Guid ExecutionId)> SessionCalls { get; } = [];
+
+        /// <summary>設定時、<see cref="EndOwnedSessionAsync"/> がこの例外を投げる。</summary>
+        public Exception? EndOwnedSessionException { get; init; }
+
         public Task PersistCheckpointAndUnloadByEngineIdAsync(string engineExecutionId, string nodeId, CancellationToken ct)
         {
             UnloadCalled = true;
@@ -508,8 +538,18 @@ public sealed class ForkExpansionHostHandlerTests
             throw new NotImplementedException();
         public Task<bool> RenewOwnedSessionLeaseAsync(Guid executionId, TimeSpan leaseDuration, CancellationToken ct) =>
             throw new NotImplementedException();
-        public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct) => throw new NotImplementedException();
-        public Task AbandonLocalOwnedSessionAsync(Guid executionId) => throw new NotImplementedException();
+        public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct)
+        {
+            SessionCalls.Add(("end", executionId));
+            return EndOwnedSessionException is { } exception ? Task.FromException(exception) : Task.CompletedTask;
+        }
+
+        public Task AbandonLocalOwnedSessionAsync(Guid executionId)
+        {
+            SessionCalls.Add(("abandon", executionId));
+            return Task.CompletedTask;
+        }
+
         public Task AwaitLocalExecutionLoadAsync(Guid executionId, TimeSpan noProgressTimeout, CancellationToken ct) => throw new NotImplementedException();
     }
 }
