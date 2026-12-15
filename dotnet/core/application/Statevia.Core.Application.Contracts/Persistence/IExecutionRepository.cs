@@ -121,6 +121,20 @@ public interface IExecutionRepository
     /// <returns>ロックできた（終端でない）とき <see langword="true"/>。行が無いか終端なら <see langword="false"/>。</returns>
     Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
 
+    /// <summary>
+    /// Cancel を受け付けた印（<c>cancel_requested=true</c>）を実行に付ける。status と実行グラフは書かない。
+    /// </summary>
+    /// <remarks>
+    /// <para>HTTP の Cancel の受け付けに使う。実行の状態を変えるのは、後で Cancel の work item を処理する Worker である。
+    /// 受け付けが status や実行グラフを読んで書き戻すと、その間に Worker が書いた終端を <c>Running</c> に戻しうるので、ここでは触れない。</para>
+    /// <para>終端の実行にも印を付ける。行が無ければ何もしない。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>更新が終わると完了するタスク。</returns>
+    Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
+
     /// <summary>載荷済み試行上限の観測印として <c>restart_lost</c> を立てる。status は変えない。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>

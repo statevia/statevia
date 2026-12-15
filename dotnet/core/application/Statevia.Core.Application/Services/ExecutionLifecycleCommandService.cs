@@ -853,8 +853,9 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// Cancel work item を enqueue し、任意で command_dedup を保存する。
+    /// 実行に Cancel を受け付けた印を付けて Cancel work item を enqueue し、任意で command_dedup を保存する。
     /// </summary>
+    /// <remarks>実行の状態と実行グラフは書かない。受け付けは所有を持たないので、書くと、並行する Worker が書いた終端を古い状態に戻しうる。</remarks>
     /// <param name="executionId">対象実行 ID。</param>
     /// <param name="dedupKey">command_dedup キー（任意）。</param>
     /// <param name="auditOrigin">受け付けた Cancel の Actor と相関 ID。work item の列に写す。</param>
@@ -888,21 +889,7 @@ internal sealed class ExecutionLifecycleCommandService(
                         innerCt).ConfigureAwait(false);
                 }
 
-                var row = await executions.GetByExecutionIdAsync(uow, executionId, innerCt).ConfigureAwait(false);
-                if (row is not null)
-                {
-                    var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
-                        .ConfigureAwait(false);
-                    await executions
-                        .UpdateExecutionAndSnapshotAsync(
-                            uow,
-                            executionId,
-                            row.Status,
-                            cancelRequested: true,
-                            snapshot?.GraphJson ?? EmptyGraphJson,
-                            innerCt)
-                        .ConfigureAwait(false);
-                }
+                await executions.MarkCancelRequestedAsync(uow, executionId, innerCt).ConfigureAwait(false);
 
                 await workQueue.EnqueueAsync(
                     uow,

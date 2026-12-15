@@ -904,6 +904,46 @@ public sealed class ExecutionRepositoryTests
         Assert.Equal((status, cancelRequested, updatedAt), (after.Status, after.CancelRequested, after.UpdatedAt));
     }
 
+    /// <summary>Cancel の受け付けの印だけを付け、status と実行グラフは、終端でも実行中でも変えない。</summary>
+    [Theory]
+    [InlineData("Running")]
+    [InlineData("Completed")]
+    public async Task MarkCancelRequestedAsync_KeepsStatusAndGraph(string status)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionRepository();
+        var executionId = Guid.NewGuid();
+        var graphJson = "{\"nodes\":[\"end\"]}";
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson);
+        DateTime updatedAtBefore;
+        await using (var setup = new CoreDbContext(db.Options))
+        {
+            var row = await setup.Executions.SingleAsync(x => x.ExecutionId == executionId);
+            row.Status = status;
+            updatedAtBefore = row.UpdatedAt;
+            await setup.SaveChangesAsync();
+        }
+
+        // Act
+        await using (var uow = await uowFactory.CreateAsync())
+        {
+            await repo.MarkCancelRequestedAsync(uow, executionId, CancellationToken.None);
+            await uow.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var after = await verify.Executions.SingleAsync(x => x.ExecutionId == executionId);
+        var snapshot = await verify.ExecutionGraphSnapshots.SingleAsync(x => x.ExecutionId == executionId);
+        Assert.True(after.CancelRequested);
+        Assert.Equal(status, after.Status);
+        Assert.True(after.UpdatedAt > updatedAtBefore);
+        Assert.Equal(graphJson, snapshot.GraphJson);
+        Assert.Equal(updatedAtBefore, snapshot.UpdatedAt);
+    }
+
     /// <summary>実行の行が無ければロックできない。</summary>
     [Fact]
     public async Task TryLockActiveAsync_WhenExecutionMissing_ReturnsFalse()

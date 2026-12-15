@@ -626,6 +626,20 @@ public sealed class ExecutionServiceTests
             BeforeLock?.Invoke(ByIdResult);
             return Task.FromResult(!ExecutionProjectionStatuses.IsTerminal(ByIdResult.Status));
         }
+
+        /// <summary><see cref="MarkCancelRequestedAsync"/> に渡された実行 ID。</summary>
+        public List<Guid> CancelRequestedExecutionIds { get; } = [];
+
+        public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+        {
+            _ = uow;
+            _ = ct;
+            CancelRequestedExecutionIds.Add(executionId);
+            if (ByIdResult is not null && ByIdResult.ExecutionId == executionId)
+                ByIdResult.CancelRequested = true;
+
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeExecutionCursorRepository : IExecutionCursorRepository
@@ -6947,9 +6961,10 @@ public sealed class ExecutionServiceTests
 
     /// <summary>
     /// HTTP Cancel 受理で Cancel enqueue と同時に cancelRequested を立てる。
+    /// 受理の間に Worker が書いた終端を戻さないように、status と実行グラフは書かない。
     /// </summary>
     [Fact]
-    public async Task CancelAsync_WithWorkQueue_SetsCancelRequestedOnAccept()
+    public async Task CancelAsync_WithWorkQueue_MarksCancelRequestedWithoutWritingStatusOrGraph()
     {
         // Arrange
         var executionId = Guid.Parse("33333333-3333-3333-3333-333333333333");
@@ -7003,10 +7018,8 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Single(workQueue.Items);
         Assert.Equal(ExecutionWorkItemKinds.Cancel, workQueue.Items[0].Kind);
-        Assert.Single(executionRepo.Updates);
-        Assert.True(executionRepo.Updates[0].CancelRequested);
-        Assert.Equal(ExecutionProjectionStatuses.Running, executionRepo.Updates[0].Status);
-        Assert.True(executionRepo.ByIdResult.CancelRequested);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal([executionId], executionRepo.CancelRequestedExecutionIds);
     }
 
     /// <summary>HTTP Cancel で work queue があるとき Cancel work item を enqueue する。</summary>
