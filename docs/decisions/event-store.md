@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Decision |
-| Version | 1.0 |
-| 更新日 | 2026-07-07 |
+| Version | 1.1 |
+| 更新日 | 2026-12-16 |
 | ステータス | 採用 |
 
 ## Context
@@ -14,7 +14,7 @@
 ## Decision
 
 - **HTTP read-model**（`GET /v1/executions` / graph）は **`executions` + `execution_graph_snapshots` 等の DB projection を正**とする
-- **`event_store`** は append-only の履歴・再投影の素材とし、通常の GET パスでは replay しない
+- **`event_store`** は append-only の監査イベントの記録とする。投影の再構築には使わず、実行の状態やグラフの GET でも replay しない（読むのは `GET /v1/executions/{executionId}/events` の履歴の表示など）
 - ミューテーション（Start / Cancel 等）は projection と **同一トランザクション**で `event_store` に append する
 
 ## Consequences

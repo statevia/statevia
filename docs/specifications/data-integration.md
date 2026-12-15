@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.12 |
-| 更新日 | 2026-12-11 |
+| Version | 1.13 |
+| 更新日 | 2026-12-16 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
 
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.13（2026-12-16）**: ノード完了ごとの投影のデバウンスは実装済みなので、未実装としていた §3.3 の記述を直した。挙動は変わらない。
 
 **Version 1.12（2026-12-11）**: SSE（§5.1）の接続を、Service API が停止するときにも閉じる。
 
@@ -209,7 +211,7 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 
 ## 3.3 投影・event_store・再送べき等
 
-本節が投影更新、`event_store` に載せる種別、HTTP 再送のべき等の現行契約である。ノード完了ごとのデバウンスや `batchId` 再送は未実装（[sse-and-projection-extensions.md](../future/sse-and-projection-extensions.md)）。
+本節が投影更新、`event_store` に載せる種別、HTTP 再送のべき等の現行契約である。ノード完了による投影の更新は、投影キューが同じ実行の分をデバウンスしてまとめる（既定 50 ms。設定は `ExecutionProjectionQueue:ProjectionFlushDebounceMs`）。`batchId` 再送は未実装（[sse-and-projection-extensions.md](../future/sse-and-projection-extensions.md)）。
 
 ### 投影更新（コマンド同期経路）
 
