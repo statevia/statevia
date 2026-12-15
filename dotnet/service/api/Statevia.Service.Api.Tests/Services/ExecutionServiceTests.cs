@@ -8025,11 +8025,16 @@ public sealed class ExecutionServiceTests
         SqliteTestDatabase sqlite,
         string graphJson,
         FakeExecutionEngine? engine = null,
-        ExecutionCheckpointDocument? checkpoint = null)
+        ExecutionCheckpointDocument? checkpoint = null,
+        bool isOwned = false)
     {
         var defUuid = Guid.Parse("16161616-1616-1616-1616-161616161616");
         var versionId = Guid.Parse("17171717-1717-1717-1717-171717171717");
         var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
+        var ownership = new ExecutionOwnershipTracker();
+        if (isOwned)
+            ownership.Set(executionId, "worker-1", 1);
+
         var now = DateTime.UtcNow;
         var fakeEngine = engine ?? new FakeExecutionEngine();
         var executionRepo = new FakeExecutionRepository
@@ -8069,6 +8074,7 @@ public sealed class ExecutionServiceTests
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
                 ForkChildCoordinator = coordinator,
+                OwnershipTracker = ownership,
             });
 
         using var inputDoc = JsonDocument.Parse("{}");
@@ -8232,6 +8238,90 @@ public sealed class ExecutionServiceTests
         Assert.Equal(
             [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
             scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>所有を失った Worker の恒久失敗は、checkpoint の削除と親・子への通知の前に例外になる（トランザクションごと戻る）。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_WhenOwnershipLost_ThrowsBeforeCheckpointDelete()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を失った Worker の試行上限の失敗は、checkpoint の削除と親・子への通知の前に例外になる。</summary>
+    [Fact]
+    public async Task MarkUnclassifiedAttemptLimitAsync_WhenOwnershipLost_ThrowsBeforeCheckpointDelete()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を失った Worker が中断した実行を取り直しても、checkpoint の削除と親・子への通知の前に例外になる。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenInterruptedButOwnershipLost_ThrowsBeforeCheckpointDelete()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None));
+
+        // Assert
+        AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を持ったままの恒久失敗は、所有を確かめてから Failed にし、親へ知らせる。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_WhenOwnershipHeld_MarksFailedAndNotifiesParent()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
+
+        // Act
+        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+        Assert.Equal(ExecutionProjectionStatuses.Failed, Assert.Single(scenario.Executions.Updates).Status);
+        Assert.Single(scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>
+    /// 所有の確認が、checkpoint の削除と親・子への通知より前で止めたことを確かめる。
+    /// フェイクはロールバックしないので、所有の確認より前の実行の状態の書き込みは見ない。
+    /// </summary>
+    private static void AssertFailedNotCommittedAfterOwnershipLost(InterruptedQueuedStartScenario scenario)
+    {
+        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.Empty(scenario.Coordinator.InTransactionChildTerminalNotifications);
+        Assert.Empty(scenario.Coordinator.InTransactionCascadeCancelParentIds);
     }
 
     /// <summary>

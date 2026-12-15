@@ -531,28 +531,18 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             }
             catch (ExecutionOwnershipLostException)
             {
-                // 実行の記録を書く前に所有を失っていた（トランザクションはロールバック済み）。lease 切れと同じく失敗に数えず、
-                // ローカルの所有を捨てて Unload する。work item の lease はまだ持っているので、所有を取れなかったときと同じく数えずに戻す。
-                logger.WorkItemOwnershipLost(item.WorkItemId, item.ExecutionId, tenantId);
                 using (RestoreTenantContext(scopedServices, tenantState))
                 {
-                    await executions!.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
+                    sessionStarted = await HandleOwnershipLostAsync(item, queue, executions!, tenantId, ct)
+                        .ConfigureAwait(false);
                 }
-
-                sessionStarted = false;
-                await queue.ReleaseWithoutCountingAttemptAsync(
-                        item.WorkItemId,
-                        _leaseOwner,
-                        DateTime.UtcNow.Add(RetryDelay),
-                        ct)
-                    .ConfigureAwait(false);
             }
             catch (Exception exception)
             {
                 // テナントの文脈はこの catch に来る前に外れている。上限・恒久の失敗の処理は文脈を要るので、設定し直す。
                 using (RestoreTenantContext(scopedServices, tenantState))
                 {
-                    await HandleProcessFailureAsync(
+                    var keepsSession = await HandleProcessFailureAsync(
                             item,
                             queue,
                             executions,
@@ -560,6 +550,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                             tenantId,
                             ct)
                         .ConfigureAwait(false);
+                    sessionStarted = sessionStarted && keepsSession;
                 }
             }
         }
@@ -663,12 +654,16 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 if (status is null || !ExecutionProjectionStatuses.IsTerminal(status))
                 {
                     // ここで投げ直すと、ProcessAsync の失敗の処理（記録と Release）を通らない。
-                    await HandleProcessFailureAsync(item, queue, executions, exception, tenantId, cancelToken)
+                    return await HandleProcessFailureAsync(item, queue, executions, exception, tenantId, cancelToken)
                         .ConfigureAwait(false);
-                    return true;
                 }
 
                 logger.WorkerLocalCancelAlreadyTerminal(item.ExecutionId, tenantId);
+            }
+            catch (ExecutionOwnershipLostException)
+            {
+                return await HandleOwnershipLostAsync(item, queue, executions, tenantId, cancelToken)
+                    .ConfigureAwait(false);
             }
 
             await queue.CompleteAsync(item.WorkItemId, _leaseOwner, cancelToken).ConfigureAwait(false);
@@ -684,6 +679,33 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         logger.WorkItemLeaseLost(item.WorkItemId, tenantId);
         if (executions is not null)
             await executions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>
+    /// 実行の記録を書くときに所有を失っていた work item を、失敗に数えずに戻す。ローカルの所有は捨てて Unload する。
+    /// </summary>
+    /// <remarks>
+    /// 書き込みのトランザクションはロールバック済み。work item の lease はまだ持っているので、所有を取れなかったときと同じく、
+    /// <see cref="RetryDelay"/> の後に取り直せるように戻す。work item の処理の中だけでなく、失敗の印を付けるときと、
+    /// 割り込んだ Cancel をやり直すときにも使う。呼び出し側がテナントの文脈を設定してから呼ぶ。
+    /// </remarks>
+    /// <returns>所有セッションはもう無いので、常に <see langword="false"/>。</returns>
+    private async Task<bool> HandleOwnershipLostAsync(
+        ExecutionWorkItemRow item,
+        IExecutionWorkQueue queue,
+        IExecutionService executions,
+        Guid? tenantId,
+        CancellationToken ct)
+    {
+        logger.WorkItemOwnershipLost(item.WorkItemId, item.ExecutionId, tenantId);
+        await executions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
+        await queue.ReleaseWithoutCountingAttemptAsync(
+                item.WorkItemId,
+                _leaseOwner,
+                DateTime.UtcNow.Add(RetryDelay),
+                ct)
+            .ConfigureAwait(false);
         return false;
     }
 
@@ -799,8 +821,10 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     /// <remarks>
     /// 上限・恒久の失敗の印（<c>MarkUnclassifiedAttemptLimitAsync</c> / <c>MarkUnstartedPermanentFailureAsync</c>）はテナントの文脈を要るので、
     /// 呼び出し側が文脈を設定してから呼ぶ。文脈が無いと印の処理が例外になり、Complete まで届かず、lease が切れるたびに取り直され続ける。
+    /// 印を付けるときに所有を失っていたら、別の Worker が実行を進めているので、元の失敗を記録したうえで、Complete せずに数えずに戻す。
     /// </remarks>
-    private async Task HandleProcessFailureAsync(
+    /// <returns>所有セッションを finally で終了すべきとき <see langword="true"/>。所有を失っていて手放したとき <see langword="false"/>。</returns>
+    private async Task<bool> HandleProcessFailureAsync(
         ExecutionWorkItemRow item,
         IExecutionWorkQueue queue,
         IExecutionService? executions,
@@ -829,21 +853,23 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     DateTime.UtcNow.Add(RetryDelay),
                     ct)
                 .ConfigureAwait(false);
-            return;
+            return true;
         }
 
         var isStartOrResume = item.Kind is ExecutionWorkItemKinds.Start or ExecutionWorkItemKinds.Resume;
         if (isStartOrResume && executions is not null)
         {
-            if (permanent)
+            try
             {
-                await executions.MarkUnstartedPermanentFailureAsync(item.ExecutionId, ct)
-                    .ConfigureAwait(false);
+                var mark = permanent
+                    ? executions.MarkUnstartedPermanentFailureAsync(item.ExecutionId, ct)
+                    : executions.MarkUnclassifiedAttemptLimitAsync(item.ExecutionId, ct);
+                await mark.ConfigureAwait(false);
             }
-            else
+            catch (ExecutionOwnershipLostException)
             {
-                await executions.MarkUnclassifiedAttemptLimitAsync(item.ExecutionId, ct)
-                    .ConfigureAwait(false);
+                logger.WorkItemFailed(exception, item.WorkItemId, tenantId);
+                return await HandleOwnershipLostAsync(item, queue, executions, tenantId, ct).ConfigureAwait(false);
             }
         }
 
@@ -857,6 +883,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             reason,
             tenantId);
         await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>Worker が Engine 操作に付ける CommandRequestContext。</summary>

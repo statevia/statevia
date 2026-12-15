@@ -1495,6 +1495,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。何も書かない。</exception>
     public async Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct)
     {
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
@@ -1527,6 +1528,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">未載荷の実行を Failed にするときに、所有を失っていたとき。何も書かない。</exception>
     public async Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct)
     {
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
@@ -1582,11 +1584,13 @@ internal sealed class ExecutionLifecycleCommandService(
     /// 開始できなかった子と中断した子も、分岐の子なら同じ UoW で枝を Failed にして親へ知らせる（<see cref="NotifyChildTerminalInTransactionAsync"/>）。
     /// 知らせないと、分岐が Running のまま残り、親の合流が待ち続ける。
     /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まった親は、中断として Failed になる一方で子が動き続けるので、子へ Cancel を積む（子が無ければ何もしない）。
+    /// 所有を失った Worker が、別の Worker の進めた実行を Failed にしないように、実行の状態を書いた後・checkpoint の削除の前に所有を確かめる（<see cref="EnsureOwnershipHeldAsync"/>）。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="execution">終端にする実行行。</param>
     /// <param name="graphJson">書き込む実行グラフ JSON。null なら空のグラフ。</param>
     /// <param name="innerCt">キャンセル。</param>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。トランザクション全体を戻す。</exception>
     private async Task ApplyUnstartedPermanentFailureAsync(
         ICoreUnitOfWork uow,
         ExecutionRow execution,
@@ -1612,6 +1616,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 nodeIdToClear: null,
                 innerCt)
             .ConfigureAwait(false);
+        await EnsureOwnershipHeldAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
         await checkpointStore.DeleteAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
         await NotifyChildTerminalInTransactionAsync(
                 uow,

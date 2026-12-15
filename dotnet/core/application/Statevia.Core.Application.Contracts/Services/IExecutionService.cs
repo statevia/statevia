@@ -36,9 +36,11 @@ public interface IExecutionService
     /// <summary>
     /// Engine 載荷前の恒久失敗として投影を Failed にする。すでに終端なら status は変えない。
     /// </summary>
+    /// <remarks>このプロセスが実行の所有を失っていれば、何も書かずに <see cref="ExecutionOwnershipLostException"/> を投げる。呼び出し元の Worker は work item を Complete せず、失敗に数えずに戻す。</remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>更新完了を表すタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
     Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct) =>
         Task.CompletedTask;
 
@@ -49,6 +51,7 @@ public interface IExecutionService
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>更新完了を表すタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">未載荷の実行を Failed にするときに、所有を失っていたとき。</exception>
     Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct) =>
         Task.CompletedTask;
 
