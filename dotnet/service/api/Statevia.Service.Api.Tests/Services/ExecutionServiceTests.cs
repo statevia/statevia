@@ -4311,93 +4311,44 @@ public sealed class ExecutionServiceTests
     public async Task CancelAsync_WhenEngineRuntimeMissing_AndExecutionRunning_TerminatesUnstarted()
     {
         // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var eventStore = new FakeEventStoreRepository();
-        var workQueue = new CapturingWorkQueue
-        {
-            Items =
-            {
-                new ExecutionWorkItemRow
-                {
-                    WorkItemId = Guid.NewGuid(),
-                    ExecutionId = executionId,
-                    Kind = ExecutionWorkItemKinds.Start,
-                    Payload = "{}",
-                    AvailableAt = DateTime.UtcNow,
-                    Attempts = 0,
-                    CreatedAt = DateTime.UtcNow
-                }
-            }
-        };
-
-        var engine = new FakeExecutionEngine();
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = """{"nodes":[],"edges":[]}""",
-                UpdatedAt = DateTime.UtcNow
-            }
-        };
-
         using var sqlite = new SqliteTestDatabase();
-        var checkpointStore = new FakeExecutionCheckpointStore
-        {
-            DocumentById = new ExecutionCheckpointDocument
-            {
-                ExecutionId = executionId,
-                CheckpointJson = "{}",
-                SchemaVersion = 1,
-                UpdatedAt = DateTime.UtcNow
-            }
-        };
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defId, TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = eventStore,
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                WorkQueue = workQueue,
-                CheckpointStore = checkpointStore,
-            });
+        var scenario = BuildUnstartedCancelScenario(sqlite, coordinator: null);
 
         // Act
-        await sut.CancelAsync(
-            idOrUuid: "X",
-            idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
-            CancellationToken.None);
+        await CancelUnstartedAsWorkerAsync(scenario);
 
         // Assert
-        Assert.False(engine.CancelCalled);
-        Assert.Equal(0, engine.ImportCheckpointCalls);
-        Assert.Equal(ExecutionProjectionStatuses.Cancelled, executionRepo.Updates[^1].Status);
-        Assert.True(executionRepo.Updates[^1].CancelRequested);
-        Assert.Contains(eventStore.Appended, e => e.Type == EventStoreEventType.WorkflowCancelled);
-        Assert.Contains(executionId, workQueue.CompletedStartExecutionIds);
-        Assert.DoesNotContain(workQueue.Items, item => item.Kind == ExecutionWorkItemKinds.Start);
+        Assert.False(scenario.Engine.CancelCalled);
+        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, scenario.Executions.Updates[^1].Status);
+        Assert.True(scenario.Executions.Updates[^1].CancelRequested);
+        Assert.Contains(scenario.EventStore.Appended, e => e.Type == EventStoreEventType.WorkflowCancelled);
+        Assert.Contains(scenario.ExecutionId, scenario.WorkQueue.CompletedStartExecutionIds);
+        Assert.DoesNotContain(scenario.WorkQueue.Items, item => item.Kind == ExecutionWorkItemKinds.Start);
+    }
+
+    /// <summary>
+    /// 開始前の分岐の子を Cancel すると、同じトランザクションで枝を Cancelled にして親へ知らせる
+    /// （枝が Running のまま残り、親の合流が待ち続けることを防ぐ）。
+    /// 下の子への Cancel は開始前の判定より前に 1 回だけ積み、終端のトランザクションでは積み直さない。
+    /// </summary>
+    [Fact]
+    public async Task CancelAsync_WhenUnstartedForkChild_NotifiesParentInTransactionAndCascadesOnce()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var coordinator = new FakeForkChildCoordinator();
+        var scenario = BuildUnstartedCancelScenario(sqlite, coordinator);
+
+        // Act
+        await CancelUnstartedAsWorkerAsync(scenario);
+
+        // Assert
+        Assert.Equal(
+            [(scenario.ExecutionId, ExecutionProjectionStatuses.Cancelled)],
+            coordinator.InTransactionChildTerminalNotifications);
+        Assert.Equal([scenario.ExecutionId], coordinator.CascadeCancelParentIds);
+        Assert.Empty(coordinator.InTransactionCascadeCancelParentIds);
     }
 
     /// <summary>定義 ID は解決できるが行が無いとき未検出例外を投げる。</summary>
@@ -6698,9 +6649,12 @@ public sealed class ExecutionServiceTests
             update => update.Status == ExecutionProjectionStatuses.Failed && update.ExecutionId == executionId);
     }
 
-    /// <summary>開始できなかった子の恒久失敗は、同じトランザクションで親へ Failed を知らせる（分岐が Running のまま残らない）。</summary>
+    /// <summary>
+    /// 開始できなかった子の恒久失敗は、同じトランザクションで親へ Failed を知らせ（分岐が Running のまま残らない）、
+    /// 下の子へ Cancel を積む（Fork を展開した直後に止まった親の子を残さない）。
+    /// </summary>
     [Fact]
-    public async Task MarkUnstartedPermanentFailureAsync_WhenForkChild_NotifiesParentInTransaction()
+    public async Task MarkUnstartedPermanentFailureAsync_WhenForkChild_NotifiesParentAndCascadesInTransaction()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -6713,6 +6667,7 @@ public sealed class ExecutionServiceTests
         Assert.Equal(
             [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
             scenario.Coordinator.InTransactionChildTerminalNotifications);
+        Assert.Equal([scenario.ExecutionId], scenario.Coordinator.InTransactionCascadeCancelParentIds);
     }
 
     /// <summary>載荷済み（非空 graph）の未分類上限は Failed にせず restartLost を付ける。</summary>
@@ -7720,6 +7675,108 @@ public sealed class ExecutionServiceTests
     /// <summary>待機から再開した後で途中になったノードを持つ実行グラフ（Wait は完了、Task は未完了）。</summary>
     private const string ResumedAfterWaitGraphJson =
         """{"nodes":[{"nodeId":"n1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:05Z","fact":"Completed"},{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:05Z","completedAt":null,"fact":null}],"edges":[]}""";
+
+    /// <summary>開始前の実行の Cancel を通すための <see cref="ExecutionService"/> と記録用の偽物。</summary>
+    private sealed record UnstartedCancelScenario(
+        ExecutionService Sut,
+        FakeExecutionEngine Engine,
+        FakeExecutionRepository Executions,
+        FakeEventStoreRepository EventStore,
+        CapturingWorkQueue WorkQueue,
+        Guid ExecutionId);
+
+    /// <summary>
+    /// Engine に載っておらず、checkpoint が seed の <c>{}</c> だけの Running の実行（開始前の実行）を Cancel する場面を組み立てる。
+    /// </summary>
+    /// <param name="sqlite">テスト用 DB。</param>
+    /// <param name="coordinator">Fork の調整役。分岐の子でない構成なら null。</param>
+    private static UnstartedCancelScenario BuildUnstartedCancelScenario(
+        SqliteTestDatabase sqlite,
+        FakeForkChildCoordinator? coordinator)
+    {
+        var executionId = Guid.NewGuid();
+        var defId = Guid.NewGuid();
+        var eventStore = new FakeEventStoreRepository();
+        var workQueue = new CapturingWorkQueue
+        {
+            Items =
+            {
+                new ExecutionWorkItemRow
+                {
+                    WorkItemId = Guid.NewGuid(),
+                    ExecutionId = executionId,
+                    Kind = ExecutionWorkItemKinds.Start,
+                    Payload = "{}",
+                    AvailableAt = DateTime.UtcNow,
+                    Attempts = 0,
+                    CreatedAt = DateTime.UtcNow
+                }
+            }
+        };
+
+        var engine = new FakeExecutionEngine();
+        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
+        var executionRepo = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = executionId,
+                TenantId = TestTenantIds.T1TenantId,
+                DefinitionId = defId,
+                Status = "Running",
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+                CancelRequested = false,
+                RestartLost = false
+            },
+            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
+            {
+                ExecutionId = executionId,
+                GraphJson = """{"nodes":[],"edges":[]}""",
+                UpdatedAt = DateTime.UtcNow
+            }
+        };
+
+        var checkpointStore = new FakeExecutionCheckpointStore
+        {
+            DocumentById = new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = "{}",
+                SchemaVersion = 1,
+                UpdatedAt = DateTime.UtcNow
+            }
+        };
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = display,
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executionRepo,
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defId, TestTenantIds.T1TenantId, "def"),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = eventStore,
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                WorkQueue = workQueue,
+                CheckpointStore = checkpointStore,
+                ForkChildCoordinator = coordinator,
+            });
+
+        return new UnstartedCancelScenario(sut, engine, executionRepo, eventStore, workQueue, executionId);
+    }
+
+    /// <summary>開始前の実行を Worker の文脈で Cancel する。</summary>
+    /// <param name="scenario">対象の場面。</param>
+    private static Task CancelUnstartedAsWorkerAsync(UnstartedCancelScenario scenario) =>
+        scenario.Sut.CancelAsync(
+            idOrUuid: "X",
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None);
 
     /// <summary>取り直した開始の work item の判定を通すための <see cref="ExecutionService"/> と記録用の偽物。</summary>
     private sealed record InterruptedQueuedStartScenario(
