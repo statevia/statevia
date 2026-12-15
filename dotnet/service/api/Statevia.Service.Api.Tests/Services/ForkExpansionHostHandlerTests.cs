@@ -3,6 +3,7 @@ using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
 using System.Data;
+using System.Reflection;
 
 namespace Statevia.Service.Api.Tests.Services;
 
@@ -85,9 +86,11 @@ public sealed class ForkExpansionHostHandlerTests
         Assert.Same(evt.WorkflowInput, coordinator.LastRequest.WorkflowInput);
     }
 
-    /// <summary>展開失敗時も親を Unload する。</summary>
+    /// <summary>
+    /// 展開失敗時は、checkpoint を保存せずに（保存すると Failed を Running で上書きする）、親を Engine から Unload する。
+    /// </summary>
     [Fact]
-    public async Task HandleAsync_ExpandFailed_StillUnloadsParent()
+    public async Task HandleAsync_ExpandFailed_UnloadsWithoutPersisting()
     {
         // Arrange
         var parentId = Guid.NewGuid();
@@ -96,14 +99,16 @@ public sealed class ForkExpansionHostHandlerTests
             Result = new ForkExpansionResult(false, [], "Join1")
         };
         var executions = new RecordingExecutionService();
-        var sut = CreateSut(coordinator, executions, CreateParent(parentId));
+        var engine = DispatchProxy.Create<IExecutionEngine, UnloadRecordingEngine>();
+        var sut = CreateSut(coordinator, executions, CreateParent(parentId), engine: engine);
 
         // Act
         await sut.HandleAsync(CreateEvent(parentId.ToString("D")), CancellationToken.None);
 
         // Assert
         Assert.True(coordinator.Called);
-        Assert.True(executions.UnloadCalled);
+        Assert.False(executions.UnloadCalled);
+        Assert.Equal([parentId.ToString("D")], ((UnloadRecordingEngine)engine).UnloadedExecutionIds);
     }
 
     /// <summary>親に security snapshot が無いとき例外になる。</summary>
@@ -146,7 +151,8 @@ public sealed class ForkExpansionHostHandlerTests
         IForkChildExecutionCoordinator coordinator,
         IExecutionService executionService,
         ExecutionRow? parent,
-        bool definitionVersionMissing = false) =>
+        bool definitionVersionMissing = false,
+        IExecutionEngine? engine = null) =>
         new(
             new ReadOnlyExecutor(),
             new StubExecutionRepository(parent),
@@ -154,6 +160,7 @@ public sealed class ForkExpansionHostHandlerTests
             new StubCompiler(),
             coordinator,
             executionService,
+            engine ?? DispatchProxy.Create<IExecutionEngine, UnloadRecordingEngine>(),
             NullLogger<ForkExpansionHostHandler>.Instance);
 
     private static ForkExpansionEvent CreateEvent(string executionId) =>
@@ -183,6 +190,27 @@ public sealed class ForkExpansionHostHandlerTests
             RestartLost = false,
             SecuritySnapshotJson = """{"securityModelVersion":1}"""
         };
+
+    /// <summary><see cref="IExecutionEngine.Unload"/> の呼び出しだけを記録し、ほかの呼び出しは失敗させる Engine。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Performance",
+        "CA1852:Seal internal types",
+        Justification = "DispatchProxy が実行時に派生型を作る。")]
+    private class UnloadRecordingEngine : DispatchProxy
+    {
+        /// <summary>Unload された実行 ID（呼び出し順）。</summary>
+        public List<string> UnloadedExecutionIds { get; } = [];
+
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name != nameof(IExecutionEngine.Unload))
+                throw new NotSupportedException(targetMethod?.Name);
+
+            UnloadedExecutionIds.Add((string)args![0]!);
+            return true;
+        }
+    }
 
     private sealed class ReadOnlyExecutor : ICoreTransactionExecutor
     {

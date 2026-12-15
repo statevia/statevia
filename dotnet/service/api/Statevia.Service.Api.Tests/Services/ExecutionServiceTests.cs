@@ -4472,6 +4472,48 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
+    /// <summary>
+    /// Engine に載った実行の Cancel で、投影が Cancelled なら、同じトランザクションで親へ知らせる（合流を待つ子は投影の更新からは知らされない）。
+    /// Completed は output を渡せる投影の更新の側に任せ、Running は終端でないので、知らせない。
+    /// </summary>
+    [Theory]
+    [InlineData(ExecutionProjectionStatuses.Cancelled, true)]
+    [InlineData(ExecutionProjectionStatuses.Completed, false)]
+    [InlineData(ExecutionProjectionStatuses.Running, false)]
+    public async Task CancelAsync_WhenEngineLoaded_NotifiesParentOnlyWhenCancelled(string status, bool notifies)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        var coordinator = new FakeForkChildCoordinator();
+        var engine = new FakeExecutionEngine
+        {
+            SnapshotToReturn = new ExecutionSnapshot
+            {
+                ExecutionId = executionId.ToString(),
+                WorkflowName = "wf",
+                ActiveStates = [],
+                IsCompleted = status == ExecutionProjectionStatuses.Completed,
+                IsCancelled = status == ExecutionProjectionStatuses.Cancelled,
+                IsFailed = false
+            }
+        };
+        var sut = BuildChildCompletedService(
+            sqlite, executionId, engine, CreateRunningExecutionRepository(executionId), coordinator);
+
+        // Act
+        await sut.CancelAsync(
+            executionId.ToString("D"),
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            notifies ? [(executionId, status)] : [],
+            coordinator.InTransactionChildTerminalNotifications);
+    }
+
     /// <summary>定義 ID は解決できるが行が無いとき未検出例外を投げる。</summary>
     [Fact]
     public async Task StartAsync_WhenDefinitionRowMissingAfterResolve_ThrowsNotFound()
@@ -5529,6 +5571,34 @@ public sealed class ExecutionServiceTests
         var update = Assert.Single(executionRepo.Updates, u => u.ExecutionId == executionId);
         Assert.Equal(ExecutionProjectionStatuses.Failed, update.Status);
         Assert.False(update.CancelRequested);
+    }
+
+    /// <summary>
+    /// 合流の失敗で終端になった親が外側の Fork の子でもありうるので（ネストした Fork）、親を終端にする同じトランザクションで、外側の親へ失敗の状態を知らせる。
+    /// </summary>
+    [Theory]
+    [InlineData(ExecutionProjectionStatuses.Failed)]
+    [InlineData(ExecutionProjectionStatuses.Cancelled)]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenJoinFailed_NotifiesOuterParentInTransaction(string failureStatus)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        var coordinator = new FakeForkChildCoordinator
+        {
+            EvaluateJoinResult = new ForkJoinEvaluation(
+                ForkJoinEvaluationKind.Failed,
+                "Join1",
+                FailureStatus: failureStatus)
+        };
+        var sut = BuildChildCompletedService(
+            sqlite, executionId, new FakeExecutionEngine(), CreateRunningExecutionRepository(executionId), coordinator);
+
+        // Act
+        await ResumeChildCompletedAsync(sut, executionId);
+
+        // Assert
+        Assert.Equal([(executionId, failureStatus)], coordinator.InTransactionChildTerminalNotifications);
     }
 
     /// <summary>ChildCompleted Resume で Join Satisfied なら物理 Join 完了を呼ぶ。</summary>

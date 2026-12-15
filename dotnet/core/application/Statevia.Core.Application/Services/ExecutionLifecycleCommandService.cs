@@ -784,6 +784,15 @@ internal sealed class ExecutionLifecycleCommandService(
                         nodeIdToClear: null,
                         ctInner)
                     .ConfigureAwait(false);
+
+                // 合流を待つ分岐の子は Cancel の後に Engine の投影の更新が走らないので、ここで親へ知らせる。
+                // 既に完了していた（Completed）なら知らせない。output などを持つので、それらを渡せる投影の更新の側に任せる（ここで null で知らせると失う）。
+                if (projStatus is ExecutionProjectionStatuses.Cancelled)
+                {
+                    await NotifyChildTerminalInTransactionAsync(uow, uuid.Value, projStatus, ctInner)
+                        .ConfigureAwait(false);
+                }
+
                 if (!skipCancelEventAppend)
                 {
                     await eventStore
@@ -1369,7 +1378,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <remarks>
     /// <para>残 Start work item を同一 UoW で Complete し、所有 seed の空 checkpoint を削除する。
     /// HTTP 204 時点では呼ばない（Cancelled 事実は本終端時）。</para>
-    /// <para>分岐の子なら、同じ UoW で枝を Cancelled にして親へ知らせる（<see cref="NotifyUnstartedChildTerminalAsync"/>）。
+    /// <para>分岐の子なら、同じ UoW で枝を Cancelled にして親へ知らせる（<see cref="NotifyChildTerminalInTransactionAsync"/>）。
     /// 知らせないと枝が Running のまま残り、親の合流が待ち続ける。さらに下の子への Cancel は、<see cref="CancelAsync"/> がこの判定より前に積むので、ここでは積まない。</para>
     /// <para>呼び出し元の判定は別のトランザクションの読み取りなので、書く前に同じトランザクションで確かめ直す。順に、
     /// 終端でない実行の行のロック（<see cref="IExecutionRepository.TryLockActiveAsync"/>）、所有の確認（<see cref="EnsureOwnershipHeldAsync"/>）、
@@ -1443,7 +1452,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 }
 
                 await checkpointStore.DeleteAsync(uow, executionId, innerCt).ConfigureAwait(false);
-                await NotifyUnstartedChildTerminalAsync(
+                await NotifyChildTerminalInTransactionAsync(
                         uow,
                         executionId,
                         ExecutionProjectionStatuses.Cancelled,
@@ -1583,7 +1592,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// 物理分岐の親なら、同じトランザクションで未終端の子へ Cancel を積む。
     /// </summary>
     /// <remarks>
-    /// 開始できなかった子と中断した子も、分岐の子なら同じ UoW で枝を Failed にして親へ知らせる（<see cref="NotifyUnstartedChildTerminalAsync"/>）。
+    /// 開始できなかった子と中断した子も、分岐の子なら同じ UoW で枝を Failed にして親へ知らせる（<see cref="NotifyChildTerminalInTransactionAsync"/>）。
     /// 知らせないと、分岐が Running のまま残り、親の合流が待ち続ける。
     /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まった親は、中断として Failed になる一方で子が動き続けるので、子へ Cancel を積む（子が無ければ何もしない）。
     /// </remarks>
@@ -1617,7 +1626,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 innerCt)
             .ConfigureAwait(false);
         await checkpointStore.DeleteAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
-        await NotifyUnstartedChildTerminalAsync(
+        await NotifyChildTerminalInTransactionAsync(
                 uow,
                 execution.ExecutionId,
                 ExecutionProjectionStatuses.Failed,
@@ -1633,12 +1642,13 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// Engine を通らずに終端にした実行（開始前の Cancel、開始できなかった子、中断した子）が分岐の子なら、
+    /// 投影の更新を待たずに終端にした実行（Cancel した子、開始前の Cancel、開始できなかった子、中断した子）が分岐の子なら、
     /// 同じ UoW で枝の状態を書いて親へ <c>child.completed</c> の Resume を予約する。
     /// </summary>
     /// <remarks>
-    /// <para>この実行は Engine の投影を通らないので、投影の更新の後に親へ知らせる経路（<see cref="ExecutionProjectionOrchestrator"/>）に乗らない。
-    /// 子は output・states・vars を持たないので null で知らせる。分岐の子でなければ通知は何もしない。</para>
+    /// <para>この実行は、投影の更新の後に親へ知らせる経路（<see cref="ExecutionProjectionOrchestrator"/>）に乗らないか、乗るとは限らない。
+    /// 両方から知らせても、枝は書き直さず、親への Resume が重なるだけで合流は 1 回しか進まない。
+    /// 失敗か取り消しの子は output・states・vars を合流に使わないので null で知らせる。分岐の子でなければ通知は何もしない。</para>
     /// <para>さらに下の子への Cancel は積まない。必要な経路が呼び出し側で積む（Cancel は <see cref="CancelAsync"/> が開始前の判定より前に積み、
     /// 開始できなかった子と中断した子は <see cref="ApplyUnstartedPermanentFailureAsync"/> が積む）。</para>
     /// <para>Fork の調整役が無い構成（<c>forkChildCoordinator</c> が null）では何もしない。</para>
@@ -1648,7 +1658,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="status">枝に書く終端の状態（Cancelled または Failed）。</param>
     /// <param name="innerCt">キャンセル。</param>
     /// <returns>通知を積み終えると完了するタスク。</returns>
-    private async Task NotifyUnstartedChildTerminalAsync(
+    private async Task NotifyChildTerminalInTransactionAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
