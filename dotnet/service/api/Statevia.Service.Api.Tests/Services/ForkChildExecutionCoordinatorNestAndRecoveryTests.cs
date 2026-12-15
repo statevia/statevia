@@ -30,7 +30,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         var workQueue = new CapturingWorkQueue();
         var branches = new FailOnceThenSucceedBranchRepository();
         var sut = CreateSut(
-            db,
+            db.Factory,
             workQueue,
             new ForkChildExpansionOptions { MaxAttempts = 3, BaseDelayMs = 0 },
             branches);
@@ -69,7 +69,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         await SeedBranchAsync(db.Options, parentId, childB, "fork-node-1", "Join1", "B", now);
 
         var workQueue = new CapturingWorkQueue();
-        var sut = CreateSut(db, workQueue, new ForkChildExpansionOptions { MaxAttempts = 2, BaseDelayMs = 0 });
+        var sut = CreateSut(db.Factory, workQueue, new ForkChildExpansionOptions { MaxAttempts = 2, BaseDelayMs = 0 });
         var request = CreateFlatExpandRequest(parentId, definitionId, definitionVersionId);
 
         // Act
@@ -88,7 +88,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
     public async Task NestedFork_InnerThenOuterJoin_BothSatisfied()
     {
         // Arrange
-        using var db = new InMemoryTestDatabase();
+        using var db = new SqliteTestDatabase();
         var outerId = Guid.NewGuid();
         var midId = Guid.NewGuid();
         var siblingId = Guid.NewGuid();
@@ -115,7 +115,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         await MarkBranchAsync(db.Options, midId, "InnerB", ExecutionBranchStatuses.Completed, """{"b":2}""", now.AddSeconds(2));
         await MarkBranchAsync(db.Options, outerId, "OuterFast", ExecutionBranchStatuses.Completed, """{"fast":true}""", now.AddSeconds(3));
 
-        var sut = CreateSut(db, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
 
         // Act — 内側充足
         var innerEval = await sut.EvaluateJoinAsync(midId, "inner-fork", CancellationToken.None);
@@ -161,7 +161,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         await SeedBranchAsync(db.Options, outerId, midId, "outer-fork", "OuterJoin", "InnerFork", now);
         await SeedBranchAsync(db.Options, midId, leafId, "inner-fork", "InnerJoin", "InnerA", now);
 
-        var sut = CreateSut(db, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
 
         // Act
         var ids = await sut.ListDescendantExecutionIdsAsync(outerId, CancellationToken.None);
@@ -188,7 +188,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         await SeedExecutionAsync(db.Options, childId, definitionId, definitionVersionId, now);
         await SeedBranchAsync(db.Options, parentId, childId, "fork-node-1", "Join1", "A", now);
 
-        var sut = CreateSut(db, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
 
         // Act
         var pending = await sut.HasPendingPhysicalJoinBranchesAsync(parentId, CancellationToken.None);
@@ -213,7 +213,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         await SeedBranchAsync(db.Options, parentId, childId, "fork-node-1", "Join1", "A", now);
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Completed, """{"ok":true}""", now.AddSeconds(1));
 
-        var sut = CreateSut(db, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
 
         // Act
         var pending = await sut.HasPendingPhysicalJoinBranchesAsync(parentId, CancellationToken.None);
@@ -223,18 +223,18 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
     }
 
     private static ForkChildExecutionCoordinator CreateSut(
-        InMemoryTestDatabase db,
+        IDbContextFactory<CoreDbContext> dbFactory,
         IExecutionWorkQueue workQueue,
         ForkChildExpansionOptions options,
         IExecutionBranchRepository? branches = null)
     {
-        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var uowFactory = new TestCoreUnitOfWorkFactory(dbFactory);
         var executor = new TestCoreTransactionExecutor(uowFactory);
         return new ForkChildExecutionCoordinator(
             executor,
             new ExecutionRepository(),
             branches ?? new ExecutionBranchRepository(),
-            new ExecutionWaitRepository(db.Factory, new DefaultIdGenerator()),
+            new ExecutionWaitRepository(dbFactory, new DefaultIdGenerator()),
             workQueue,
             new GuidIdGenerator(),
             new StubDisplayIdWrites(),
@@ -295,6 +295,13 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         await using var ctx = new CoreDbContext(options);
         if (await ctx.Executions.AnyAsync(x => x.ExecutionId == executionId))
             return;
+
+        if (!await ctx.Definitions.IgnoreQueryFilters().AnyAsync(x => x.DefinitionId == definitionId))
+        {
+            var project = ProjectTestData.AddDefaultProject(ctx, TestTenantIds.T1TenantId, "t1");
+            DefinitionTestData.AddDefinitionWithVersion(
+                ctx, TestTenantIds.T1TenantId, definitionId, "wf-nest", project.ProjectId, versionId: definitionVersionId);
+        }
 
         ctx.Executions.Add(new ExecutionRow
         {

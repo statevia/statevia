@@ -19,7 +19,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
     public async Task NotifyChildTerminalAsync_UpdatesBranchAndEnqueuesParentResume()
     {
         // Arrange
-        using var db = new InMemoryTestDatabase();
+        using var db = new SqliteTestDatabase();
         var parentId = Guid.NewGuid();
         var childA = Guid.NewGuid();
         var childB = Guid.NewGuid();
@@ -27,7 +27,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await SeedParentAndBranchesAsync(db.Options, parentId, childA, childB, now);
 
         var workQueue = new CapturingWorkQueue();
-        var sut = CreateSut(db, workQueue);
+        var sut = CreateSut(db.Factory, workQueue);
 
         // Act
         var signaled = await sut.NotifyChildTerminalAsync(
@@ -68,7 +68,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Completed, """{"a":true}""", """{"A":{"output":1}}""", """{"shared":"first"}""", now.AddSeconds(1));
         await MarkBranchAsync(db.Options, parentId, "B", ExecutionBranchStatuses.Completed, """{"b":true}""", """{"B":{"output":2},"A":{"output":99}}""", """{"shared":"second"}""", now.AddSeconds(2));
 
-        var sut = CreateSut(db, new CapturingWorkQueue());
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue());
 
         // Act
         var evaluation = await sut.EvaluateJoinAsync(parentId, "fork-node-1", CancellationToken.None);
@@ -103,7 +103,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await SeedParentAndBranchesAsync(db.Options, parentId, childA, childB, now);
         await MarkBranchAsync(db.Options, parentId, "B", ExecutionBranchStatuses.Completed, null, null, SerializeBranchVarWrites("$.vars.order.total", 100), now.AddSeconds(2));
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Completed, null, null, SerializeBranchVarWrites("$.vars.order.status", "charged"), now.AddSeconds(1));
-        var sut = CreateSut(db, new CapturingWorkQueue());
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue());
 
         // Act
         var evaluation = await sut.EvaluateJoinAsync(parentId, "fork-node-1", CancellationToken.None);
@@ -132,7 +132,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await SeedParentAndBranchesAsync(db.Options, parentId, childA, childB, now);
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Failed, null, null, null, now);
 
-        var sut = CreateSut(db, new CapturingWorkQueue());
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue());
 
         // Act
         var evaluation = await sut.EvaluateJoinAsync(parentId, "fork-node-1", CancellationToken.None);
@@ -160,7 +160,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Cancelled, null, null, null, now);
         await MarkBranchAsync(db.Options, parentId, "B", ExecutionBranchStatuses.Failed, null, null, null, now.AddSeconds(1));
 
-        var sut = CreateSut(db, new CapturingWorkQueue());
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue());
 
         // Act
         var evaluation = await sut.EvaluateJoinAsync(parentId, "fork-node-1", CancellationToken.None);
@@ -183,7 +183,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await SeedParentAndBranchesAsync(db.Options, parentId, childA, childB, now);
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Cancelled, null, null, null, now);
 
-        var sut = CreateSut(db, new CapturingWorkQueue());
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue());
 
         // Act
         var evaluation = await sut.EvaluateJoinAsync(parentId, "fork-node-1", CancellationToken.None);
@@ -206,7 +206,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         await SeedParentAndBranchesAsync(db.Options, parentId, childA, childB, now);
         await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Completed, "{}", null, null, now);
 
-        var sut = CreateSut(db, new CapturingWorkQueue());
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue());
 
         // Act
         var evaluation = await sut.EvaluateJoinAsync(parentId, "fork-node-1", CancellationToken.None);
@@ -215,15 +215,17 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         Assert.Equal(ForkJoinEvaluationKind.Waiting, evaluation.Kind);
     }
 
-    private static ForkChildExecutionCoordinator CreateSut(InMemoryTestDatabase db, IExecutionWorkQueue workQueue)
+    private static ForkChildExecutionCoordinator CreateSut(
+        IDbContextFactory<CoreDbContext> dbFactory,
+        IExecutionWorkQueue workQueue)
     {
-        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var uowFactory = new TestCoreUnitOfWorkFactory(dbFactory);
         var executor = new TestCoreTransactionExecutor(uowFactory);
         return new ForkChildExecutionCoordinator(
             executor,
             new ExecutionRepository(),
             new ExecutionBranchRepository(),
-            new ExecutionWaitRepository(db.Factory, new DefaultIdGenerator()),
+            new ExecutionWaitRepository(dbFactory, new DefaultIdGenerator()),
             workQueue,
             new GuidIdGenerator(),
             new StubDisplayIdWrites(),
@@ -243,6 +245,9 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         var tenantId = TestTenantIds.T1TenantId;
         var definitionId = Guid.NewGuid();
         var definitionVersionId = Guid.NewGuid();
+        var project = ProjectTestData.AddDefaultProject(db, tenantId, "t1");
+        DefinitionTestData.AddDefinitionWithVersion(
+            db, tenantId, definitionId, "wf-join", project.ProjectId, versionId: definitionVersionId);
         db.Executions.Add(new ExecutionRow
         {
             ExecutionId = parentId,

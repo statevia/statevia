@@ -116,13 +116,11 @@ public sealed class ExecutionBranchRepositoryTests
     public async Task TryUpdateStatusAsync_UpdatesMatchingRow()
     {
         // Arrange
-        using var db = new InMemoryTestDatabase();
+        using var db = new SqliteTestDatabase();
         var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
         var repo = new ExecutionBranchRepository();
-        var parentId = Guid.NewGuid();
-        var childId = Guid.NewGuid();
         var now = DateTime.UtcNow;
-        await SeedExecutionsAsync(db.Options, now, parentId, childId);
+        var (parentId, childId) = await SeedParentAndChildAsync(db, now);
 
         await using (var uow1 = await uowFactory.CreateAsync())
         {
@@ -156,6 +154,102 @@ public sealed class ExecutionBranchRepositoryTests
         Assert.Equal(ExecutionBranchStatuses.Completed, row.Status);
         Assert.Equal("""{"ok":true}""", row.OutputJson);
         Assert.Equal(updatedAt, row.UpdatedAt);
+    }
+
+    /// <summary>
+    /// 終端の枝は、別の終端で上書きせず false を返し、output・states・vars・updated_at も変えない。
+    /// </summary>
+    [Theory]
+    [InlineData(ExecutionBranchStatuses.Completed, ExecutionBranchStatuses.Cancelled)]
+    [InlineData(ExecutionBranchStatuses.Failed, ExecutionBranchStatuses.Completed)]
+    [InlineData(ExecutionBranchStatuses.Cancelled, ExecutionBranchStatuses.Failed)]
+    public async Task TryUpdateStatusAsync_WhenAlreadyTerminal_ReturnsFalseWithoutOverwriting(
+        string currentStatus,
+        string newStatus)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionBranchRepository();
+        var now = DateTime.UtcNow;
+        var (parentId, childId) = await SeedParentAndChildAsync(db, now);
+        await using (var setup = new CoreDbContext(db.Options))
+        {
+            var branch = CreateBranch(parentId, childId, "n1", "Join1", "A", now);
+            branch.Status = currentStatus;
+            branch.OutputJson = """{"first":true}""";
+            setup.ExecutionBranches.Add(branch);
+            await setup.SaveChangesAsync();
+        }
+
+        // Act
+        bool updated;
+        await using (var uow = await uowFactory.CreateAsync())
+        {
+            updated = await repo.TryUpdateStatusAsync(
+                uow,
+                parentId,
+                "n1",
+                "A",
+                new ExecutionBranchStatusUpdate(newStatus, now.AddMinutes(1), """{"second":true}""", "{}", "{}"),
+                CancellationToken.None);
+            await uow.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Assert
+        Assert.False(updated);
+        await using var verify = new CoreDbContext(db.Options);
+        var row = await verify.ExecutionBranches.SingleAsync();
+        Assert.Equal(currentStatus, row.Status);
+        Assert.Equal("""{"first":true}""", row.OutputJson);
+        Assert.Null(row.StatesJson);
+        Assert.Null(row.VarsJson);
+        Assert.Equal(now, row.UpdatedAt);
+    }
+
+    /// <summary>output・states・vars を渡さない更新は、状態と updated_at だけを書き、それらの値を残す。</summary>
+    [Fact]
+    public async Task TryUpdateStatusAsync_WhenPayloadsAreNull_KeepsStoredPayloads()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionBranchRepository();
+        var now = DateTime.UtcNow;
+        var (parentId, childId) = await SeedParentAndChildAsync(db, now);
+        await using (var setup = new CoreDbContext(db.Options))
+        {
+            var branch = CreateBranch(parentId, childId, "n1", "Join1", "A", now);
+            branch.OutputJson = """{"o":1}""";
+            branch.StatesJson = """{"s":1}""";
+            branch.VarsJson = """{"v":1}""";
+            setup.ExecutionBranches.Add(branch);
+            await setup.SaveChangesAsync();
+        }
+
+        // Act
+        bool updated;
+        await using (var uow = await uowFactory.CreateAsync())
+        {
+            updated = await repo.TryUpdateStatusAsync(
+                uow,
+                parentId,
+                "n1",
+                "A",
+                new ExecutionBranchStatusUpdate(ExecutionBranchStatuses.Cancelled, now.AddMinutes(1), OutputJson: null),
+                CancellationToken.None);
+            await uow.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Assert
+        Assert.True(updated);
+        await using var verify = new CoreDbContext(db.Options);
+        var row = await verify.ExecutionBranches.SingleAsync();
+        Assert.Equal(ExecutionBranchStatuses.Cancelled, row.Status);
+        Assert.Equal(
+            ("""{"o":1}""", """{"s":1}""", """{"v":1}"""),
+            (row.OutputJson, row.StatesJson, row.VarsJson));
+        Assert.Equal(now.AddMinutes(1), row.UpdatedAt);
     }
 
     /// <summary>GetByChildExecutionIdAsync は子 ID で取得する。</summary>
@@ -232,5 +326,34 @@ public sealed class ExecutionBranchRepositoryTests
         }
 
         await ctx.SaveChangesAsync();
+    }
+
+    /// <summary>外部キーを確かめる SQLite に、定義・版つきで親と子の実行を入れる。</summary>
+    /// <param name="db">テスト用 DB。</param>
+    /// <param name="now">開始・更新の時刻。</param>
+    /// <returns>親と子の実行 ID。</returns>
+    private static async Task<(Guid ParentId, Guid ChildId)> SeedParentAndChildAsync(SqliteTestDatabase db, DateTime now)
+    {
+        var tenantId = TestTenantIds.T1TenantId;
+        var (definitionId, versionId, projectId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (parentId, childId) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var ctx = db.Factory.CreateDbContext();
+        ProjectTestData.AddDefaultProject(ctx, tenantId, "t1", projectId);
+        DefinitionTestData.AddDefinitionWithVersion(
+            ctx, tenantId, definitionId, "wf-branch-repo", projectId, versionId: versionId);
+        ctx.Executions.AddRange(new[] { parentId, childId }.Select(id => new ExecutionRow
+        {
+            ExecutionId = id,
+            TenantId = tenantId,
+            DefinitionId = definitionId,
+            DefinitionVersionId = versionId,
+            Status = "Running",
+            StartedAt = now,
+            UpdatedAt = now,
+            CancelRequested = false,
+            RestartLost = false
+        }));
+        await ctx.SaveChangesAsync();
+        return (parentId, childId);
     }
 }
