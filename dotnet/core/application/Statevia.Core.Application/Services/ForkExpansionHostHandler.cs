@@ -11,6 +11,18 @@ namespace Statevia.Core.Application.Services;
 /// <para>展開が上限まで失敗したときは、展開の処理が親を Failed にしてある。checkpoint を保存すると、Engine に残る Running の断面を投影へ書き、
 /// Failed を上書きして親を取り残すので、保存せずに Unload だけする。所有の解放は、Unload を見て終わる Worker のセッションが行う。</para>
 /// </remarks>
+/// <param name="executor">Core のトランザクション実行。</param>
+/// <param name="executions">親 execution の読み取り。</param>
+/// <param name="definitions">親が使う定義の版の読み取り。</param>
+/// <param name="compiler">保存済みの版からのコンパイル済み定義の復元。</param>
+/// <param name="coordinator">子 execution の作成と、上限まで失敗した親の後始末。</param>
+/// <param name="executionService">展開に成功した親の checkpoint 保存と Unload。</param>
+/// <param name="engine">展開に失敗した親の Unload。</param>
+/// <param name="logger">構造化ログ。</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Major Code Smell",
+    "S107:Methods should not have too many parameters",
+    Justification = "DI による明示的コンストラクタ注入。")]
 public sealed class ForkExpansionHostHandler(
     ICoreTransactionExecutor executor,
     IExecutionRepository executions,
