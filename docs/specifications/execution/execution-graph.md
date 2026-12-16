@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5 |
-| 更新日 | 2026-12-09 |
+| Version | 1.6 |
+| 更新日 | 2026-12-16 |
 | 関連 | [api-http.md](../api-http.md), [concepts/execution-model.md](../../concepts/execution-model.md), [fork-join.md](fork-join.md) |
 
 ---
+
+**Version 1.6（2026-12-16）**: `attempt` の説明を、実装に合わせて State ごとの通算の回数に直した。値は変わらない。
 
 **Version 1.5（2026-12-09）**: 公開コードに `execution.interrupted`（実行を動かしていたプロセスが止まり、続きから再開できなかった）を足した。Action の失敗ではないコードがあることに合わせて、§4.1 の補足を直した。
 
@@ -108,7 +110,7 @@
 | `output` | `any \| null` | 任意 | 状態出力。`object` としてシリアライズ |
 | `failure` | `NodeFailure` | 任意 | `fact` が `Failed` のときの失敗理由（[§4.1](#41-failure-契約nodefailure)）。値が無いときはキー自体を出さない（`null` は出さない） |
 | `input` | `any \| null` | 任意 | 当該状態実行に渡された入力（説明責任・Join 合成入力の記録に利用） |
-| `attempt` | `number` | 必須 | 試行回数（現行実装では主に `1`） |
+| `attempt` | `number` | 必須 | 同じ実行の中で、この `nodeName` の State に到達した通算の回数（`1` 始まり）。ループなどで同じ State に新たに到達するたびに 1 増える。失敗した Action の再試行の回数ではない |
 | `workerId` | `string \| null` | 任意 | ワーカー識別子。現行では未指定時に `nodeId` と同値が入ることがある。親グラフの **合成表示**では、分岐を実行した子グラフの `workerId` を引き継ぐ |
 | `waitKey` | `string \| null` | 任意 | 単一イベント Wait の互換キー（`allowedEvents` が 1 件のときそのイベント名。複数イベント時は `null`） |
 | `allowedEvents` | `string[] \| null` | 任意 | Wait ノードの許可イベント名一覧（`WaitEventRouteTable` のキー）。非 Wait では `null` |

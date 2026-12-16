@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Future |
-| Version | 1.0 |
-| 更新日 | 2026-09-01 |
+| Version | 1.1 |
+| 更新日 | 2026-12-16 |
 | 関連 | [../specifications/ui/push-api.md](../specifications/ui/push-api.md), [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/platform/execution-security-snapshot.md](../specifications/platform/execution-security-snapshot.md) |
 
 ---
@@ -21,9 +21,9 @@
 
 導入するときは [push-api.md](../specifications/ui/push-api.md) と [data-integration.md](../specifications/data-integration.md) を現行契約として更新する。
 
-## 投影キューとバッチ再送（未実装）
+## バッチ再送（未実装）
 
-ノード完了ごとの投影デバウンス、有界キュー、案 C の `batchId` 再送は未実装。現行は HTTP コマンド経路の同一トランザクション更新と、実装済みの投影キュー（テナント文脈付き）に従う。
+`batchId` による再送は未実装。ノード完了ごとの投影のデバウンスと有界の投影キューは実装済みで、現行の契約は [data-integration.md](../specifications/data-integration.md) §3.3 にある。
 
 ## Execution Security Snapshot の先
 

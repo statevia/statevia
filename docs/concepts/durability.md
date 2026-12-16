@@ -3,13 +3,15 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.10.1 |
+| Version | 1.10.2 |
 | 更新日 | 2026-12-16 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
 
-**Version 1.10.1（2026-12-16）**: 開始前の実行を `Cancelled` か `Failed` にするときも、所有を確かめるようにした。確かめていなかったので、所有を失った Worker が、ほかの Worker の進めた実行を終端にしうる不具合があった。
+**Version 1.10.2（2026-12-16）**: 開始前の実行を `Cancelled` か `Failed` にするときも、所有を確かめるようにした。確かめていなかったので、所有を失った Worker が、ほかの Worker の進めた実行を終端にしうる不具合があった。
+
+**Version 1.10.1（2026-12-16）**: Start のトランザクションに含まれるものを、実装に合わせて直した（カーソルと wait は受理の時点では書かない。work item の追加が含まれる）。挙動は変わらない。
 
 **Version 1.10.0（2026-12-14）**: 分岐の合流の後の Action の途中で止まった親を、引き継いだ Worker が合流からやり直すようにした。合流の後に実行が残る既知の制約を外した。
 
@@ -46,7 +48,7 @@ in-process の `GetSnapshot` はデバッグやコールバック経路向けで
 
 ## 開始とミューテーション
 
-**Start** は ReadCommitted の 1 トランザクションで executions・スナップショット・カーソル・wait・event_store（と必要なら command_dedup）をまとめて commit します。HTTP が受理したあと Worker が queued Start を処理します。再 claim 時に非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しません（開始をやり直すと、最初の待機までの Action がもう一度動くため）。空グラフかつ checkpoint なしなら Start します。非空 graph で、正当な checkpoint が無く、同一プロセスにも載っておらず、完了済みの待機のノードも無い実行は、最初の待機より前でプロセスが止まった実行として `Failed` にします（次節）。それ以外は Complete のみです。
+**Start** の受理は、ReadCommitted の 1 トランザクションで executions・空のグラフのスナップショット・event_store の `WorkflowStarted`・開始の work item（と必要なら command_dedup）をまとめて commit します。カーソルと wait はこの時点では書かず、受理のあと Worker が queued Start を処理して、グラフと一緒に書きます（durable Wait が無ければ書きません）。再 claim 時に非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しません（開始をやり直すと、最初の待機までの Action がもう一度動くため）。空グラフかつ checkpoint なしなら Start します。非空 graph で、正当な checkpoint が無く、同一プロセスにも載っておらず、完了済みの待機のノードも無い実行は、最初の待機より前でプロセスが止まった実行として `Failed` にします（次節）。それ以外は Complete のみです。
 
 **Cancel / Publish** 等は受信記録（tx1）と Serializable リトライ付きの投影更新（tx2）に分かれる経路があります。詳細な順序とフィールドは Specification を参照してください。
 
