@@ -338,6 +338,18 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             // 載せている実行は、その実行の処理のほうが手放す。ここでは Cancel の work item だけを返す。
             await AbandonForDrainAsync(item, queue, ownedExecutions: null, tenantId).ConfigureAwait(false);
         }
+        catch (ExecutionOwnershipLostException)
+        {
+            // 失敗に数えると、上限に達したときに Cancel を適用せずに Complete してしまう。
+            // ローカルの所有と Engine は、その実行を処理しているスロットが heartbeat の失敗で捨てる。
+            logger.WorkItemOwnershipLost(item.WorkItemId, item.ExecutionId, tenantId);
+            await queue.ReleaseWithoutCountingAttemptAsync(
+                    item.WorkItemId,
+                    _leaseOwner,
+                    DateTime.UtcNow.Add(RetryDelay),
+                    abortToken)
+                .ConfigureAwait(false);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await HandleProcessFailureAsync(
@@ -687,7 +699,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     /// </summary>
     /// <remarks>
     /// 書き込みのトランザクションはロールバック済み。work item の lease はまだ持っているので、所有を取れなかったときと同じく、
-    /// <see cref="RetryDelay"/> の後に取り直せるように戻す。work item の処理の中だけでなく、失敗の印を付けるときと、
+    /// <see cref="RetryDelay"/> の後に取り直せるように戻す。work item の処理の中だけでなく、失敗を記録するときと、
     /// 割り込んだ Cancel をやり直すときにも使う。呼び出し側がテナントの文脈を設定してから呼ぶ。
     /// </remarks>
     /// <returns>所有セッションはもう無いので、常に <see langword="false"/>。</returns>
@@ -819,9 +831,9 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     /// 恒久失敗または試行上限なら Complete（Start / Resume は Failed）。それ以外は Release。
     /// </summary>
     /// <remarks>
-    /// 上限・恒久の失敗の印（<c>MarkUnclassifiedAttemptLimitAsync</c> / <c>MarkUnstartedPermanentFailureAsync</c>）はテナントの文脈を要るので、
-    /// 呼び出し側が文脈を設定してから呼ぶ。文脈が無いと印の処理が例外になり、Complete まで届かず、lease が切れるたびに取り直され続ける。
-    /// 印を付けるときに所有を失っていたら、別の Worker が実行を進めているので、元の失敗を記録したうえで、Complete せずに数えずに戻す。
+    /// 上限・恒久の失敗の記録（<c>MarkUnclassifiedAttemptLimitAsync</c> / <c>MarkUnstartedPermanentFailureAsync</c>）はテナントの文脈を要るので、
+    /// 呼び出し側が文脈を設定してから呼ぶ。文脈が無いと記録の処理が例外になり、Complete まで届かず、lease が切れるたびに取り直され続ける。
+    /// 記録するときに所有を失っていたら、別の Worker が実行を進めているので、元の失敗をログに残したうえで、Complete せずに数えずに戻す。
     /// </remarks>
     /// <returns>所有セッションを finally で終了すべきとき <see langword="true"/>。所有を失っていて手放したとき <see langword="false"/>。</returns>
     private async Task<bool> HandleProcessFailureAsync(

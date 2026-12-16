@@ -4424,7 +4424,7 @@ public sealed class ExecutionServiceTests
         using var sqlite = new SqliteTestDatabase();
         var coordinator = new FakeForkChildCoordinator();
         var scenario = BuildUnstartedCancelScenario(sqlite, coordinator);
-        // 入口で読んだ行（Running）を古いまま残し、DB の行だけが終端になった場面にする。
+        // 入口で読んだ実行行（Running）を古いまま残し、DB の実行行だけが終端になった場面にする。
         scenario.Executions.BeforeLock = row => scenario.Executions.ByIdResult = new ExecutionRow
         {
             ExecutionId = row.ExecutionId,
@@ -8272,6 +8272,60 @@ public sealed class ExecutionServiceTests
 
         // Assert
         AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を失った Worker は、載荷済みの実行にも restartLost を付けない（ほかの Worker が進めている実行にフラグを立てない）。</summary>
+    [Fact]
+    public async Task MarkUnclassifiedAttemptLimitAsync_WhenHydratedButOwnershipLost_DoesNotMarkRestartLost()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        Assert.Equal(0, scenario.Executions.MarkRestartLostCalls);
+    }
+
+    /// <summary>失敗を記録する直前に実行が終端になっていたら、終端を Failed で上書きしない。</summary>
+    /// <param name="permanent">恒久の失敗なら true。試行の上限なら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MarkFailure_WhenTerminalBeforeLock_DoesNotOverwrite(bool permanent)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+        scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Cancelled;
+
+        // Act
+        await (permanent
+            ? scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None)
+            : scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>開始前の Failed は cancel_requested を書かない（読んだ後に受け付けた Cancel のフラグを消さない）。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_DoesNotWriteCancelRequested()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+
+        // Act
+        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Null(Assert.Single(scenario.Executions.Updates).CancelRequested);
     }
 
     /// <summary>所有を失った Worker が中断した実行を取り直しても、checkpoint の削除と親・子への通知の前に例外になる。</summary>

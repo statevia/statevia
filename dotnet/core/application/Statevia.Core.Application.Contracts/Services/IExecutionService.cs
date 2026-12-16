@@ -51,7 +51,7 @@ public interface IExecutionService
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>更新完了を表すタスク。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">未載荷の実行を Failed にするときに、所有を失っていたとき。</exception>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
     Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct) =>
         Task.CompletedTask;
 

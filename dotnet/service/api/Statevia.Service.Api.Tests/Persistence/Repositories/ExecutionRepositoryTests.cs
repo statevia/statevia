@@ -860,7 +860,7 @@ public sealed class ExecutionRepositoryTests
     }
 
     /// <summary>
-    /// 終端でない実行の行だけをロックする。Cancel を受け付け済みでもロックし、status・cancel_requested・updated_at を変えない。
+    /// 終端でない実行行だけをロックする。Cancel を受け付け済みでもロックし、status・cancel_requested・updated_at を変えない。
     /// </summary>
     [Theory]
     [InlineData("Running", false, true)]
@@ -904,7 +904,7 @@ public sealed class ExecutionRepositoryTests
         Assert.Equal((status, cancelRequested, updatedAt), (after.Status, after.CancelRequested, after.UpdatedAt));
     }
 
-    /// <summary>Cancel の受け付けの印だけを付け、status と実行グラフは、終端でも実行中でも変えない。</summary>
+    /// <summary>Cancel の受け付けのフラグだけを立て、status と実行グラフは、終端でも実行中でも変えない。</summary>
     [Theory]
     [InlineData("Running")]
     [InlineData("Completed")]
@@ -944,7 +944,7 @@ public sealed class ExecutionRepositoryTests
         Assert.Equal(updatedAtBefore, snapshot.UpdatedAt);
     }
 
-    /// <summary>実行の行が無ければロックできない。</summary>
+    /// <summary>実行行が無ければロックできない。</summary>
     [Fact]
     public async Task TryLockActiveAsync_WhenExecutionMissing_ReturnsFalse()
     {

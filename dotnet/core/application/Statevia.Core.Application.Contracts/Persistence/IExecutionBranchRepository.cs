@@ -65,7 +65,7 @@ public interface IExecutionBranchRepository
     /// </summary>
     /// <remarks>
     /// <para>Running の条件を UPDATE の 1 文に含めるので、枝を読んでから更新するまでの間に別のトランザクションが枝を終端にしても、先に書かれた終端が残る。</para>
-    /// <para>UPDATE はこの呼び出しで実行し、<c>SaveChangesAsync</c> を待たない。同じ Unit of Work で追跡している枝の行には反映しない。</para>
+    /// <para>UPDATE はこの呼び出しで実行し、<c>SaveChangesAsync</c> を待たない。同じ Unit of Work で追跡している枝行には反映しない。</para>
     /// <para>output / states / vars に null を渡すと、保存済みの値を残す。</para>
     /// </remarks>
     /// <param name="uow">同一トランザクションの Unit of Work。</param>
