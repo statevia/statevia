@@ -643,43 +643,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     {
         if (_ownedRegistry.TryConsumeLocalCancel(item.ExecutionId) && executions is not null)
         {
-            logger.WorkerLocalCancelInterrupt(item.ExecutionId, tenantId);
-            // 打ち切りと重なったら ct は発火済みなので、後片付けの上限に替える。
-            using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
-            var cancelToken = ct.IsCancellationRequested ? cleanupCts.Token : ct;
-            // 割り込んだ Cancel の work item はここに無いので system にする。受け付けた Actor は先の Cancel が残す。
-            try
-            {
-                await executions.CancelAsync(
-                        item.ExecutionId.ToString("D"),
-                        idempotencyKey: null,
-                        CreateWorkerCommandContext(AuditOrigin.System),
-                        cancelToken)
-                    .ConfigureAwait(false);
-            }
-            catch (ArgumentException exception)
-            {
-                // 割り込みの前の Cancel で実行がもう終端になり、Engine から降りていると、ここに来る。することは残っていないので、失敗にしない。
-                // checkpoint が無いときなども同じ例外型なので、終端でなければ失敗として扱う。
-                var status = await executions.TryGetExecutionStatusByExecutionIdAsync(item.ExecutionId, cancelToken)
-                    .ConfigureAwait(false);
-                if (status is null || !ExecutionProjectionStatuses.IsTerminal(status))
-                {
-                    // ここで投げ直すと、ProcessAsync の失敗の処理（記録と Release）を通らない。
-                    return await HandleProcessFailureAsync(item, queue, executions, exception, tenantId, cancelToken)
-                        .ConfigureAwait(false);
-                }
-
-                logger.WorkerLocalCancelAlreadyTerminal(item.ExecutionId, tenantId);
-            }
-            catch (ExecutionOwnershipLostException)
-            {
-                return await HandleOwnershipLostAsync(item, queue, executions, tenantId, cancelToken)
-                    .ConfigureAwait(false);
-            }
-
-            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, cancelToken).ConfigureAwait(false);
-            return true;
+            return await ReapplyInterruptedCancelAsync(item, queue, executions, tenantId, ct).ConfigureAwait(false);
         }
 
         if (drainAborted)
@@ -692,6 +656,57 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         if (executions is not null)
             await executions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
         return false;
+    }
+
+    /// <summary>
+    /// ローカルの Cancel に割り込まれた work item のスロットで、Cancel をもう一度適用してから work item を Complete する。
+    /// </summary>
+    /// <remarks>呼び出し側がテナントの文脈を設定してから呼ぶ。</remarks>
+    /// <returns>所有セッションを finally で終了すべきとき <see langword="true"/>。所有を失っていて手放したとき <see langword="false"/>。</returns>
+    private async Task<bool> ReapplyInterruptedCancelAsync(
+        ExecutionWorkItemRow item,
+        IExecutionWorkQueue queue,
+        IExecutionService executions,
+        Guid? tenantId,
+        CancellationToken ct)
+    {
+        logger.WorkerLocalCancelInterrupt(item.ExecutionId, tenantId);
+        // 打ち切りと重なったら ct は発火済みなので、後片付けの上限に替える。
+        using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
+        var cancelToken = ct.IsCancellationRequested ? cleanupCts.Token : ct;
+        // 割り込んだ Cancel の work item はここに無いので system にする。受け付けた Actor は先の Cancel が残す。
+        try
+        {
+            await executions.CancelAsync(
+                    item.ExecutionId.ToString("D"),
+                    idempotencyKey: null,
+                    CreateWorkerCommandContext(AuditOrigin.System),
+                    cancelToken)
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentException exception)
+        {
+            // 割り込みの前の Cancel で実行がもう終端になり、Engine から降りていると、ここに来る。することは残っていないので、失敗にしない。
+            // checkpoint が無いときなども同じ例外型なので、終端でなければ失敗として扱う。
+            var status = await executions.TryGetExecutionStatusByExecutionIdAsync(item.ExecutionId, cancelToken)
+                .ConfigureAwait(false);
+            if (status is null || !ExecutionProjectionStatuses.IsTerminal(status))
+            {
+                // ここで投げ直すと、ProcessAsync の失敗の処理（記録と Release）を通らない。
+                return await HandleProcessFailureAsync(item, queue, executions, exception, tenantId, cancelToken)
+                    .ConfigureAwait(false);
+            }
+
+            logger.WorkerLocalCancelAlreadyTerminal(item.ExecutionId, tenantId);
+        }
+        catch (ExecutionOwnershipLostException)
+        {
+            return await HandleOwnershipLostAsync(item, queue, executions, tenantId, cancelToken)
+                .ConfigureAwait(false);
+        }
+
+        await queue.CompleteAsync(item.WorkItemId, _leaseOwner, cancelToken).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>

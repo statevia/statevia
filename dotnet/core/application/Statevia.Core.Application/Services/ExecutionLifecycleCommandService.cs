@@ -697,11 +697,7 @@ internal sealed class ExecutionLifecycleCommandService(
         if (uuid is null)
             throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
 
-        var execution = await executor.ExecuteReadOnlyAsync(
-            (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, uuid.Value, innerCt),
-            ct).ConfigureAwait(false);
-        if (execution is null)
-            throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
+        var execution = await GetRequiredExecutionAsync(tenantId, uuid.Value, ct).ConfigureAwait(false);
 
         await authorization.EnsureExecutionMutationWriteAsync(execution, ct).ConfigureAwait(false);
         await authorization.EnsureCanMutateOnExecutionProjectAsync(tenantId, execution.DefinitionId, ct)
@@ -749,11 +745,7 @@ internal sealed class ExecutionLifecycleCommandService(
         if (unstartedCancel == UnstartedCancelOutcome.NoLongerUnstarted)
         {
             // 入口で読んだ実行行は古い。終端になっていたら、入口で終端と読めた場合と同じ扱いにするために読み直す。
-            execution = await executor.ExecuteReadOnlyAsync(
-                    (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, uuid.Value, innerCt),
-                    ct)
-                .ConfigureAwait(false)
-                ?? throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
+            execution = await GetRequiredExecutionAsync(tenantId, uuid.Value, ct).ConfigureAwait(false);
         }
 
         await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
@@ -852,6 +844,19 @@ internal sealed class ExecutionLifecycleCommandService(
             },
             ct).ConfigureAwait(false);
     }
+
+    /// <summary>テナントの実行を読む。無ければ例外にする。</summary>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>実行行。</returns>
+    /// <exception cref="NotFoundException">テナントにその実行が無いとき。</exception>
+    private async Task<ExecutionRow> GetRequiredExecutionAsync(Guid tenantId, Guid executionId, CancellationToken ct) =>
+        await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, executionId, innerCt),
+                ct)
+            .ConfigureAwait(false)
+        ?? throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
 
     /// <summary>
     /// 実行に Cancel 受け付けのフラグを立てて Cancel work item を enqueue し、任意で command_dedup を保存する。
