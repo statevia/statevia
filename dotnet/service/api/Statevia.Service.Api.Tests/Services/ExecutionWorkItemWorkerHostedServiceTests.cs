@@ -335,7 +335,109 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
     }
 
-    /// <summary>試行の上限の印は、テナントの文脈を設定し直してから付ける（文脈が無いと印の処理が失敗し、Complete に届かない）。</summary>
+    /// <summary>
+    /// 失敗を記録するときに所有を失っていたら、work item を Complete せず、試行に数えずに戻し、ローカルの所有を捨てる。
+    /// 恒久の失敗と試行の上限のどちらでも同じに扱う。
+    /// </summary>
+    /// <param name="permanent">恒久の失敗なら true。未分類の例外で試行の上限に達したなら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_WhenOwnershipLostWhileMarkingFailure_ReleasesWithoutCounting(bool permanent)
+    {
+        // Arrange
+        var item = NewStartItem();
+        item.Attempts = 20;
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var executions = new RecordingExecutionService
+        {
+            ExecuteQueuedStartException = new InvalidOperationException(
+                permanent ? WorkItemFailureClassifier.StoredDefinitionVersionInvalidMessage : "transient host error"),
+            MarkFailureException = new ExecutionOwnershipLostException()
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, executions.MarkUnstartedPermanentFailureCalls + executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(1, executions.AbandonCalls);
+        Assert.Equal(0, executions.EndOwnedSessionCalls);
+    }
+
+    /// <summary>
+    /// 載せている実行への Cancel で所有を失っていたら、試行の上限でも Cancel の work item を Complete せず、試行に数えずに戻す。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenLocalCancelLosesOwnership_ReleasesCancelWithoutCounting()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = gate,
+            CancelException = new ExecutionOwnershipLostException()
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        var cancel = NewCancelItem(start.ExecutionId);
+        cancel.Attempts = 20;
+
+        // Act
+        queue.ItemsToClaim = [start, cancel];
+        await WaitUntilAsync(
+            () => queue.ReleaseWithoutCountingAttemptCallCount > 0 || queue.CompleteCallCount > 0,
+            TimeSpan.FromSeconds(5));
+        var completedBeforeStartFinished = queue.CompleteCallCount;
+        gate.SetResult();
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(0, completedBeforeStartFinished);
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+    }
+
+    /// <summary>割り込まれた側の 2 回目の Cancel で所有を失っていたら、Start の work item を試行に数えずに戻し、ローカルの所有を捨てる。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenInterruptedCancelLosesOwnership_ReleasesWithoutCounting()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var executions = new RecordingExecutionService
+        {
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            CancelExceptionAfterFirst = new ExecutionOwnershipLostException()
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        queue.ItemsToClaim = [start, NewCancelItem(start.ExecutionId)];
+        await WaitUntilAsync(() => queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert: Complete されたのは Cancel の work item だけ。
+        Assert.Equal(2, executions.CancelCalls);
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(1, executions.AbandonCalls);
+        Assert.Equal(0, executions.EndOwnedSessionCalls);
+    }
+
+    /// <summary>試行の上限の失敗は、テナントの文脈を設定し直してから記録する（文脈が無いと記録の処理が失敗し、Complete に届かない）。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenAttemptLimitReached_MarksWithinTenantContext()
     {
@@ -2309,11 +2411,14 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public int MarkUnstartedPermanentFailureCalls => Volatile.Read(ref _markUnstartedPermanentFailureCalls);
         public int MarkUnclassifiedAttemptLimitCalls => Volatile.Read(ref _markUnclassifiedAttemptLimitCalls);
 
-        /// <summary>設定すると、上限・恒久の失敗の印を付けたときのテナント ID を <see cref="MarkTenantIds"/> に残す。</summary>
+        /// <summary>設定すると、上限・恒久の失敗を記録したときのテナント ID を <see cref="MarkTenantIds"/> に残す。</summary>
         public ITenantContextAccessor? TenantContext { get; set; }
 
-        /// <summary>上限・恒久の失敗の印を付けたときに見えたテナント ID（文脈が無ければ null）。</summary>
+        /// <summary>上限・恒久の失敗を記録したときに見えたテナント ID（文脈が無ければ null）。</summary>
         public System.Collections.Concurrent.ConcurrentQueue<Guid?> MarkTenantIds { get; } = new();
+
+        /// <summary>設定すると、上限・恒久の失敗の記録がこの例外で失敗する。</summary>
+        public Exception? MarkFailureException { get; set; }
         public Exception? CancelException { get; set; }
 
         /// <summary>設定すると、2 回目以降の CancelAsync がこの例外を投げる。</summary>
@@ -2452,7 +2557,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             Interlocked.Increment(ref _markUnstartedPermanentFailureCalls);
             if (TenantContext is not null)
                 MarkTenantIds.Enqueue(TenantContext.TenantId);
-            return Task.CompletedTask;
+            return MarkFailureException is { } markEx ? Task.FromException(markEx) : Task.CompletedTask;
         }
 
         public Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct)
@@ -2462,7 +2567,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             Interlocked.Increment(ref _markUnclassifiedAttemptLimitCalls);
             if (TenantContext is not null)
                 MarkTenantIds.Enqueue(TenantContext.TenantId);
-            return Task.CompletedTask;
+            return MarkFailureException is { } markEx ? Task.FromException(markEx) : Task.CompletedTask;
         }
 
         public async Task CancelAsync(

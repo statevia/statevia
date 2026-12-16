@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.10 |
-| 更新日 | 2026-12-14 |
+| Version | 1.11 |
+| 更新日 | 2026-12-16 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.11（2026-12-16）**: 開始前と判定した Cancel が、書き込みの直前に確かめ直すと開始前でなくなっていたので、開始前の終端として書かなかったログ（`30030`、Information）を足す。キーは既存の `ExecutionId` を使う。所有の喪失のログ（`70016`）は、失敗を記録するときと、処理中の実行をキャンセルするときにも出る。
 
 **Version 1.10（2026-12-14）**: 同じプロセスのほかの並列の処理枠が同じ実行を処理中なので、Worker が work item を試行回数に数えずに戻したログ（`70017`、Information）と、そのとき戻せなかったログ（`70018`、Warning）を足す。キーは既存の `WorkItemId` / `ExecutionId` を使う。
 

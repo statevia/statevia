@@ -61,15 +61,20 @@ public interface IExecutionBranchRepository
         CancellationToken ct);
 
     /// <summary>
-    /// 分岐の status / output を更新する。
+    /// Running の枝だけを、渡した状態と output / states / vars に更新する。終端の枝は上書きしない。
     /// </summary>
+    /// <remarks>
+    /// <para>Running の条件を UPDATE の 1 文に含めるので、枝を読んでから更新するまでの間に別のトランザクションが枝を終端にしても、先に書かれた終端が残る。</para>
+    /// <para>UPDATE はこの呼び出しで実行し、<c>SaveChangesAsync</c> を待たない。同じ Unit of Work で追跡している枝行には反映しない。</para>
+    /// <para>output / states / vars に null を渡すと、保存済みの値を残す。</para>
+    /// </remarks>
     /// <param name="uow">同一トランザクションの Unit of Work。</param>
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="forkNodeId">親実行グラフ上の Fork ノード ID。</param>
     /// <param name="branchState">分岐先頭状態名。</param>
     /// <param name="update">status / updatedAt / output の更新内容。</param>
     /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>更新できたとき true。行が無いとき false。</returns>
+    /// <returns>更新できたとき true。行が無いか、枝が Running でないとき false。</returns>
     Task<bool> TryUpdateStatusAsync(
         ICoreUnitOfWork uow,
         Guid parentExecutionId,

@@ -90,6 +90,26 @@ public sealed class ExecutionTenantIdLogMessagesTests
         Assert.Contains(executionId.ToString("D"), line, StringComparison.Ordinal);
     }
 
+    /// <summary>開始前でなくなっていた Cancel のログにテナント UUID が載る。</summary>
+    [Fact]
+    public void UnstartedCancelNoLongerUnstarted_IncludesTenantId()
+    {
+        // Arrange
+        var collector = new LogCollector();
+        using var factory = LoggerFactory.Create(b => b.AddProvider(collector));
+        var logger = factory.CreateLogger<ExecutionService>();
+        var tenantId = TestTenantIds.DefaultTenantId;
+        var executionId = Guid.NewGuid();
+
+        // Act
+        logger.UnstartedCancelNoLongerUnstarted(executionId, tenantId);
+
+        // Assert
+        var line = Assert.Single(collector.Entries);
+        Assert.Contains(tenantId.ToString("D"), line, StringComparison.Ordinal);
+        Assert.Contains(executionId.ToString("D"), line, StringComparison.Ordinal);
+    }
+
     /// <summary>Fork 展開失敗ログにテナント UUID が載る。</summary>
     [Fact]
     public void ForkExpansionAttemptFailed_IncludesTenantId()

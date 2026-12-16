@@ -1,5 +1,9 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Statevia.Core.Application.Contracts;
+using Statevia.Core.Application.Contracts.Services;
+using Statevia.Core.Application.Services;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Scenario.Tests.Infrastructure;
 using Xunit.Abstractions;
@@ -215,6 +219,100 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         Assert.False(locked);
     }
 
+    /// <summary>
+    /// 回復が世代を上げた後に、前の持ち主が開始前の Cancel を適用しようとすると所有の喪失で失敗し、
+    /// 実行の状態・監査イベント・Checkpoint のどれも変わらない。
+    /// </summary>
+    [SkippableFact]
+    public async Task CancelUnstarted_AfterRecoveryBumpsGeneration_IsRejectedWithoutWriting()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(-1), ReleasedGeneration);
+        await BumpGenerationLikeRecoveryAsync(executionId);
+        var before = await ReadCheckpointAsync(executionId);
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(
+            () => CancelAsOwnerAsync(executionId, "worker-a", ReleasedGeneration));
+
+        // Assert
+        var (status, eventTypes) = await ReadExecutionOutcomeAsync(executionId);
+        Assert.Equal("Running", status);
+        Assert.Empty(eventTypes);
+        var after = await ReadCheckpointAsync(executionId);
+        Assert.Equal(before.CheckpointJson, after.CheckpointJson);
+        Assert.Equal(before.OwnerGeneration, after.OwnerGeneration);
+        Assert.Equal(before.UpdatedAt, after.UpdatedAt);
+    }
+
+    /// <summary>
+    /// 世代が一致する持ち主の開始前の Cancel は、実行を Cancelled にし、WorkflowCancelled を書き、Checkpoint を消す
+    /// （前の世代が拒否されるテストが、別の理由で書けていないのではないことを示す）。
+    /// </summary>
+    [SkippableFact]
+    public async Task CancelUnstarted_WhenGenerationMatches_TerminatesExecution()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+
+        // Act
+        await CancelAsOwnerAsync(executionId, "worker-a", ReleasedGeneration);
+
+        // Assert
+        var (status, eventTypes) = await ReadExecutionOutcomeAsync(executionId);
+        Assert.Equal("Cancelled", status);
+        Assert.Equal(["WorkflowCancelled"], eventTypes);
+        await using var db = CreateDbContext();
+        Assert.False(await db.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
+    /// <summary>
+    /// 回復が世代を上げた後に、前の持ち主が開始前の恒久失敗を書こうとすると所有の喪失で失敗し、
+    /// 所有の確認より前に書いた Failed もロールバックされて、実行の状態と Checkpoint が変わらない。
+    /// </summary>
+    [SkippableFact]
+    public async Task MarkUnstartedFailure_AfterRecoveryBumpsGeneration_IsRolledBack()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(-1), ReleasedGeneration);
+        await BumpGenerationLikeRecoveryAsync(executionId);
+        var before = await ReadCheckpointAsync(executionId);
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(
+            () => MarkUnstartedFailureAsOwnerAsync(executionId, "worker-a", ReleasedGeneration));
+
+        // Assert
+        var (status, eventTypes) = await ReadExecutionOutcomeAsync(executionId);
+        Assert.Equal("Running", status);
+        Assert.Empty(eventTypes);
+        var after = await ReadCheckpointAsync(executionId);
+        Assert.Equal(before.CheckpointJson, after.CheckpointJson);
+        Assert.Equal(before.OwnerGeneration, after.OwnerGeneration);
+        Assert.Equal(before.UpdatedAt, after.UpdatedAt);
+    }
+
+    /// <summary>世代が一致する持ち主の開始前の恒久失敗は、実行を Failed にし、Checkpoint を消す。</summary>
+    [SkippableFact]
+    public async Task MarkUnstartedFailure_WhenGenerationMatches_MarksFailed()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+
+        // Act
+        await MarkUnstartedFailureAsOwnerAsync(executionId, "worker-a", ReleasedGeneration);
+
+        // Assert
+        var (status, _) = await ReadExecutionOutcomeAsync(executionId);
+        Assert.Equal("Failed", status);
+        await using var db = CreateDbContext();
+        Assert.False(await db.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
     /// <summary>世代が一致すれば、Checkpoint の保存と lease の延長が 1 文で書かれる。</summary>
     [SkippableFact]
     public async Task TryUpsertRuntimeWithGeneration_WhenGenerationMatches_SavesCheckpointAndLease()
@@ -313,6 +411,78 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
                 updated_at = now()
             WHERE execution_id = {executionId}
             """);
+    }
+
+    /// <summary>指定の Worker と世代の持ち主として、開始前の Cancel を適用する。</summary>
+    private Task CancelAsOwnerAsync(Guid executionId, string workerId, long generation) =>
+        RunAsOwnerAsync(
+            executionId,
+            workerId,
+            generation,
+            executions => executions.CancelAsync(
+                executionId.ToString("D"),
+                idempotencyKey: null,
+                new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+                CancellationToken.None));
+
+    /// <summary>指定の Worker と世代の持ち主として、開始前の恒久失敗を書く。</summary>
+    private Task MarkUnstartedFailureAsOwnerAsync(Guid executionId, string workerId, long generation) =>
+        RunAsOwnerAsync(
+            executionId,
+            workerId,
+            generation,
+            executions => executions.MarkUnstartedPermanentFailureAsync(executionId, CancellationToken.None));
+
+    /// <summary>
+    /// API のプロセス内の所有の登録に、指定の Worker と世代を入れたうえで、Worker の文脈で実行の操作を呼ぶ。
+    /// </summary>
+    /// <remarks>所有を獲得する手順を通らないので、DB の世代が進んだことに気付いていない前の持ち主を作れる。</remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="workerId">持ち主のつもりの Worker の ID。</param>
+    /// <param name="generation">持ち主が知っている世代。</param>
+    /// <param name="operation">呼ぶ操作。</param>
+    private async Task RunAsOwnerAsync(
+        Guid executionId,
+        string workerId,
+        long generation,
+        Func<IExecutionService, Task> operation)
+    {
+        using var scope = Fixture.Factory!.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var tracker = services.GetRequiredService<ExecutionOwnershipTracker>();
+        tracker.Set(executionId, workerId, generation);
+        try
+        {
+            using var context = services.GetRequiredService<ITenantContextAccessor>().SetContext(new TenantContextState(
+                ScenarioTenantIds.DefaultTenantId,
+                "default",
+                PrincipalId: null,
+                TenantLifecycle.Active,
+                new HashSet<string>(StringComparer.Ordinal) { WellKnownPermissionKeys.ExecutionsWrite }));
+            await operation(services.GetRequiredService<IExecutionService>());
+        }
+        finally
+        {
+            tracker.Clear(executionId);
+        }
+    }
+
+    /// <summary>実行の状態と、書かれた監査イベントの種別を読む。</summary>
+    private async Task<(string Status, IReadOnlyList<string> EventTypes)> ReadExecutionOutcomeAsync(Guid executionId)
+    {
+        await using var db = CreateDbContext();
+        var status = await db.Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId)
+            .Select(x => x.Status)
+            .SingleAsync();
+        var eventTypes = await db.EventStore
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId)
+            .OrderBy(x => x.Seq)
+            .Select(x => x.Type)
+            .ToListAsync();
+        return (status, eventTypes);
     }
 
     private static ExecutionCheckpointDocument NewSeed(Guid executionId) =>

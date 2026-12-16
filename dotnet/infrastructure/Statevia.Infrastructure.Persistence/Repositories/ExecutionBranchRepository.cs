@@ -108,27 +108,22 @@ internal sealed class ExecutionBranchRepository : IExecutionBranchRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(branchState);
         ArgumentException.ThrowIfNullOrWhiteSpace(update.Status);
 
-        var row = await uow.GetDb().ExecutionBranches
-            .FirstOrDefaultAsync(
-                x => x.ParentExecutionId == parentExecutionId
-                     && x.ForkNodeId == forkNodeId
-                     && x.BranchState == branchState,
+        var updatedRows = await uow.GetDb().ExecutionBranches
+            .Where(x => x.ParentExecutionId == parentExecutionId
+                && x.ForkNodeId == forkNodeId
+                && x.BranchState == branchState
+                && x.Status == ExecutionBranchStatuses.Running)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.Status, update.Status)
+                    .SetProperty(x => x.UpdatedAt, update.UpdatedAt)
+                    .SetProperty(x => x.OutputJson, x => update.OutputJson ?? x.OutputJson)
+                    .SetProperty(x => x.StatesJson, x => update.StatesJson ?? x.StatesJson)
+                    .SetProperty(x => x.VarsJson, x => update.VarsJson ?? x.VarsJson),
                 ct)
             .ConfigureAwait(false);
 
-        if (row is null)
-            return false;
-
-        row.Status = update.Status;
-        row.UpdatedAt = update.UpdatedAt;
-        if (update.OutputJson is not null)
-            row.OutputJson = update.OutputJson;
-        if (update.StatesJson is not null)
-            row.StatesJson = update.StatesJson;
-        if (update.VarsJson is not null)
-            row.VarsJson = update.VarsJson;
-
-        return true;
+        return updatedRows > 0;
     }
 
     private static void ValidateBranch(ExecutionBranchRow branch)

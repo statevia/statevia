@@ -860,6 +860,108 @@ public sealed class ExecutionRepositoryTests
     }
 
     /// <summary>
+    /// 終端でない実行行だけをロックする。Cancel を受け付け済みでもロックし、status・cancel_requested・updated_at を変えない。
+    /// </summary>
+    [Theory]
+    [InlineData("Running", false, true)]
+    [InlineData("Running", true, true)]
+    [InlineData("Completed", false, false)]
+    [InlineData("Failed", false, false)]
+    [InlineData("Cancelled", true, false)]
+    public async Task TryLockActiveAsync_LocksOnlyNonTerminal_WithoutChangingRow(
+        string status,
+        bool cancelRequested,
+        bool expected)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionRepository();
+        var executionId = Guid.NewGuid();
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson: null);
+        DateTime updatedAt;
+        await using (var setup = new CoreDbContext(db.Options))
+        {
+            var row = await setup.Executions.SingleAsync(x => x.ExecutionId == executionId);
+            row.Status = status;
+            row.CancelRequested = cancelRequested;
+            updatedAt = row.UpdatedAt;
+            await setup.SaveChangesAsync();
+        }
+
+        // Act
+        bool locked;
+        await using (var uow = await uowFactory.CreateAsync())
+        {
+            locked = await repo.TryLockActiveAsync(uow, executionId, CancellationToken.None);
+            await uow.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var after = await verify.Executions.SingleAsync(x => x.ExecutionId == executionId);
+        Assert.Equal(expected, locked);
+        Assert.Equal((status, cancelRequested, updatedAt), (after.Status, after.CancelRequested, after.UpdatedAt));
+    }
+
+    /// <summary>Cancel の受け付けのフラグだけを立て、status と実行グラフは、終端でも実行中でも変えない。</summary>
+    [Theory]
+    [InlineData("Running")]
+    [InlineData("Completed")]
+    public async Task MarkCancelRequestedAsync_KeepsStatusAndGraph(string status)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionRepository();
+        var executionId = Guid.NewGuid();
+        var graphJson = "{\"nodes\":[\"end\"]}";
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson);
+        DateTime updatedAtBefore;
+        await using (var setup = new CoreDbContext(db.Options))
+        {
+            var row = await setup.Executions.SingleAsync(x => x.ExecutionId == executionId);
+            row.Status = status;
+            updatedAtBefore = row.UpdatedAt;
+            await setup.SaveChangesAsync();
+        }
+
+        // Act
+        await using (var uow = await uowFactory.CreateAsync())
+        {
+            await repo.MarkCancelRequestedAsync(uow, executionId, CancellationToken.None);
+            await uow.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var after = await verify.Executions.SingleAsync(x => x.ExecutionId == executionId);
+        var snapshot = await verify.ExecutionGraphSnapshots.SingleAsync(x => x.ExecutionId == executionId);
+        Assert.True(after.CancelRequested);
+        Assert.Equal(status, after.Status);
+        Assert.True(after.UpdatedAt > updatedAtBefore);
+        Assert.Equal(graphJson, snapshot.GraphJson);
+        Assert.Equal(updatedAtBefore, snapshot.UpdatedAt);
+    }
+
+    /// <summary>実行行が無ければロックできない。</summary>
+    [Fact]
+    public async Task TryLockActiveAsync_WhenExecutionMissing_ReturnsFalse()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionRepository();
+
+        // Act
+        await using var uow = await uowFactory.CreateAsync();
+        var locked = await repo.TryLockActiveAsync(uow, Guid.NewGuid(), CancellationToken.None);
+
+        // Assert
+        Assert.False(locked);
+    }
+
+    /// <summary>
     /// ExecuteUpdate 検証用に、定義 FK 付きの実行行と任意の snapshot を投入する。
     /// </summary>
     private static async Task SeedExecutionForSnapshotUpdateAsync(

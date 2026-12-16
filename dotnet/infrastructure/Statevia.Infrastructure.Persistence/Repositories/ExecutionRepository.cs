@@ -195,6 +195,36 @@ internal sealed class ExecutionRepository : IExecutionRepository
     }
 
     /// <inheritdoc />
+    /// <remarks>テナント query filter を無視することと、<c>updated_at</c> を同じ値で書き直すことは
+    /// <see cref="TryLockActiveUncancelledAsync"/> と同じ。</remarks>
+    public async Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var updatedRows = await uow.GetDb().Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId
+                && !TerminalProjectionStatuses.Contains(x.Status))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, x => x.UpdatedAt), ct)
+            .ConfigureAwait(false);
+        return updatedRows > 0;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>テナント query filter を無視して ID 指定で更新する（<see cref="UpdateExecutionAndSnapshotAsync"/> と同じ）。
+    /// テナントの境界は、受け付けの入口がテナントを条件に実行を読んで確かめる。</remarks>
+    public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        return uow.GetDb().Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.CancelRequested, true)
+                    .SetProperty(x => x.UpdatedAt, now),
+                ct);
+    }
+
+    /// <inheritdoc />
     public async Task MarkRestartLostAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
         var row = await uow.GetDb().Executions

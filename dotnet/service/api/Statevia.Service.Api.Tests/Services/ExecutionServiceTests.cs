@@ -599,7 +599,8 @@ public sealed class ExecutionServiceTests
         }
 
         /// <summary>
-        /// 設定すると <see cref="TryLockActiveUncancelledAsync"/> の直前に呼ぶ（判定のあとに Cancel が届いた場面を作る）。
+        /// 設定すると <see cref="TryLockActiveUncancelledAsync"/> と <see cref="TryLockActiveAsync"/> の直前に呼ぶ
+        /// （判定のあとに Cancel が届いた場面や、実行が終端になった場面を作る）。
         /// </summary>
         public Action<ExecutionRow>? BeforeLock { get; set; }
 
@@ -613,6 +614,31 @@ public sealed class ExecutionServiceTests
             BeforeLock?.Invoke(ByIdResult);
             return Task.FromResult(
                 !ByIdResult.CancelRequested && !ExecutionProjectionStatuses.IsTerminal(ByIdResult.Status));
+        }
+
+        public Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+        {
+            _ = uow;
+            _ = ct;
+            if (ByIdResult is null || ByIdResult.ExecutionId != executionId)
+                return Task.FromResult(false);
+
+            BeforeLock?.Invoke(ByIdResult);
+            return Task.FromResult(!ExecutionProjectionStatuses.IsTerminal(ByIdResult.Status));
+        }
+
+        /// <summary><see cref="MarkCancelRequestedAsync"/> に渡された実行 ID。</summary>
+        public List<Guid> CancelRequestedExecutionIds { get; } = [];
+
+        public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+        {
+            _ = uow;
+            _ = ct;
+            CancelRequestedExecutionIds.Add(executionId);
+            if (ByIdResult is not null && ByIdResult.ExecutionId == executionId)
+                ByIdResult.CancelRequested = true;
+
+            return Task.CompletedTask;
         }
     }
 
@@ -4351,6 +4377,115 @@ public sealed class ExecutionServiceTests
         Assert.Empty(coordinator.InTransactionCascadeCancelParentIds);
     }
 
+    /// <summary>所有を持ったままの開始前の Cancel は、書く前に所有を確かめてから Cancelled にする。</summary>
+    [Fact]
+    public async Task CancelAsync_WhenUnstartedAndOwnershipHeld_TerminatesAfterOwnershipCheck()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildUnstartedCancelScenario(sqlite, coordinator: null, isOwned: true);
+
+        // Act
+        await CancelUnstartedAsWorkerAsync(scenario);
+
+        // Assert
+        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, Assert.Single(scenario.Executions.Updates).Status);
+    }
+
+    /// <summary>
+    /// 開始前と判定したあとに所有を失っていたら、別の Worker が進めた実行を上書きせず、
+    /// 実行の状態・監査イベント・checkpoint・枝のどれも書かずに例外を投げる。
+    /// </summary>
+    [Fact]
+    public async Task CancelAsync_WhenUnstartedButOwnershipLost_ThrowsWithoutWriting()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var coordinator = new FakeForkChildCoordinator();
+        var scenario = BuildUnstartedCancelScenario(sqlite, coordinator, isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => CancelUnstartedAsWorkerAsync(scenario));
+
+        // Assert
+        AssertNothingWrittenAsUnstarted(scenario);
+        Assert.Empty(coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>
+    /// 開始前と判定したあとに実行が終端になっていたら、終端を上書きせず、入口で終端と読めた場合と同じ例外になる。
+    /// </summary>
+    [Fact]
+    public async Task CancelAsync_WhenCompletedAfterUnstartedCheck_DoesNotOverwriteTerminal()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var coordinator = new FakeForkChildCoordinator();
+        var scenario = BuildUnstartedCancelScenario(sqlite, coordinator);
+        // 入口で読んだ実行行（Running）を古いまま残し、DB の実行行だけが終端になった場面にする。
+        scenario.Executions.BeforeLock = row => scenario.Executions.ByIdResult = new ExecutionRow
+        {
+            ExecutionId = row.ExecutionId,
+            TenantId = row.TenantId,
+            DefinitionId = row.DefinitionId,
+            Status = ExecutionProjectionStatuses.Completed,
+            StartedAt = row.StartedAt,
+            UpdatedAt = row.UpdatedAt
+        };
+
+        // Act
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() => CancelUnstartedAsWorkerAsync(scenario));
+
+        // Assert
+        Assert.Contains("already in a terminal state", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(ExecutionProjectionStatuses.Completed, scenario.Executions.ByIdResult!.Status);
+        AssertNothingWrittenAsUnstarted(scenario);
+        Assert.Empty(coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>
+    /// 開始前と判定したあとに正当な checkpoint が保存されていたら、開始前として終端にせず、Engine に載せて Cancel する。
+    /// </summary>
+    [Fact]
+    public async Task CancelAsync_WhenCheckpointSavedAfterUnstartedCheck_CancelsThroughEngine()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var coordinator = new FakeForkChildCoordinator();
+        var scenario = BuildUnstartedCancelScenario(sqlite, coordinator);
+        scenario.Executions.BeforeLock = row => scenario.Checkpoints.DocumentById = new ExecutionCheckpointDocument
+        {
+            ExecutionId = row.ExecutionId,
+            CheckpointJson = JsonSerializer.Serialize(
+                CreateMinimalCheckpoint(row.ExecutionId.ToString("D")),
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        // Act
+        await CancelUnstartedAsWorkerAsync(scenario);
+
+        // Assert
+        Assert.Equal(1, scenario.Engine.ImportCheckpointCalls);
+        Assert.True(scenario.Engine.CancelCalled);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.Empty(scenario.WorkQueue.CompletedStartExecutionIds);
+        Assert.Empty(coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>開始前の終端として、実行の状態・監査イベント・開始の work item・checkpoint のどれも書いていないことを確かめる。</summary>
+    /// <param name="scenario">対象の場面。</param>
+    private static void AssertNothingWrittenAsUnstarted(UnstartedCancelScenario scenario)
+    {
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Empty(scenario.EventStore.Appended);
+        Assert.Empty(scenario.WorkQueue.CompletedStartExecutionIds);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
     /// <summary>
     /// Engine に載った実行の Cancel で、投影が Cancelled なら、同じトランザクションで親へ知らせる（合流を待つ子は投影の更新からは知らされない）。
     /// Completed は output を渡せる投影の更新の側に任せ、Running は終端でないので、知らせない。
@@ -6826,9 +6961,10 @@ public sealed class ExecutionServiceTests
 
     /// <summary>
     /// HTTP Cancel 受理で Cancel enqueue と同時に cancelRequested を立てる。
+    /// 受理の間に Worker が書いた終端を戻さないように、status と実行グラフは書かない。
     /// </summary>
     [Fact]
-    public async Task CancelAsync_WithWorkQueue_SetsCancelRequestedOnAccept()
+    public async Task CancelAsync_WithWorkQueue_MarksCancelRequestedWithoutWritingStatusOrGraph()
     {
         // Arrange
         var executionId = Guid.Parse("33333333-3333-3333-3333-333333333333");
@@ -6882,10 +7018,8 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Single(workQueue.Items);
         Assert.Equal(ExecutionWorkItemKinds.Cancel, workQueue.Items[0].Kind);
-        Assert.Single(executionRepo.Updates);
-        Assert.True(executionRepo.Updates[0].CancelRequested);
-        Assert.Equal(ExecutionProjectionStatuses.Running, executionRepo.Updates[0].Status);
-        Assert.True(executionRepo.ByIdResult.CancelRequested);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal([executionId], executionRepo.CancelRequestedExecutionIds);
     }
 
     /// <summary>HTTP Cancel で work queue があるとき Cancel work item を enqueue する。</summary>
@@ -7752,6 +7886,7 @@ public sealed class ExecutionServiceTests
         FakeExecutionEngine Engine,
         FakeExecutionRepository Executions,
         FakeEventStoreRepository EventStore,
+        FakeExecutionCheckpointStore Checkpoints,
         CapturingWorkQueue WorkQueue,
         Guid ExecutionId);
 
@@ -7760,12 +7895,26 @@ public sealed class ExecutionServiceTests
     /// </summary>
     /// <param name="sqlite">テスト用 DB。</param>
     /// <param name="coordinator">Fork の調整役。分岐の子でない構成なら null。</param>
+    /// <param name="isOwned">この Worker が実行の所有を持つとき true。所有を持たない同期経路なら false。</param>
     private static UnstartedCancelScenario BuildUnstartedCancelScenario(
         SqliteTestDatabase sqlite,
-        FakeForkChildCoordinator? coordinator)
+        FakeForkChildCoordinator? coordinator,
+        bool isOwned = false)
     {
         var executionId = Guid.NewGuid();
+        var ownership = new ExecutionOwnershipTracker();
+        if (isOwned)
+            ownership.Set(executionId, "worker-1", 1);
+
         var defId = Guid.NewGuid();
+        var definitionDetail = StubDefinitionRepositoryFactory
+            .ForDefinition(defId, TestTenantIds.T1TenantId, "def")
+            .LatestDetail!;
+        var definitions = new StubDefinitionRepository
+        {
+            LatestDetail = definitionDetail,
+            VersionById = definitionDetail.Version
+        };
         var eventStore = new FakeEventStoreRepository();
         var workQueue = new CapturingWorkQueue
         {
@@ -7793,6 +7942,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                DefinitionVersionId = definitionDetail.Version.DefinitionVersionId,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -7827,16 +7977,24 @@ public sealed class ExecutionServiceTests
                 IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
                 DedupService = new FakeCommandDedupService(null),
                 Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defId, TestTenantIds.T1TenantId, "def"),
+                Definitions = definitions,
                 Dedup = new FakeCommandDedupRepository(),
                 EventStore = eventStore,
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 WorkQueue = workQueue,
                 CheckpointStore = checkpointStore,
                 ForkChildCoordinator = coordinator,
+                OwnershipTracker = ownership,
             });
 
-        return new UnstartedCancelScenario(sut, engine, executionRepo, eventStore, workQueue, executionId);
+        return new UnstartedCancelScenario(
+            sut,
+            engine,
+            executionRepo,
+            eventStore,
+            checkpointStore,
+            workQueue,
+            executionId);
     }
 
     /// <summary>開始前の実行を Worker の文脈で Cancel する。</summary>
@@ -7867,11 +8025,16 @@ public sealed class ExecutionServiceTests
         SqliteTestDatabase sqlite,
         string graphJson,
         FakeExecutionEngine? engine = null,
-        ExecutionCheckpointDocument? checkpoint = null)
+        ExecutionCheckpointDocument? checkpoint = null,
+        bool isOwned = false)
     {
         var defUuid = Guid.Parse("16161616-1616-1616-1616-161616161616");
         var versionId = Guid.Parse("17171717-1717-1717-1717-171717171717");
         var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
+        var ownership = new ExecutionOwnershipTracker();
+        if (isOwned)
+            ownership.Set(executionId, "worker-1", 1);
+
         var now = DateTime.UtcNow;
         var fakeEngine = engine ?? new FakeExecutionEngine();
         var executionRepo = new FakeExecutionRepository
@@ -7911,6 +8074,7 @@ public sealed class ExecutionServiceTests
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
                 ForkChildCoordinator = coordinator,
+                OwnershipTracker = ownership,
             });
 
         using var inputDoc = JsonDocument.Parse("{}");
@@ -8074,6 +8238,144 @@ public sealed class ExecutionServiceTests
         Assert.Equal(
             [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
             scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>所有を失った Worker の恒久失敗は、checkpoint の削除と親・子への通知の前に例外になる（トランザクションごと戻る）。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_WhenOwnershipLost_ThrowsBeforeCheckpointDelete()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を失った Worker の試行上限の失敗は、checkpoint の削除と親・子への通知の前に例外になる。</summary>
+    [Fact]
+    public async Task MarkUnclassifiedAttemptLimitAsync_WhenOwnershipLost_ThrowsBeforeCheckpointDelete()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を失った Worker は、載荷済みの実行にも restartLost を付けない（ほかの Worker が進めている実行にフラグを立てない）。</summary>
+    [Fact]
+    public async Task MarkUnclassifiedAttemptLimitAsync_WhenHydratedButOwnershipLost_DoesNotMarkRestartLost()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
+            scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        Assert.Equal(0, scenario.Executions.MarkRestartLostCalls);
+    }
+
+    /// <summary>失敗を記録する直前に実行が終端になっていたら、終端を Failed で上書きしない。</summary>
+    /// <param name="permanent">恒久の失敗なら true。試行の上限なら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MarkFailure_WhenTerminalBeforeLock_DoesNotOverwrite(bool permanent)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+        scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Cancelled;
+
+        // Act
+        await (permanent
+            ? scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None)
+            : scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>開始前の Failed は cancel_requested を書かない（読んだ後に受け付けた Cancel のフラグを消さない）。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_DoesNotWriteCancelRequested()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+
+        // Act
+        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Null(Assert.Single(scenario.Executions.Updates).CancelRequested);
+    }
+
+    /// <summary>所有を失った Worker が中断した実行を取り直しても、checkpoint の削除と親・子への通知の前に例外になる。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenInterruptedButOwnershipLost_ThrowsBeforeCheckpointDelete()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, isOwned: true);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.Sut.ExecuteQueuedStartAsync(
+            scenario.ExecutionId,
+            scenario.Request,
+            forkBranch: null,
+            CancellationToken.None));
+
+        // Assert
+        AssertFailedNotCommittedAfterOwnershipLost(scenario);
+    }
+
+    /// <summary>所有を持ったままの恒久失敗は、所有を確かめてから Failed にし、親へ知らせる。</summary>
+    [Fact]
+    public async Task MarkUnstartedPermanentFailureAsync_WhenOwnershipHeld_MarksFailedAndNotifiesParent()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
+
+        // Act
+        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+        Assert.Equal(ExecutionProjectionStatuses.Failed, Assert.Single(scenario.Executions.Updates).Status);
+        Assert.Single(scenario.Coordinator.InTransactionChildTerminalNotifications);
+    }
+
+    /// <summary>
+    /// 所有の確認が、checkpoint の削除と親・子への通知より前で止めたことを確かめる。
+    /// フェイクはロールバックしないので、所有の確認より前の実行の状態の書き込みは見ない。
+    /// </summary>
+    private static void AssertFailedNotCommittedAfterOwnershipLost(InterruptedQueuedStartScenario scenario)
+    {
+        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.Empty(scenario.Coordinator.InTransactionChildTerminalNotifications);
+        Assert.Empty(scenario.Coordinator.InTransactionCascadeCancelParentIds);
     }
 
     /// <summary>
