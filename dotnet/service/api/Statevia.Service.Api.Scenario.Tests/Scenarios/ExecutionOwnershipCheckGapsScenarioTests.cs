@@ -50,7 +50,8 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
         // Arrange
         SkipIfDockerUnavailable();
         var executionId = await StartParkedExecutionAsync();
-        await using var worker = await LoadAsOwnerAsync(executionId);
+        await using var worker = CreateWorker(executionId);
+        await LoadAsOwnerAsync(worker, executionId);
         await using (var db = CreateDbContext())
         {
             await using var uow = new CoreUnitOfWork(db);
@@ -70,14 +71,15 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
         Assert.Equal(("Running", true), (outcome.Status, outcome.CancelRequested));
     }
 
-    /// <summary>所有を取り、待機で止まった実行を Checkpoint からこのプロセスの Engine に載せる。</summary>
-    private async Task<LoadedWorker> LoadAsOwnerAsync(Guid executionId)
+    /// <summary>所有を取り、待機で止まった実行を Checkpoint からこのプロセスの Engine に載せる Worker の代わりを作る。</summary>
+    private LoadedWorker CreateWorker(Guid executionId) => new(Fixture.Factory!.Services, executionId);
+
+    /// <summary>実行を読み、<paramref name="worker"/> に所有を取らせて Engine に載せる。</summary>
+    private async Task LoadAsOwnerAsync(LoadedWorker worker, Guid executionId)
     {
-        var worker = new LoadedWorker(Fixture.Factory!.Services.CreateScope(), executionId);
         await using var db = CreateDbContext();
         var execution = await db.Executions.IgnoreQueryFilters().AsNoTracking().SingleAsync(x => x.ExecutionId == executionId);
         await worker.LoadAsync(execution);
-        return worker;
     }
 
     private async Task<Guid> StartParkedExecutionAsync()
@@ -155,11 +157,13 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
     private sealed record Outcome(string Status, bool CancelRequested, int CancelledEvents, string GraphJson);
 
     /// <summary>1 つの実行の所有を持ち、Engine に載せている Worker の代わり。</summary>
-    private sealed class LoadedWorker(IServiceScope scope, Guid executionId) : IAsyncDisposable
+    private sealed class LoadedWorker(IServiceProvider rootServices, Guid executionId) : IAsyncDisposable
     {
-        private readonly IServiceProvider _services = scope.ServiceProvider;
+        private readonly IServiceScope _scope = rootServices.CreateScope();
 
-        private IExecutionService Executions => _services.GetRequiredService<IExecutionService>();
+        private IServiceProvider Services => _scope.ServiceProvider;
+
+        private IExecutionService Executions => Services.GetRequiredService<IExecutionService>();
 
         /// <summary>所有を取ってから、Checkpoint を Engine に載せる。</summary>
         /// <remarks>載荷のサービスは internal なので、リフレクションで呼ぶ。公開の入口（復旧）は、待機中の実行をすぐに降ろす。</remarks>
@@ -179,9 +183,9 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
                 "EnsureEngineRuntimeLoadedForMutationAsync",
                 BindingFlags.Instance | BindingFlags.Public)!;
             await (Task)load.Invoke(
-                _services.GetRequiredService(sessionType),
+                Services.GetRequiredService(sessionType),
                 [executionId, execution, CancellationToken.None])!;
-            Assert.NotNull(_services.GetRequiredService<IExecutionEngine>().GetSnapshot(executionId.ToString()));
+            Assert.NotNull(Services.GetRequiredService<IExecutionEngine>().GetSnapshot(executionId.ToString()));
         }
 
         public async Task UpdateProjectionAsync()
@@ -190,18 +194,18 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
             await Executions.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
         }
 
-        public void Unload() => _services.GetRequiredService<IExecutionEngine>().Unload(executionId.ToString());
+        public void Unload() => Services.GetRequiredService<IExecutionEngine>().Unload(executionId.ToString());
 
         public ValueTask DisposeAsync()
         {
-            _services.GetRequiredService<ExecutionOwnershipTracker>().Clear(executionId);
+            Services.GetRequiredService<ExecutionOwnershipTracker>().Clear(executionId);
             Unload();
-            scope.Dispose();
+            _scope.Dispose();
             return ValueTask.CompletedTask;
         }
 
         private IDisposable EnterTenant() =>
-            _services.GetRequiredService<ITenantContextAccessor>().SetContext(new TenantContextState(
+            Services.GetRequiredService<ITenantContextAccessor>().SetContext(new TenantContextState(
                 ScenarioTenantIds.DefaultTenantId,
                 "default",
                 PrincipalId: null,
