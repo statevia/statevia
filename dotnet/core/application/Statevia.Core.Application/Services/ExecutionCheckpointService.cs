@@ -328,18 +328,16 @@ internal sealed class ExecutionCheckpointService(
         // snapshot 欠落時は Unknown/`{}` を書かず checkpoint のみ残す（マルチ Worker 競合で UI を壊さない）。
         var snapshot = engine.GetSnapshot(engineExecutionId);
         string? status = null;
-        bool? cancelRequested = null;
         string? graphJson = null;
         if (snapshot is not null)
         {
             status = ExecutionProjectionOrchestrator.MapStatus(snapshot);
-            cancelRequested = snapshot.IsCancelled;
             graphJson = engine.ExportExecutionGraph(engineExecutionId);
         }
 
         var json = JsonSerializer.Serialize(checkpoint, JsonSerializerProfiles.CamelCase);
         var updatedAt = DateTime.UtcNow;
-        var (fenceLost, skippedStalePersist) = await PersistCheckpointDocumentUnderTransactionAsync(
+        var (fenceLost, skippedStalePersist, alreadyTerminal) = await PersistCheckpointDocumentUnderTransactionAsync(
                 new CheckpointDocumentPersistRequest(
                     executionId,
                     nodeId,
@@ -347,13 +345,25 @@ internal sealed class ExecutionCheckpointService(
                     json,
                     updatedAt,
                     status,
-                    cancelRequested,
                     graphJson),
                 ct)
             .ConfigureAwait(false);
 
         if (skippedStalePersist)
             return;
+
+        if (alreadyTerminal)
+        {
+            // Engine も終端なら、最後の投影の更新（グラフの確定と checkpoint の削除）と Unload を Worker の待ち合わせに任せる。
+            // Engine だけが動いているなら、終わった実行を進めないように降ろす。所有は Worker が処理の終わりに手放す。
+            if (engine.GetSnapshot(engineExecutionId) is not { IsTerminal: true })
+            {
+                engine.Unload(engineExecutionId);
+                logger.UnloadAfterWaitAlreadyTerminal(executionId, nodeId);
+            }
+
+            return;
+        }
 
         // 開始時の断面が空でも、書き込み中に Join と次 Wait が進む。
         // Unload 直前にもう一度見て、進んでいればエンジンを残す。
@@ -384,8 +394,69 @@ internal sealed class ExecutionCheckpointService(
         string CheckpointJson,
         DateTime UpdatedAt,
         string? Status,
-        bool? CancelRequested,
         string? GraphJson);
+
+    /// <summary>
+    /// 保存済みの checkpoint より進んでいない断面なら、保存を飛ばすことをログに残して <see langword="true"/> を返す。
+    /// </summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="request">保存しようとしている断面。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>保存済みより遅れていれば <see langword="true"/>。</returns>
+    private async Task<bool> IsStalePersistAsync(
+        ICoreUnitOfWork uow,
+        CheckpointDocumentPersistRequest request,
+        CancellationToken ct)
+    {
+        var existingCheckpoint = await checkpointStore
+            .GetByExecutionIdAsync(uow, request.ExecutionId, ct)
+            .ConfigureAwait(false);
+        if (existingCheckpoint is null
+            || !ExecutionEngineSession.TryParseRuntimeCheckpoint(existingCheckpoint.CheckpointJson, out var stored, out _)
+            || !IsRuntimeCheckpointLessAdvanced(request.Checkpoint, stored))
+        {
+            return false;
+        }
+
+        logger.SkipStaleCheckpointPersist(
+            request.ExecutionId,
+            request.NodeId,
+            stored.PendingWaits.Count,
+            request.Checkpoint.PendingWaits.Count,
+            stored.Graph.Nodes.Count,
+            request.Checkpoint.Graph.Nodes.Count);
+        return true;
+    }
+
+    /// <summary>
+    /// 断面に Engine の状態があれば、実行の状態とグラフを書く。実行が既に終端で書かなかったときは <see langword="true"/> を返す。
+    /// </summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="request">保存しようとしている断面。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>実行が既に終端で、何も書かなかったとき <see langword="true"/>。</returns>
+    private async Task<bool> IsAlreadyTerminalAfterProjectionAsync(
+        ICoreUnitOfWork uow,
+        CheckpointDocumentPersistRequest request,
+        CancellationToken ct)
+    {
+        if (request.Status is null || request.GraphJson is null)
+            return false;
+
+        var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, ct).ConfigureAwait(false);
+        if (execution is null)
+            return false;
+
+        return !await projection.WriteProjectionAsync(
+                uow,
+                request.ExecutionId,
+                execution.TenantId,
+                request.Status,
+                request.GraphJson,
+                nodeIdToClear: null,
+                ct)
+            .ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Persist ゲート内トランザクション: 投影更新・checkpoint Upsert・所有クリア。
@@ -396,60 +467,27 @@ internal sealed class ExecutionCheckpointService(
     /// 所有を失った Worker が、新しい持ち主の進めた実行の記録を古い断面で上書きしないため。
     /// 所有の行のロックを書き込みの後に取るのは、投影の更新（<c>executions</c> → 所有の行）とロックの順序をそろえ、デッドロックを避けるためである。
     /// </remarks>
-    /// <returns>fencing 喪失と stale skip の有無。</returns>
-    private async Task<(bool FenceLost, bool SkippedStalePersist)> PersistCheckpointDocumentUnderTransactionAsync(
+    /// <returns>fencing 喪失、stale skip、実行が既に終端だったことの有無。後の 2 つでは何も書かない。</returns>
+    private async Task<(bool FenceLost, bool SkippedStalePersist, bool AlreadyTerminal)> PersistCheckpointDocumentUnderTransactionAsync(
         CheckpointDocumentPersistRequest request,
         CancellationToken ct)
     {
         var skippedStalePersist = false;
+        var alreadyTerminal = false;
         bool fenceLost;
         try
         {
             fenceLost = await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
-                    var existingCheckpoint = await checkpointStore
-                        .GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (existingCheckpoint is not null
-                        && ExecutionEngineSession.TryParseRuntimeCheckpoint(existingCheckpoint.CheckpointJson, out var stored, out _)
-                        && IsRuntimeCheckpointLessAdvanced(request.Checkpoint, stored))
-                    {
-                        skippedStalePersist = true;
-                        logger.SkipStaleCheckpointPersist(
-                            request.ExecutionId,
-                            request.NodeId,
-                            stored.PendingWaits.Count,
-                            request.Checkpoint.PendingWaits.Count,
-                            stored.Graph.Nodes.Count,
-                            request.Checkpoint.Graph.Nodes.Count);
+                    skippedStalePersist = await IsStalePersistAsync(uow, request, innerCt).ConfigureAwait(false);
+                    if (skippedStalePersist)
                         return false;
-                    }
 
                     var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
-                    var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (execution is not null && request.Status is not null && request.GraphJson is not null)
-                    {
-                        await executions
-                            .UpdateExecutionAndSnapshotAsync(
-                                uow,
-                                request.ExecutionId,
-                                request.Status,
-                                request.CancelRequested,
-                                request.GraphJson,
-                                innerCt)
-                            .ConfigureAwait(false);
-                        await projection.SyncOperationalProjectionAsync(
-                                uow,
-                                request.ExecutionId,
-                                execution.TenantId,
-                                request.Status,
-                                request.GraphJson,
-                                nodeIdToClear: null,
-                                innerCt)
-                            .ConfigureAwait(false);
-                    }
+                    alreadyTerminal = await IsAlreadyTerminalAfterProjectionAsync(uow, request, innerCt).ConfigureAwait(false);
+                    if (alreadyTerminal)
+                        return false;
 
                     if (owned)
                     {
@@ -507,7 +545,7 @@ internal sealed class ExecutionCheckpointService(
             fenceLost = true;
         }
 
-        return (fenceLost, skippedStalePersist);
+        return (fenceLost, skippedStalePersist, alreadyTerminal);
     }
 
     /// <summary>

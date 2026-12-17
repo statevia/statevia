@@ -130,43 +130,34 @@ internal sealed class ExecutionRepository : IExecutionRepository
     /// <para>status の UPDATE で executions の行ロックを取ってから snapshot を読むので、同じ実行への投影の書き込みはこの行ロックで直列になる。</para>
     /// <para>snapshot は Ordinal 比較で未変化なら UPDATE しない（TOAST 回避）。変化した graph は終端時も含めて必ず書く。</para>
     /// </remarks>
-    public async Task UpdateExecutionAndSnapshotAsync(
+    public async Task<bool> UpdateExecutionAndSnapshotAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
-        bool? cancelRequested,
         string graphJson,
         CancellationToken ct)
     {
         var db = uow.GetDb();
         var now = DateTime.UtcNow;
 
-        var guardsTerminal = cancelRequested is null
-            && string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal);
+        var guardsTerminal = string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal);
+        var isCancelled = string.Equals(status, ExecutionProjectionStatuses.Cancelled, StringComparison.Ordinal);
         var target = db.Executions
             .IgnoreQueryFilters()
             .Where(x => x.ExecutionId == executionId);
         if (guardsTerminal)
             target = target.Where(x => !TerminalProjectionStatuses.Contains(x.Status));
 
-        var updatedRows = cancelRequested is { } cancel
-            ? await target
-                .ExecuteUpdateAsync(
-                    setters => setters
-                        .SetProperty(x => x.Status, status)
-                        .SetProperty(x => x.UpdatedAt, now)
-                        .SetProperty(x => x.CancelRequested, cancel),
-                    ct)
-                .ConfigureAwait(false)
-            : await target
-                .ExecuteUpdateAsync(
-                    setters => setters
-                        .SetProperty(x => x.Status, status)
-                        .SetProperty(x => x.UpdatedAt, now),
-                    ct)
-                .ConfigureAwait(false);
+        var updatedRows = await target
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.Status, status)
+                    .SetProperty(x => x.UpdatedAt, now)
+                    .SetProperty(x => x.CancelRequested, x => x.CancelRequested || isCancelled),
+                ct)
+            .ConfigureAwait(false);
         if (guardsTerminal && updatedRows == 0)
-            return;
+            return false;
 
         var snapshot = await db.ExecutionGraphSnapshots
             .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
@@ -177,6 +168,8 @@ internal sealed class ExecutionRepository : IExecutionRepository
             snapshot.GraphJson = graphJson;
             snapshot.UpdatedAt = now;
         }
+
+        return true;
     }
 
     /// <inheritdoc />

@@ -72,22 +72,23 @@ internal sealed class ExecutionRecoveryService(
         // ImportCheckpoint が起動した継続（Wait 復元または完了フロンティア遷移）が落ち着くのを待つ。
         await waitEvents.WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
 
-        var (status, cancelRequested, graphJson) = projection.BuildProjectionFromEngine(executionId);
+        var (status, graphJson) = projection.BuildProjectionFromEngine(executionId);
         await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
-                await executions
-                    .UpdateExecutionAndSnapshotAsync(uow, executionId, status, cancelRequested, graphJson, innerCt)
-                    .ConfigureAwait(false);
-                await projection.SyncOperationalProjectionAsync(
-                        uow,
-                        executionId,
-                        tenantId,
-                        status,
-                        graphJson,
-                        nodeIdToClear: null,
-                        innerCt)
-                    .ConfigureAwait(false);
+                // 載せている間に終端がコミットされたら、何も書かない。
+                if (!await projection.WriteProjectionAsync(
+                            uow,
+                            executionId,
+                            tenantId,
+                            status,
+                            graphJson,
+                            nodeIdToClear: null,
+                            innerCt)
+                        .ConfigureAwait(false))
+                {
+                    return;
+                }
 
                 await lifecycle.EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
 

@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.13 |
+| Version | 1.14 |
 | 更新日 | 2026-12-16 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.14（2026-12-16）**: `cancelRequested` は一度 `true` になったら戻らないことと、キャンセルの要求と完了が行き違うと `COMPLETED` かつ `cancelRequested: true` になることを書いた。要求を受けた後の投影の更新が `false` に戻す不具合を直した。
 
 **Version 1.13（2026-12-16）**: ノード完了ごとの投影のデバウンスは実装済みなので、未実装としていた §3.3 の記述を直した。挙動は変わらない。
 
@@ -111,7 +113,8 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 ```
 
 - **`status`**: 実行ステータスの契約の値。投影の値（`Running` / `Cancelled` など）は返さない（[api-http.md](api-http.md) §3.2.1）。
-- キャンセルの要求を受けたかどうかは `status` ではなく `cancelRequested` で表す。
+- キャンセルの要求を受けたかどうかは `status` ではなく `cancelRequested` で表す。要求を受けたときか、`CANCELED` で終わったときに `true` になり、その後は戻らない。
+- 要求と完了・失敗が行き違うと、`COMPLETED` や `FAILED` で `cancelRequested` が `true` の実行になる。実行の結果は `status` で判断する。
 
 ノードは `GET /v1/executions/{id}/state` の `ExecutionViewDto.nodes`、または `GET /v1/executions/{id}/graph` で読む。`ExecutionViewDto` の主な形は次のとおり。
 

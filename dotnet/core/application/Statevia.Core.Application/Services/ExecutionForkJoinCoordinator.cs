@@ -281,10 +281,6 @@ internal sealed class ExecutionForkJoinCoordinator(
                 ct)
             .ConfigureAwait(false);
         var graphJson = snapshot?.GraphJson ?? """{"nodes":[],"edges":[]}""";
-        var cancelRequested = string.Equals(
-            failureStatus,
-            ExecutionProjectionStatuses.Cancelled,
-            StringComparison.Ordinal);
 
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
@@ -294,7 +290,6 @@ internal sealed class ExecutionForkJoinCoordinator(
                             uow,
                             parentExecutionId,
                             failureStatus,
-                            cancelRequested,
                             graphJson,
                             innerCt)
                         .ConfigureAwait(false);
@@ -360,7 +355,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         // Join 直後に Wait へ進むと SuspendHandler が PersistCheckpointAndUnload する。
         // Unload 後は GetSnapshot が null になり得る。checkpoint に Wait / 終端が進んでいれば冪等完了。
         // Join が startedJoins 等で無動作のまま Unload された場合は再試行する。
-        var (status, cancelRequested, graphJson) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
+        var (status, graphJson) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
         if (status is null || graphJson is null)
         {
             if (!await HasPhysicalJoinProgressAfterUnloadAsync(parentExecutionId, ct).ConfigureAwait(false))
@@ -385,29 +380,23 @@ internal sealed class ExecutionForkJoinCoordinator(
                 async (uow, innerCt) =>
                 {
                     // Settlement 待機後〜tx 開始前に Wait Persist が進んでいることがあるので直前に再取得。
-                    var (freshStatus, freshCancel, freshGraph) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
+                    var (freshStatus, freshGraph) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
                     var writeStatus = freshStatus ?? status;
-                    var writeCancel = freshCancel ?? cancelRequested;
                     var writeGraph = freshGraph ?? graphJson;
 
-                    await executions
-                        .UpdateExecutionAndSnapshotAsync(
-                            uow,
-                            parentExecutionId,
-                            writeStatus,
-                            writeCancel,
-                            writeGraph,
-                            innerCt)
-                        .ConfigureAwait(false);
-                    await projection.SyncOperationalProjectionAsync(
-                            uow,
-                            parentExecutionId,
-                            execution.TenantId,
-                            writeStatus,
-                            writeGraph,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false);
+                    // 合流の間に親の終端がコミットされたら、何も書かない。
+                    if (!await projection.WriteProjectionAsync(
+                                uow,
+                                parentExecutionId,
+                                execution.TenantId,
+                                writeStatus,
+                                writeGraph,
+                                nodeIdToClear: null,
+                                innerCt)
+                            .ConfigureAwait(false))
+                    {
+                        return;
+                    }
 
                     await lifecycle.EnsureOwnershipHeldAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false);
 
@@ -533,24 +522,18 @@ internal sealed class ExecutionForkJoinCoordinator(
                     if (string.IsNullOrWhiteSpace(status))
                         status = "Running";
 
-                    await executions
-                        .UpdateExecutionAndSnapshotAsync(
-                            uow,
-                            executionId,
-                            status,
-                            execution.CancelRequested,
-                            graphJson,
-                            innerCt)
-                        .ConfigureAwait(false);
-                    await projection.SyncOperationalProjectionAsync(
-                            uow,
-                            executionId,
-                            execution.TenantId,
-                            status,
-                            graphJson,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false);
+                    if (!await projection.WriteProjectionAsync(
+                                uow,
+                                executionId,
+                                execution.TenantId,
+                                status,
+                                graphJson,
+                                nodeIdToClear: null,
+                                innerCt)
+                            .ConfigureAwait(false))
+                    {
+                        return;
+                    }
 
                     logger.SyncedGraphSnapshotFromRuntimeCheckpoint(
                         executionId,

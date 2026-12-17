@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.11 |
+| Version | 1.12 |
 | 更新日 | 2026-12-16 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.12（2026-12-16）**: 待機の保存の前に実行の終端がコミットされていたので、checkpoint を保存せずに Engine から降ろしたログ（`30031`、Information）を足す。キーは既存の `ExecutionId` / `NodeId` を使う。
 
 **Version 1.11（2026-12-16）**: 開始前と判定した Cancel が、書き込みの直前に確かめ直すと開始前でなくなっていたので、開始前の終端として書かなかったログ（`30030`、Information）を足す。キーは既存の `ExecutionId` を使う。所有の喪失のログ（`70016`）は、失敗を記録するときと、処理中の実行をキャンセルするときにも出る。
 

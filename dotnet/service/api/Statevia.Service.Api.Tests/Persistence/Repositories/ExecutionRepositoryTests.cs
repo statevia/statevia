@@ -618,10 +618,10 @@ public sealed class ExecutionRepositoryTests
     }
 
     /// <summary>
-    /// 取消要求指定が空値なら既存値を維持して更新する。
+    /// status とグラフを更新し、Cancelled 以外では cancel_requested を立てない。
     /// </summary>
     [Fact]
-    public async Task UpdateExecutionAndSnapshotAsync_UpdatesStatusAndGraphJson_AndKeepsCancelRequested_WhenNull()
+    public async Task UpdateExecutionAndSnapshotAsync_WhenCompleted_UpdatesStatusAndGraphWithoutCancelRequested()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -635,7 +635,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", null, "{\"nodes\":[2]}", default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -667,7 +667,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", null, originalGraph, default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", originalGraph, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -704,7 +704,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", true, "{\"nodes\":[2]}", default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -729,7 +729,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", true, "{\"nodes\":[2]}", default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -738,11 +738,59 @@ public sealed class ExecutionRepositoryTests
 
         // Assert
         Assert.Equal("Completed", w.Status);
-        Assert.True(w.CancelRequested);
         Assert.Equal(0, snapshotCount);
     }
 
-    /// <summary>終端 status を Running で上書きせず、graph も戻さない。</summary>
+    /// <summary>受け付けた Cancel のフラグは、どの status を書いても消えない。</summary>
+    /// <param name="status">書き込む status。</param>
+    [Theory]
+    [InlineData("Running")]
+    [InlineData("Completed")]
+    [InlineData("Failed")]
+    [InlineData("Cancelled")]
+    public async Task UpdateExecutionAndSnapshotAsync_AfterCancelAccepted_KeepsCancelRequested(string status)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionRepository();
+        var executionId = Guid.NewGuid();
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson: "{}");
+        await using var uow = await uowFactory.CreateAsync();
+        await repo.MarkCancelRequestedAsync(uow, executionId, CancellationToken.None);
+
+        // Act
+        var written = await repo.UpdateExecutionAndSnapshotAsync(uow, executionId, status, "{}", CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var execution = await verify.Executions.FirstAsync(x => x.ExecutionId == executionId);
+        Assert.True(written);
+        Assert.Equal(status, execution.Status);
+        Assert.True(execution.CancelRequested);
+    }
+
+    /// <summary>Cancel を受け付けていなくても、Cancelled を書くと cancel_requested が立つ。</summary>
+    [Fact]
+    public async Task UpdateExecutionAndSnapshotAsync_WhenCancelled_SetsCancelRequested()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var repo = new ExecutionRepository();
+        var executionId = Guid.NewGuid();
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson: "{}");
+        await using var uow = await uowFactory.CreateAsync();
+
+        // Act
+        await repo.UpdateExecutionAndSnapshotAsync(uow, executionId, "Cancelled", "{}", CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        Assert.True((await verify.Executions.FirstAsync(x => x.ExecutionId == executionId)).CancelRequested);
+    }
+
+    /// <summary>終端 status を Running で上書きせず、graph も戻さず、書かなかったことを返す。</summary>
     [Fact]
     public async Task UpdateExecutionAndSnapshotAsync_WhenTerminal_DoesNotRegressToRunning()
     {
@@ -755,7 +803,7 @@ public sealed class ExecutionRepositoryTests
         await SeedExecutionForSnapshotUpdateAsync(db, wfId, graphJson: "{\"nodes\":[1]}");
         await using (var setup = await uowFactory.CreateAsync())
         {
-            await repo.UpdateExecutionAndSnapshotAsync(setup, wfId, "Completed", null, completedGraph, default);
+            await repo.UpdateExecutionAndSnapshotAsync(setup, wfId, "Completed", completedGraph, default);
             await setup.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -767,7 +815,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Running", null, "{\"nodes\":[\"wait\"]}", default);
+        var written = await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Running", "{\"nodes\":[\"wait\"]}", default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -775,6 +823,7 @@ public sealed class ExecutionRepositoryTests
         var snapshot = await verify.ExecutionGraphSnapshots.FirstAsync(x => x.ExecutionId == wfId);
 
         // Assert
+        Assert.False(written);
         Assert.Equal("Completed", execution.Status);
         Assert.Equal(completedGraph, snapshot.GraphJson);
         Assert.Equal(snapshotAt, snapshot.UpdatedAt);

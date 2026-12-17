@@ -157,7 +157,11 @@ public sealed class ExecutionServiceTests
             ResumeWaitNodeLastExecutionId = executionId;
             ResumeWaitNodeLastNodeId = nodeId;
             ResumeWaitNodeLastEventName = eventName;
+            OnResumeWaitNode?.Invoke();
         }
+
+        /// <summary>設定時、<see cref="ResumeWaitNode"/> の最後に呼ぶ（再開の後に実行が進んだ状態を作る）。</summary>
+        public Action? OnResumeWaitNode { get; set; }
 
         public void PublishEvent(string executionId, string eventName)
         {
@@ -501,7 +505,10 @@ public sealed class ExecutionServiceTests
         public Action<ExecutionRow, int>? OnGetById { get; set; }
 
         public List<(ExecutionRow Execution, ExecutionGraphSnapshotRow Snapshot)> Added { get; } = [];
-        public List<(Guid ExecutionId, string Status, bool? CancelRequested, string GraphJson)> Updates { get; } = [];
+        public List<(Guid ExecutionId, string Status, string GraphJson)> Updates { get; } = [];
+
+        /// <summary>設定時、Running の書き込みは「既に終端」として何も書かずに false を返す。</summary>
+        public bool RejectRunningUpdates { get; set; }
         public (int TotalCount, List<(ExecutionRow Execution, string? DisplayId, bool Waiting)> Items) ListWithDisplayIdsPageResult { get; set; } = (0, []);
 
         /// <summary><see cref="IExecutionRepository.ListWithDisplayIdsPageAsync"/> の呼び出し回数。</summary>
@@ -565,24 +572,26 @@ public sealed class ExecutionServiceTests
         public Task<string?> TryGetExecutionStatusByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             Task.FromResult(ExecutionStatus);
 
-        public async Task UpdateExecutionAndSnapshotAsync(
+        public async Task<bool> UpdateExecutionAndSnapshotAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             string status,
-            bool? cancelRequested,
             string graphJson,
             CancellationToken ct)
         {
             _ = uow;
-            Updates.Add((executionId, status, cancelRequested, graphJson));
+            if (RejectRunningUpdates && status == ExecutionProjectionStatuses.Running)
+                return false;
+
+            Updates.Add((executionId, status, graphJson));
             if (ByIdResult is not null && ByIdResult.ExecutionId == executionId)
             {
                 ByIdResult.Status = status;
-                if (cancelRequested is { } flag)
-                    ByIdResult.CancelRequested = flag;
+                ByIdResult.CancelRequested |= status == ExecutionProjectionStatuses.Cancelled;
             }
 
             await Task.Yield(); // async boundary for coverage
+            return true;
         }
 
         public int MarkRestartLostCalls { get; private set; }
@@ -664,6 +673,7 @@ public sealed class ExecutionServiceTests
         public bool GenerationUpsertResult { get; set; } = true;
         public bool LockOwnershipResult { get; set; } = true;
         public int LockOwnershipCalls { get; private set; }
+
         public ExecutionCheckpointDocument? DocumentById { get; set; }
         public int DeleteCalls { get; private set; }
         /// <summary>最後に <see cref="TryClearOwnershipAsync"/> へ渡された世代。</summary>
@@ -789,11 +799,18 @@ public sealed class ExecutionServiceTests
         /// <summary><see cref="ListByExecutionIdAsync"/> が返す wait 行。</summary>
         public IReadOnlyList<ExecutionWaitRow> ListByExecutionIdResult { get; set; } = Array.Empty<ExecutionWaitRow>();
 
+        /// <summary><see cref="ReplaceWaitsAsync"/> が呼ばれた回数。</summary>
+        public int ReplaceWaitsCalls { get; private set; }
+
         public Task ReplaceWaitsAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             IReadOnlyList<ExecutionWaitRow> waits,
-            CancellationToken ct) => Task.CompletedTask;
+            CancellationToken ct)
+        {
+            ReplaceWaitsCalls += 1;
+            return Task.CompletedTask;
+        }
 
         public Task DeleteByNodeIdAsync(
             ICoreUnitOfWork uow,
@@ -2208,7 +2225,6 @@ public sealed class ExecutionServiceTests
         Assert.Single(executionRepo.Updates);
         Assert.Equal(executionId, executionRepo.Updates[0].ExecutionId);
         Assert.Equal("Cancelled", executionRepo.Updates[0].Status);
-        Assert.True(executionRepo.Updates[0].CancelRequested);
         Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
 
         Assert.Single(eventStore.Appended);
@@ -2824,7 +2840,6 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Single(executionRepo.Updates);
         Assert.Equal("Cancelled", executionRepo.Updates[0].Status);
-        Assert.True(executionRepo.Updates[0].CancelRequested.GetValueOrDefault());
         Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
     }
 
@@ -3616,7 +3631,6 @@ public sealed class ExecutionServiceTests
 
         Assert.Single(executionRepo.Updates);
         Assert.Equal("Cancelled", executionRepo.Updates[0].Status);
-        Assert.True(executionRepo.Updates[0].CancelRequested);
         Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
     }
 
@@ -4347,7 +4361,6 @@ public sealed class ExecutionServiceTests
         Assert.False(scenario.Engine.CancelCalled);
         Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
         Assert.Equal(ExecutionProjectionStatuses.Cancelled, scenario.Executions.Updates[^1].Status);
-        Assert.True(scenario.Executions.Updates[^1].CancelRequested);
         Assert.Contains(scenario.EventStore.Appended, e => e.Type == EventStoreEventType.WorkflowCancelled);
         Assert.Contains(scenario.ExecutionId, scenario.WorkQueue.CompletedStartExecutionIds);
         Assert.DoesNotContain(scenario.WorkQueue.Items, item => item.Kind == ExecutionWorkItemKinds.Start);
@@ -5584,7 +5597,6 @@ public sealed class ExecutionServiceTests
         Assert.Equal([executionId], coordinator.CascadeCancelParentIds);
         var update = Assert.Single(executionRepo.Updates, u => u.ExecutionId == executionId);
         Assert.Equal(ExecutionProjectionStatuses.Failed, update.Status);
-        Assert.False(update.CancelRequested);
     }
 
     /// <summary>
@@ -7635,6 +7647,236 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
     }
 
+    /// <summary>
+    /// Running を書こうとした時点で実行が既に終端なら、どの経路も状態・待機・Checkpoint のどれも書かない。
+    /// </summary>
+    /// <param name="path">Running を書く経路。</param>
+    [Theory]
+    [InlineData("recover")]
+    [InlineData("resume")]
+    [InlineData("join")]
+    [InlineData("persist")]
+    [InlineData("projection")]
+    public async Task RunningPersist_WhenExecutionAlreadyTerminal_WritesNothing(string path)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario(path);
+        scenario.Executions.RejectRunningUpdates = true;
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Waits.ReplaceWaitsCalls);
+        Assert.Empty(scenario.Waits.DeletedByNodeId);
+        Assert.Equal(0, scenario.Checkpoints.UpsertCalls + scenario.Checkpoints.GenerationUpsertCalls);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>再開を適用した時点で実行が既に終端でも、適用した再開の監査イベント（EventPublished）は残す。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenExecutionAlreadyTerminal_StillAppendsEventPublished()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Executions.RejectRunningUpdates = true;
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+    }
+
+    /// <summary>上の確かめが空振りでないこと: 終端でなければ、同じ経路は状態と待機を書き、Checkpoint を保存する。</summary>
+    /// <param name="path">Running を書く経路。</param>
+    [Theory]
+    [InlineData("persist")]
+    [InlineData("projection")]
+    public async Task RunningPersist_WhenExecutionActive_WritesProjectionAndCheckpoint(string path)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario(path);
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(ExecutionProjectionStatuses.Running, Assert.Single(scenario.Executions.Updates).Status);
+        Assert.Equal(1, scenario.Waits.ReplaceWaitsCalls);
+        Assert.Equal(1, scenario.Checkpoints.UpsertCalls + scenario.Checkpoints.GenerationUpsertCalls);
+    }
+
+    /// <summary>待機の保存の時点で実行が既に終端なら、動いている Engine は降ろし、Engine も終端なら最後の投影の更新のために残す。</summary>
+    /// <param name="engineTerminal">保存の間に Engine が終端になったか。</param>
+    /// <param name="expectedUnloads">降ろす回数。</param>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task PersistCheckpointAndUnloadAsync_WhenExecutionAlreadyTerminal_UnloadsOnlyActiveEngine(
+        bool engineTerminal,
+        int expectedUnloads)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("persist");
+        scenario.Executions.RejectRunningUpdates = true;
+        if (engineTerminal)
+        {
+            scenario.Engine.SnapshotReads.Enqueue(scenario.Engine.SnapshotToReturn);
+            scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;
+        }
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(expectedUnloads, scenario.Engine.UnloadCalls);
+    }
+
+    /// <summary>待機の保存の間に Cancel で Engine が終端になったら、待ち合わせは最後の投影の更新まで行ってから Engine を降ろす。</summary>
+    [Fact]
+    public async Task AwaitLocalExecutionLoadAsync_WhenCancelledDuringWaitPersist_ProjectsTerminalThenUnloads()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("await");
+        scenario.Executions.RejectRunningUpdates = true;
+        scenario.Engine.SnapshotReads.Enqueue(scenario.Engine.SnapshotToReturn);
+        scenario.Engine.SnapshotReads.Enqueue(scenario.Engine.SnapshotToReturn);
+        scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, Assert.Single(scenario.Executions.Updates).Status);
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+        Assert.Null(scenario.Engine.SnapshotToReturn);
+    }
+
+    /// <summary>キュー済みの Start の投影の時点で実行が既に終端なら、状態・待機・Checkpoint のどれも書かない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenExecutionBecameTerminal_WritesNothing()
+    {
+        // Arrange
+        var executionId = Guid.Parse("abababab-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var engine = new FakeExecutionEngine
+        {
+            GraphJsonToReturn = RunningPersistScenario.WaitingGraph,
+            CheckpointToExport = CreateCheckpointWithPendingWait(executionId.ToString())
+        };
+        var checkpointStore = new FakeExecutionCheckpointStore();
+        var executionRepo = new FakeExecutionRepository { RejectRunningUpdates = true };
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildQueuedStartService(sqlite, engine, executionId, executionRepo, checkpointStore);
+
+        // Act
+        await sut.ExecuteQueuedStartAsync(executionId, new StartExecutionRequest { DefinitionId = "def" }, forkBranch: null, CancellationToken.None);
+
+        // Assert
+        Assert.True(engine.StartCalled);
+        Assert.Empty(executionRepo.Updates);
+        Assert.Equal(0, checkpointStore.UpsertCalls + checkpointStore.GenerationUpsertCalls);
+    }
+
+    /// <summary>所有を持つ Worker が、Engine に載っている実行の Running を書く経路を 1 つ動かす。</summary>
+    private sealed class RunningPersistScenario
+    {
+        /// <summary>Approve を待っている待機が 1 つあるグラフ。</summary>
+        public const string WaitingGraph = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}""";
+
+        private const string GraphWithoutWaits = """{"nodes":[],"edges":[]}""";
+
+        private readonly string _path;
+        private readonly Guid _executionId = Guid.NewGuid();
+        private readonly ExecutionOwnershipTracker _ownership = new();
+
+        public RunningPersistScenario(string path)
+        {
+            _path = path;
+            _ownership.Set(_executionId, "worker-1", 3);
+            Engine = CreateRunningForkParentEngine(_executionId, path is "recover" or "join" ? GraphWithoutWaits : WaitingGraph);
+            Engine.OnResumeWaitNode = () => Engine.GraphJsonToReturn = GraphWithoutWaits;
+            Engine.CheckpointToExport = path is "recover" or "resume" or "join"
+                ? null
+                : CreateCheckpointWithPendingWait(_executionId.ToString());
+            Executions = new FakeExecutionRepository
+            {
+                ByIdResult = new ExecutionRow
+                {
+                    ExecutionId = _executionId,
+                    TenantId = TestTenantIds.T1TenantId,
+                    DefinitionId = Guid.NewGuid(),
+                    DefinitionVersionId = Guid.NewGuid(),
+                    Status = ExecutionProjectionStatuses.Running,
+                    StartedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                }
+            };
+        }
+
+        public FakeExecutionEngine Engine { get; }
+
+        public FakeExecutionRepository Executions { get; }
+
+        public FakeExecutionCheckpointStore Checkpoints { get; } = new();
+
+        public FakeExecutionWaitRepository Waits { get; } = new();
+
+        public FakeEventStoreRepository EventStore { get; } = new();
+
+        /// <summary>Cancel を適用した後の Engine の断面。</summary>
+        public ExecutionSnapshot CancelledSnapshot => new()
+        {
+            ExecutionId = _executionId.ToString(),
+            WorkflowName = "def",
+            ActiveStates = Array.Empty<string>(),
+            IsCompleted = false,
+            IsCancelled = true,
+            IsFailed = false
+        };
+
+        public async Task RunAsync(SqliteTestDatabase sqlite)
+        {
+            var sut = BuildExecutionService(
+                sqlite,
+                new ExecutionServiceTestDeps
+                {
+                    Engine = Engine,
+                    DisplayIds = new FakeDisplayIdService { ResolveResultExecution = _executionId },
+                    Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                    IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                    DedupService = new FakeCommandDedupService(null),
+                    Executions = Executions,
+                    Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
+                    Dedup = new FakeCommandDedupRepository(),
+                    EventStore = EventStore,
+                    EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                    ForkChildCoordinator = _path == "join" ? CreateJoinSatisfiedCoordinator() : null,
+                    WaitRepo = Waits,
+                    CheckpointStore = Checkpoints,
+                    OwnershipTracker = _ownership,
+                });
+            var context = new CommandRequestContext("WORKER", "/internal");
+
+            await (_path switch
+            {
+                "recover" => sut.RecoverExecutionAsync(_executionId, context, CancellationToken.None),
+                "resume" => sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, CancellationToken.None),
+                "join" => ResumeChildCompletedAsync(sut, _executionId),
+                "persist" => sut.PersistCheckpointAndUnloadAsync(_executionId, "node-1", CancellationToken.None),
+                "await" => sut.AwaitLocalExecutionLoadAsync(_executionId, Timeout.InfiniteTimeSpan, CancellationToken.None),
+                "projection" => sut.UpdateProjectionFromEngineAsync(_executionId, CancellationToken.None),
+                _ => throw new InvalidOperationException($"Unknown path: {_path}")
+            });
+        }
+    }
+
     /// <summary>キュー済みの Start の投影で所有を失っていたら、実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げ、Engine から降ろす。</summary>
     [Fact]
     public async Task ExecuteQueuedStartAsync_WhenOwnershipLost_ThrowsInsideTransactionAndUnloads()
@@ -8311,21 +8553,6 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Empty(scenario.Executions.Updates);
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-    }
-
-    /// <summary>開始前の Failed は cancel_requested を書かない（読んだ後に受け付けた Cancel のフラグを消さない）。</summary>
-    [Fact]
-    public async Task MarkUnstartedPermanentFailureAsync_DoesNotWriteCancelRequested()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
-
-        // Act
-        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
-
-        // Assert
-        Assert.Null(Assert.Single(scenario.Executions.Updates).CancelRequested);
     }
 
     /// <summary>所有を失った Worker が中断した実行を取り直しても、checkpoint の削除と親・子への通知の前に例外になる。</summary>
