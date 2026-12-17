@@ -153,6 +153,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <remarks>
     /// 既に終端の実行へ遅れた <c>Running</c> を書こうとしたときは、何も書かずに <see langword="false"/> を返す。
     /// 呼び出し側は Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。
+    /// 終端の status を書くときは <see langword="false"/> にならない。終端を固定で書く経路（合流の失敗、展開の上限）はリポジトリを直接呼ぶ。
     /// </remarks>
     /// <param name="uow">同一 tx の UoW。</param>
     /// <param name="executionId">実行 ID。</param>

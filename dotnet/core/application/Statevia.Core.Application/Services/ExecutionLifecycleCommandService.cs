@@ -768,6 +768,7 @@ internal sealed class ExecutionLifecycleCommandService(
             {
                 // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
                 var (projStatus, projGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
+                // 取り消した後の Engine は終端なので、Running を書かず、戻り値は false にならない。
                 await projection.WriteProjectionAsync(
                         uow,
                         uuid.Value,

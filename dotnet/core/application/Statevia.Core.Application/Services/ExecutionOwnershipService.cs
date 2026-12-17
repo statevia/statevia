@@ -209,7 +209,8 @@ internal sealed class ExecutionOwnershipService(
                 await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, waitNodeId, ct)
                     .ConfigureAwait(false);
 
-                // 保存の間に Cancel などで Engine が終端になり、載ったままなら、最後の投影の更新まで行う。
+                // 保存の間に Cancel などで Engine が終端になり、載ったままなら、ループの先頭の終端の分岐で最後の投影の更新と Unload まで行う。
+                // 保存の側は、Engine が終端でないときだけ降ろす（ExecutionCheckpointService）。
                 if (engine.GetSnapshot(engineId) is { IsTerminal: true })
                     continue;
 

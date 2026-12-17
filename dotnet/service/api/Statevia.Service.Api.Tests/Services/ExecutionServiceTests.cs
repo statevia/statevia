@@ -7675,6 +7675,22 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
+    /// <summary>再開を適用した時点で実行が既に終端でも、適用した再開の監査イベント（EventPublished）は残す。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenExecutionAlreadyTerminal_StillAppendsEventPublished()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Executions.RejectRunningUpdates = true;
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+    }
+
     /// <summary>上の確かめが空振りでないこと: 終端でなければ、同じ経路は状態と待機を書き、Checkpoint を保存する。</summary>
     /// <param name="path">Running を書く経路。</param>
     [Theory]
@@ -7812,6 +7828,8 @@ public sealed class ExecutionServiceTests
 
         public FakeExecutionWaitRepository Waits { get; } = new();
 
+        public FakeEventStoreRepository EventStore { get; } = new();
+
         /// <summary>Cancel を適用した後の Engine の断面。</summary>
         public ExecutionSnapshot CancelledSnapshot => new()
         {
@@ -7837,7 +7855,7 @@ public sealed class ExecutionServiceTests
                     Executions = Executions,
                     Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
                     Dedup = new FakeCommandDedupRepository(),
-                    EventStore = new FakeEventStoreRepository(),
+                    EventStore = EventStore,
                     EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                     ForkChildCoordinator = _path == "join" ? CreateJoinSatisfiedCoordinator() : null,
                     WaitRepo = Waits,
