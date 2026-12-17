@@ -255,14 +255,9 @@ internal sealed class ExecutionProjectionOrchestrator(
             },
             ct).ConfigureAwait(false);
 
-        string? childTerminalOutputJson = null;
-        string? childTerminalStatesJson = null;
-        string? childTerminalVarsJson = null;
-        if (ExecutionProjectionStatuses.IsTerminal(status))
-        {
-            (childTerminalOutputJson, childTerminalStatesJson, childTerminalVarsJson) =
-                TryGetChildTerminalContextJson(engineExecutionId);
-        }
+        // Unload の前に取る。降ろした後は Engine から読めない。
+        var (childTerminalOutputJson, childTerminalStatesJson, childTerminalVarsJson) =
+            CaptureChildTerminalContextJson(engineExecutionId, status);
 
         if (shouldUnloadAfterProjection)
         {
@@ -283,6 +278,14 @@ internal sealed class ExecutionProjectionOrchestrator(
                 .ConfigureAwait(false);
         }
     }
+
+    /// <summary>書いた status が終端のときだけ、<see cref="TryGetChildTerminalContextJson"/> で子の終端の文脈を取る。終端でなければ各要素 null。</summary>
+    private (string? OutputJson, string? StatesJson, string? VarsJson) CaptureChildTerminalContextJson(
+        string engineExecutionId,
+        string status) =>
+        ExecutionProjectionStatuses.IsTerminal(status)
+            ? TryGetChildTerminalContextJson(engineExecutionId)
+            : (null, null, null);
 
     /// <summary>
     /// ロード中 Engine から、子の終端 output と、子が書いた states / vars を JSON 文字列として取り出す。

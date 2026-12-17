@@ -221,7 +221,7 @@ internal sealed class ExecutionOwnershipService(
             {
                 idleWatch.Restart();
             }
-            else if (watchdogEnabled && idleWatch.Elapsed >= noProgressTimeout)
+            else if (IsNoProgressTimedOut(watchdogEnabled, idleWatch, noProgressTimeout))
             {
                 await checkpoints.PersistCheckpointKeepLoadedAsync(engineId, ct).ConfigureAwait(false);
                 engine.Unload(engineId);
@@ -232,6 +232,17 @@ internal sealed class ExecutionOwnershipService(
             await Task.Delay(LocalExecutionLoadPollInterval, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>無進捗の見張りが有効で、上限の時間を過ぎたか。</summary>
+    /// <param name="watchdogEnabled">見張りが有効か。</param>
+    /// <param name="idleWatch">最後に進んでからの時間。</param>
+    /// <param name="noProgressTimeout">無進捗の上限。</param>
+    /// <returns>見張りが有効で上限を過ぎていれば <see langword="true"/>。</returns>
+    private static bool IsNoProgressTimedOut(
+        bool watchdogEnabled,
+        System.Diagnostics.Stopwatch idleWatch,
+        TimeSpan noProgressTimeout) =>
+        watchdogEnabled && idleWatch.Elapsed >= noProgressTimeout;
 
     /// <summary>Wait 以外で未完了の実行中ノードがあるか。</summary>
     /// <param name="graphJson">Engine export グラフ JSON。</param>

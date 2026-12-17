@@ -397,6 +397,38 @@ internal sealed class ExecutionCheckpointService(
         string? GraphJson);
 
     /// <summary>
+    /// 保存済みの checkpoint より進んでいない断面なら、保存を飛ばすことをログに残して <see langword="true"/> を返す。
+    /// </summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="request">保存しようとしている断面。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>保存済みより遅れていれば <see langword="true"/>。</returns>
+    private async Task<bool> IsStalePersistAsync(
+        ICoreUnitOfWork uow,
+        CheckpointDocumentPersistRequest request,
+        CancellationToken ct)
+    {
+        var existingCheckpoint = await checkpointStore
+            .GetByExecutionIdAsync(uow, request.ExecutionId, ct)
+            .ConfigureAwait(false);
+        if (existingCheckpoint is null
+            || !ExecutionEngineSession.TryParseRuntimeCheckpoint(existingCheckpoint.CheckpointJson, out var stored, out _)
+            || !IsRuntimeCheckpointLessAdvanced(request.Checkpoint, stored))
+        {
+            return false;
+        }
+
+        logger.SkipStaleCheckpointPersist(
+            request.ExecutionId,
+            request.NodeId,
+            stored.PendingWaits.Count,
+            request.Checkpoint.PendingWaits.Count,
+            stored.Graph.Nodes.Count,
+            request.Checkpoint.Graph.Nodes.Count);
+        return true;
+    }
+
+    /// <summary>
     /// Persist ゲート内トランザクション: 投影更新・checkpoint Upsert・所有クリア。
     /// </summary>
     /// <remarks>
@@ -418,23 +450,9 @@ internal sealed class ExecutionCheckpointService(
             fenceLost = await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
-                    var existingCheckpoint = await checkpointStore
-                        .GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (existingCheckpoint is not null
-                        && ExecutionEngineSession.TryParseRuntimeCheckpoint(existingCheckpoint.CheckpointJson, out var stored, out _)
-                        && IsRuntimeCheckpointLessAdvanced(request.Checkpoint, stored))
-                    {
-                        skippedStalePersist = true;
-                        logger.SkipStaleCheckpointPersist(
-                            request.ExecutionId,
-                            request.NodeId,
-                            stored.PendingWaits.Count,
-                            request.Checkpoint.PendingWaits.Count,
-                            stored.Graph.Nodes.Count,
-                            request.Checkpoint.Graph.Nodes.Count);
+                    skippedStalePersist = await IsStalePersistAsync(uow, request, innerCt).ConfigureAwait(false);
+                    if (skippedStalePersist)
                         return false;
-                    }
 
                     var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
                     var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
