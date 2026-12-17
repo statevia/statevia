@@ -429,6 +429,36 @@ internal sealed class ExecutionCheckpointService(
     }
 
     /// <summary>
+    /// 断面に Engine の状態があれば、実行の状態とグラフを書く。実行が既に終端で書かなかったときは <see langword="true"/> を返す。
+    /// </summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="request">保存しようとしている断面。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>実行が既に終端で、何も書かなかったとき <see langword="true"/>。</returns>
+    private async Task<bool> IsAlreadyTerminalAfterProjectionAsync(
+        ICoreUnitOfWork uow,
+        CheckpointDocumentPersistRequest request,
+        CancellationToken ct)
+    {
+        if (request.Status is null || request.GraphJson is null)
+            return false;
+
+        var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, ct).ConfigureAwait(false);
+        if (execution is null)
+            return false;
+
+        return !await projection.WriteProjectionAsync(
+                uow,
+                request.ExecutionId,
+                execution.TenantId,
+                request.Status,
+                request.GraphJson,
+                nodeIdToClear: null,
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Persist ゲート内トランザクション: 投影更新・checkpoint Upsert・所有クリア。
     /// </summary>
     /// <remarks>
@@ -455,22 +485,9 @@ internal sealed class ExecutionCheckpointService(
                         return false;
 
                     var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
-                    var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (execution is not null && request.Status is not null && request.GraphJson is not null)
-                    {
-                        alreadyTerminal = !await projection.WriteProjectionAsync(
-                                uow,
-                                request.ExecutionId,
-                                execution.TenantId,
-                                request.Status,
-                                request.GraphJson,
-                                nodeIdToClear: null,
-                                innerCt)
-                            .ConfigureAwait(false);
-                        if (alreadyTerminal)
-                            return false;
-                    }
+                    alreadyTerminal = await IsAlreadyTerminalAfterProjectionAsync(uow, request, innerCt).ConfigureAwait(false);
+                    if (alreadyTerminal)
+                        return false;
 
                     if (owned)
                     {
