@@ -82,6 +82,43 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
         Assert.Equal(CompletedGraphJson, graphJson);
     }
 
+    /// <summary>
+    /// Completed の書き込みがコミットする前に始まった Running の書き込みは、行ロックを待った後で Completed と完了の graph を上書きしない。
+    /// </summary>
+    [SkippableFact]
+    public async Task UpdateExecutionAndSnapshot_RunningWaitsForCompleted_KeepsCompleted()
+    {
+        // Arrange: Completed の書き込みを、行ロックを取ったところで止める
+        SkipIfDockerUnavailable();
+        var executionId = await StartParkedExecutionAsync();
+        var repository = new ExecutionRepository();
+        var pause = new PauseAfterFirstCommandInterceptor();
+        var completedWrite = WriteProjectionAsync(
+            repository,
+            executionId,
+            ExecutionProjectionStatuses.Completed,
+            CompletedGraphJson,
+            pause);
+        await pause.FirstCommandExecuted.WaitAsync(RaceStepTimeout);
+
+        // Act
+        var staleRunningWrite = WriteProjectionAsync(
+            repository,
+            executionId,
+            ExecutionProjectionStatuses.Running,
+            StaleRunningGraphJson,
+            interceptor: null);
+        await WaitUntilAnySessionWaitsOnLockAsync().WaitAsync(RaceStepTimeout);
+        pause.Release();
+        await completedWrite.WaitAsync(RaceStepTimeout);
+        await staleRunningWrite.WaitAsync(RaceStepTimeout);
+
+        // Assert
+        var (status, graphJson) = await ReadProjectionAsync(executionId);
+        Assert.Equal(ExecutionProjectionStatuses.Completed, status);
+        Assert.Equal(CompletedGraphJson, graphJson);
+    }
+
     private async Task<Guid> StartParkedExecutionAsync()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
@@ -127,7 +164,7 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
         await using var db = CreateDbContext(interceptor);
         await using var uow = new CoreUnitOfWork(db);
         await uow.BeginTransactionAsync(IsolationLevel.ReadCommitted, CancellationToken.None);
-        await repository.UpdateExecutionAndSnapshotAsync(uow, executionId, status, null, graphJson, CancellationToken.None);
+        await repository.UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, CancellationToken.None);
         await uow.SaveChangesAsync(CancellationToken.None);
         await uow.CommitAsync(CancellationToken.None);
     }

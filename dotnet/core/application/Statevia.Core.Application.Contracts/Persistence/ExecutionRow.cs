@@ -19,7 +19,7 @@ public class ExecutionRow
     public DateTime StartedAt { get; set; }
     /// <summary>更新日時（UTC）。</summary>
     public DateTime UpdatedAt { get; set; }
-    /// <summary>キャンセルを要求されたか。</summary>
+    /// <summary>キャンセルを受け付けたか、<c>Cancelled</c> で終わったか。一度 true にしたら戻さない。</summary>
     public bool CancelRequested { get; set; }
     /// <summary>再起動で失われたか（載荷済みのまま試行上限に達した印）。</summary>
     public bool RestartLost { get; set; }

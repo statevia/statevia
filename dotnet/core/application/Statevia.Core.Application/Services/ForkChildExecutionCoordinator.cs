@@ -648,7 +648,6 @@ public sealed class ForkChildExecutionCoordinator(
                             uow,
                             request.ParentExecutionId,
                             ExecutionProjectionStatuses.Failed,
-                            cancelRequested: true,
                             graphJson,
                             innerCt)
                         .ConfigureAwait(false);

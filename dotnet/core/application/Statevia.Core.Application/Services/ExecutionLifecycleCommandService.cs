@@ -363,6 +363,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     var graphJson = engine.ExportExecutionGraph(engineId);
 
                     ExecutionResponse response;
+                    var projected = true;
                     if (args.ExecutionId is null)
                     {
                         // 同一プロセス受理: セキュリティ snapshot と WorkflowStarted をここで確定する。
@@ -450,6 +451,16 @@ internal sealed class ExecutionLifecycleCommandService(
                                 },
                                 innerCt).ConfigureAwait(false);
                         }
+
+                        await projection.SyncOperationalProjectionAsync(
+                                uow,
+                                resolvedExecutionId,
+                                args.TenantId,
+                                status,
+                                graphJson,
+                                nodeIdToClear: null,
+                                innerCt)
+                            .ConfigureAwait(false);
                     }
                     else
                     {
@@ -470,31 +481,23 @@ internal sealed class ExecutionLifecycleCommandService(
                             Status = ExecutionStatusMapper.ToContract(status),
                             StartedAt = existing.StartedAt
                         };
-                        await executions
-                            .UpdateExecutionAndSnapshotAsync(
+                        // 開始の処理の間に終端がコミットされたら false。待機と checkpoint には触れない。
+                        projected = await projection.WriteProjectionAsync(
                                 uow,
                                 resolvedExecutionId,
+                                args.TenantId,
                                 status,
-                                cancelRequested: existing.CancelRequested,
                                 graphJson,
+                                nodeIdToClear: null,
                                 innerCt)
                             .ConfigureAwait(false);
                     }
 
-                    await projection.SyncOperationalProjectionAsync(
-                            uow,
-                            resolvedExecutionId,
-                            args.TenantId,
-                            status,
-                            graphJson,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false);
-
                     await EnsureOwnershipHeldAsync(uow, resolvedExecutionId, innerCt).ConfigureAwait(false);
 
                     var checkpointSaved = false;
-                    if (string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
+                    if (projected
+                        && string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
                         && ExecutionOperationalProjectionSync.HasDurableWaits(graphJson))
                     {
                         checkpointSaved = await UpsertRuntimeCheckpointAsync(uow, engineId, resolvedExecutionId, innerCt)
@@ -764,11 +767,8 @@ internal sealed class ExecutionLifecycleCommandService(
             async (uow, ctInner) =>
             {
                 // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
-                var (projStatus, projCancel, projGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
-                await executions
-                    .UpdateExecutionAndSnapshotAsync(uow, uuid.Value, projStatus, projCancel, projGraphJson, ctInner)
-                    .ConfigureAwait(false);
-                await projection.SyncOperationalProjectionAsync(
+                var (projStatus, projGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
+                await projection.WriteProjectionAsync(
                         uow,
                         uuid.Value,
                         tenantId,
@@ -1410,16 +1410,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     .ConfigureAwait(false);
                 var graphJson = snapshot?.GraphJson ?? EmptyGraphJson;
 
-                await executions
-                    .UpdateExecutionAndSnapshotAsync(
-                        uow,
-                        executionId,
-                        ExecutionProjectionStatuses.Cancelled,
-                        cancelRequested: true,
-                        graphJson,
-                        innerCt)
-                    .ConfigureAwait(false);
-                await projection.SyncOperationalProjectionAsync(
+                await projection.WriteProjectionAsync(
                         uow,
                         executionId,
                         execution.TenantId,
@@ -1599,7 +1590,6 @@ internal sealed class ExecutionLifecycleCommandService(
     /// 開始できなかった子と中断した子も、分岐の子なら同じ UoW で枝を Failed にして親へ知らせる（<see cref="NotifyChildTerminalInTransactionAsync"/>）。
     /// 知らせないと、分岐が Running のまま残り、親の合流が待ち続ける。
     /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まった親は、中断として Failed になる一方で子が動き続けるので、子へ Cancel を積む（子が無ければ何もしない）。
-    /// <c>cancel_requested</c> は書かない。読んだ値を書き戻すと、読んだ後に受け付けた Cancel のフラグを消しうる。
     /// 所有を失った Worker が、別の Worker の進めた実行を Failed にしないように、実行の状態を書いた後・checkpoint の削除の前に所有を確かめる（<see cref="EnsureOwnershipHeldAsync"/>）。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
@@ -1614,16 +1604,7 @@ internal sealed class ExecutionLifecycleCommandService(
         CancellationToken innerCt)
     {
         graphJson ??= EmptyGraphJson;
-        await executions
-            .UpdateExecutionAndSnapshotAsync(
-                uow,
-                execution.ExecutionId,
-                ExecutionProjectionStatuses.Failed,
-                cancelRequested: null,
-                graphJson,
-                innerCt)
-            .ConfigureAwait(false);
-        await projection.SyncOperationalProjectionAsync(
+        await projection.WriteProjectionAsync(
                 uow,
                 execution.ExecutionId,
                 execution.TenantId,

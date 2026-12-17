@@ -426,6 +426,18 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void CheckpointUnloadedAfterWait(this ILogger logger, Guid executionId, string nodeId);
 
     /// <summary>
+    /// 待機の保存の前に実行の終端がコミットされていたので、checkpoint を保存せずに Engine から外した（Unload）ことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    [LoggerMessage(
+        EventId = 30031,
+        Level = LogLevel.Information,
+        Message = "Unloaded execution without persisting the Wait because it had already reached a terminal state. ExecutionId={executionId} NodeId={nodeId}")]
+    public static partial void UnloadAfterWaitAlreadyTerminal(this ILogger logger, Guid executionId, string nodeId);
+
+    /// <summary>
     /// 投影の同期の後で、実行を Engine から外した（Unload）ことを記録する。
     /// </summary>
     /// <remarks>書いた投影のステータスが終端なら checkpoint を削除してから外す。<c>Running</c> なら checkpoint を保存してから、所有していないときだけ外す。</remarks>

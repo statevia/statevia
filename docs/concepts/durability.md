@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.10.2 |
+| Version | 1.10.3 |
 | 更新日 | 2026-12-16 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.10.3（2026-12-16）**: 終わった実行に遅れて届いた `Running` の書き込みは、状態・グラフ・待機・checkpoint のどれも変えないようにした。終端を守る条件が実際の経路で働いていなかったので、完了した実行が動作中に戻りえた。
 
 **Version 1.10.2（2026-12-16）**: 開始前の実行を `Cancelled` か `Failed` にするときも、所有を確かめるようにした。確かめていなかったので、所有を失った Worker が、ほかの Worker の進めた実行を終端にしうる不具合があった。
 

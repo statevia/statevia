@@ -183,7 +183,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         await using var verify = new CoreDbContext(db.Options);
         var parent = await verify.Executions.SingleAsync(x => x.ExecutionId == parentId);
         Assert.Equal(ExecutionProjectionStatuses.Failed, parent.Status);
-        Assert.True(parent.CancelRequested);
+        Assert.False(parent.CancelRequested);
 
         Assert.Single(workQueue.Items);
         Assert.Equal(ExecutionWorkItemKinds.Cancel, workQueue.Items[0].Kind);

@@ -71,11 +71,11 @@ internal sealed class ExecutionProjectionOrchestrator(
     }
 
     /// <summary>
-    /// Engine から投影用の status / cancel / graph を組み立てる。欠落時は例外。
+    /// Engine から投影用の status / graph を組み立てる。欠落時は例外。
     /// </summary>
     /// <param name="executionId">実行 ID。</param>
     /// <returns>投影タプル。</returns>
-    public (string Status, bool? CancelRequested, string GraphJson) BuildProjectionFromEngine(Guid executionId)
+    public (string Status, string GraphJson) BuildProjectionFromEngine(Guid executionId)
     {
         var engineId = executionId.ToString();
         var snapshot = engine.GetSnapshot(engineId);
@@ -87,7 +87,7 @@ internal sealed class ExecutionProjectionOrchestrator(
 
         var graphJson = engine.ExportExecutionGraph(engineId);
         var status = MapStatus(snapshot);
-        return (status, snapshot.IsCancelled, graphJson);
+        return (status, graphJson);
     }
 
     /// <summary>
@@ -95,19 +95,19 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// </summary>
     /// <param name="executionId">実行 ID。</param>
     /// <returns>投影タプル。欠落時は各要素 null。</returns>
-    public (string? Status, bool? CancelRequested, string? GraphJson) BuildProjectionFromEngineForQueue(Guid executionId)
+    public (string? Status, string? GraphJson) BuildProjectionFromEngineForQueue(Guid executionId)
     {
         var engineId = executionId.ToString();
         var snapshot = engine.GetSnapshot(engineId);
         if (snapshot is null)
         {
             logger.SkipProjectionQueueUpdateDebug(executionId);
-            return (null, null, null);
+            return (null, null);
         }
 
         var graphJson = engine.ExportExecutionGraph(engineId);
         var status = MapStatus(snapshot);
-        return (status, snapshot.IsCancelled, graphJson);
+        return (status, graphJson);
     }
 
     /// <summary>
@@ -148,6 +148,42 @@ internal sealed class ExecutionProjectionOrchestrator(
     }
 
     /// <summary>
+    /// 実行の status とグラフを書き、書けたときだけ待機などの operational 投影を同期する。
+    /// </summary>
+    /// <remarks>
+    /// 既に終端の実行へ遅れた <c>Running</c> を書こうとしたときは、何も書かずに <see langword="false"/> を返す。
+    /// 呼び出し側は Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。
+    /// </remarks>
+    /// <param name="uow">同一 tx の UoW。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="status">投影 status。</param>
+    /// <param name="graphJson">グラフ JSON。</param>
+    /// <param name="nodeIdToClear">クリア対象 Wait nodeId。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書いたら <see langword="true"/>。既に終端で何も書かなかったら <see langword="false"/>。</returns>
+    public async Task<bool> WriteProjectionAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        Guid tenantId,
+        string status,
+        string graphJson,
+        string? nodeIdToClear,
+        CancellationToken ct)
+    {
+        if (!await executions
+                .UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, ct)
+                .ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        await SyncOperationalProjectionAsync(uow, executionId, tenantId, status, graphJson, nodeIdToClear, ct)
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
     /// Engine 状態を executions / operational へ投影し、必要なら Unload と子終端通知を行う。
     /// </summary>
     /// <param name="executionId">実行 ID。</param>
@@ -167,7 +203,7 @@ internal sealed class ExecutionProjectionOrchestrator(
         ArgumentNullException.ThrowIfNull(discardOrRefreshRuntimeCheckpointAsync);
         ArgumentNullException.ThrowIfNull(upsertRuntimeCheckpointAsync);
 
-        var (status, cancelRequested, graphJson) = BuildProjectionFromEngineForQueue(executionId);
+        var (status, graphJson) = BuildProjectionFromEngineForQueue(executionId);
         if (status is null || graphJson is null)
             return;
 
@@ -179,18 +215,19 @@ internal sealed class ExecutionProjectionOrchestrator(
                 if (execution is null)
                     return false;
 
-                await executions
-                    .UpdateExecutionAndSnapshotAsync(uow, executionId, status, cancelRequested, graphJson, innerCt)
-                    .ConfigureAwait(false);
-                await SyncOperationalProjectionAsync(
-                        uow,
-                        executionId,
-                        execution.TenantId,
-                        status,
-                        graphJson,
-                        nodeIdToClear: null,
-                        innerCt)
-                    .ConfigureAwait(false);
+                // 既に終端なら、遅れた Running は何も書かない。Engine の後始末は、終端を書いた側と Worker に任せる。
+                if (!await WriteProjectionAsync(
+                            uow,
+                            executionId,
+                            execution.TenantId,
+                            status,
+                            graphJson,
+                            nodeIdToClear: null,
+                            innerCt)
+                        .ConfigureAwait(false))
+                {
+                    return false;
+                }
 
                 // durable Wait / 物理 Join 待ちが無い／終端なら checkpoint を削除する。
                 // ただし Worker 所有中は lease / fencing 行を消さない（Heartbeat が世代不一致で落ちる）。

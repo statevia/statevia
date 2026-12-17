@@ -39,7 +39,7 @@ describe("ExecutionStatusBanner", () => {
     expect(screen.getByText(new RegExp(`${uiText.entities.execution}は終了しています`))).toBeInTheDocument();
   });
 
-  it("両方 true のとき cancel 要求を優先して表示する", () => {
+  it("両方 true のとき終了メッセージだけを表示する", () => {
     // Arrange
     const props = { cancelRequested: true, terminal: true };
 
@@ -47,6 +47,7 @@ describe("ExecutionStatusBanner", () => {
     render(<ExecutionStatusBanner {...props} />);
 
     // Assert
-    expect(screen.getByText(new RegExp(`${uiText.actions.cancel}を要求済みのため`))).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`${uiText.entities.execution}は終了しています`))).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(`${uiText.actions.cancel}を要求済みのため`))).toBeNull();
   });
 });

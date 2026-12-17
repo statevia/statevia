@@ -276,7 +276,7 @@ internal sealed class ExecutionWaitEventService(
         await WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
 
         // Again → Fork の Suspend Unload 後は in-process snapshot が欠ける。SuspendHandler 投影を正とする。
-        var (engineStillLoaded, pubStatus, pubCancel, pubGraphJson) =
+        var (engineStillLoaded, pubStatus, pubGraphJson) =
             await ResolveProjectionAfterWaitResumeAsync(uuid.Value, ct).ConfigureAwait(false);
 
         // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
@@ -298,7 +298,6 @@ internal sealed class ExecutionWaitEventService(
                     dedupKey,
                     engineStillLoaded,
                     pubStatus,
-                    pubCancel,
                     pubGraphJson,
                     publishedPayload,
                     auditOrigin),
@@ -435,7 +434,6 @@ internal sealed class ExecutionWaitEventService(
         CommandDedupKey? DedupKey,
         bool EngineStillLoaded,
         string PubStatus,
-        bool? PubCancel,
         string PubGraphJson,
         string PublishedPayload,
         AuditOrigin AuditOrigin);
@@ -452,14 +450,13 @@ internal sealed class ExecutionWaitEventService(
         WaitResumePersistRequest request,
         CancellationToken ct)
     {
-        var (liveStatus, liveCancel, liveGraphJson) = projection.BuildProjectionFromEngineForQueue(request.ExecutionId);
+        var (liveStatus, liveGraphJson) = projection.BuildProjectionFromEngineForQueue(request.ExecutionId);
         if (liveStatus is not null && liveGraphJson is not null)
         {
             return request with
             {
                 EngineStillLoaded = true,
                 PubStatus = liveStatus,
-                PubCancel = liveCancel,
                 PubGraphJson = liveGraphJson,
             };
         }
@@ -475,7 +472,6 @@ internal sealed class ExecutionWaitEventService(
             {
                 EngineStillLoaded = false,
                 PubStatus = row.Status,
-                PubCancel = row.CancelRequested,
                 PubGraphJson = snapshot.GraphJson,
             };
         }
@@ -496,16 +492,8 @@ internal sealed class ExecutionWaitEventService(
             {
                 var persist = await RefreshWaitResumePersistRequestAsync(uow, request, ctInner)
                     .ConfigureAwait(false);
-                await executions
-                    .UpdateExecutionAndSnapshotAsync(
-                        uow,
-                        persist.ExecutionId,
-                        persist.PubStatus,
-                        persist.PubCancel,
-                        persist.PubGraphJson,
-                        ctInner)
-                    .ConfigureAwait(false);
-                await projection.SyncOperationalProjectionAsync(
+                // 既に終端なら false。待機と checkpoint には触れず、適用済みの再開の監査と冪等の記録だけを残す。
+                var projected = await projection.WriteProjectionAsync(
                         uow,
                         persist.ExecutionId,
                         persist.TenantId,
@@ -517,7 +505,7 @@ internal sealed class ExecutionWaitEventService(
 
                 await lifecycle.EnsureOwnershipHeldAsync(uow, persist.ExecutionId, ctInner).ConfigureAwait(false);
 
-                if (persist.EngineStillLoaded)
+                if (projected && persist.EngineStillLoaded)
                 {
                     if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(
                             persist.ExecutionId,
@@ -595,13 +583,13 @@ internal sealed class ExecutionWaitEventService(
     /// <returns>
     /// Engine がメモリ上に残っているとき <c>engineStillLoaded</c> は true。
     /// </returns>
-    private async Task<(bool EngineStillLoaded, string Status, bool? CancelRequested, string GraphJson)>
+    private async Task<(bool EngineStillLoaded, string Status, string GraphJson)>
         ResolveProjectionAfterWaitResumeAsync(Guid executionId, CancellationToken ct)
     {
-        var (projectedStatus, projectedCancel, projectedGraphJson) = projection.BuildProjectionFromEngineForQueue(executionId);
+        var (projectedStatus, projectedGraphJson) = projection.BuildProjectionFromEngineForQueue(executionId);
         if (projectedStatus is not null && projectedGraphJson is not null)
         {
-            return (true, projectedStatus, projectedCancel, projectedGraphJson);
+            return (true, projectedStatus, projectedGraphJson);
         }
 
         var unloadedSnapshot = await executor.ExecuteReadOnlyAsync(
@@ -620,7 +608,7 @@ internal sealed class ExecutionWaitEventService(
                 $"Cannot project execution '{executionId:D}': engine snapshot is missing after Resume unload.");
         }
 
-        return (false, unloadedRow.Status, unloadedRow.CancelRequested, unloadedSnapshot.GraphJson);
+        return (false, unloadedRow.Status, unloadedSnapshot.GraphJson);
     }
 
     /// <summary>

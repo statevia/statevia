@@ -288,11 +288,10 @@ public sealed class ForkExpansionHostHandlerTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task UpdateExecutionAndSnapshotAsync(
+        public Task<bool> UpdateExecutionAndSnapshotAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             string status,
-            bool? cancelRequested,
             string graphJson,
             CancellationToken ct) =>
             throw new NotImplementedException();

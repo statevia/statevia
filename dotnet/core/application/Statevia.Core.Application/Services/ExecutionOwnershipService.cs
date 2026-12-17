@@ -208,6 +208,11 @@ internal sealed class ExecutionOwnershipService(
                 var waitNodeId = checkpoint.PendingWaits[0].NodeId;
                 await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, waitNodeId, ct)
                     .ConfigureAwait(false);
+
+                // 保存の間に Cancel などで Engine が終端になり、載ったままなら、最後の投影の更新まで行う。
+                if (engine.GetSnapshot(engineId) is { IsTerminal: true })
+                    continue;
+
                 return;
             }
 

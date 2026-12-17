@@ -76,20 +76,21 @@ public interface IExecutionRepository
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="status">投影 status。</param>
-    /// <param name="cancelRequested">取消要求。null なら既存値を維持する。</param>
     /// <param name="graphJson">実行グラフ JSON。未変化なら snapshot UPDATE しない。</param>
     /// <param name="ct">キャンセル。</param>
     /// <remarks>
-    /// 明示の Cancel 以外で、終端 status を <c>Running</c> に戻さない。戻さなかったときは graph も書かない。
+    /// <para>終端 status を <c>Running</c> に戻さない。戻さなかったときは graph も書かず、<see langword="false"/> を返す。
     /// 遅れた persist がキューの Completed を上書きするのを防ぐ。並行するトランザクションのあいだでも成り立つように、
-    /// 判定は status の UPDATE の条件として行う（先に読んで判定しない）。
+    /// 判定は status の UPDATE の条件として行う（先に読んで判定しない）。</para>
+    /// <para><see langword="false"/> のとき、呼び出し側は待機の同期と Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。</para>
+    /// <para><c>cancel_requested</c> は「Cancel を受け付けたか、<c>Cancelled</c> で終わった」を表し、一度 true にしたら戻さない。
+    /// このメソッドは <c>Cancelled</c> を書くときだけ true にし、ほかの status では変えない。</para>
     /// </remarks>
-    /// <returns>更新が終わると完了するタスク。</returns>
-    Task UpdateExecutionAndSnapshotAsync(
+    /// <returns>status を書いたら <see langword="true"/>。<c>Running</c> を書こうとした実行が既に終端のときは何も書かずに <see langword="false"/>。</returns>
+    Task<bool> UpdateExecutionAndSnapshotAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
-        bool? cancelRequested,
         string graphJson,
         CancellationToken ct);
 
