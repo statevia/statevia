@@ -105,6 +105,8 @@ public sealed class ForkChildExecutionCoordinatorGraphComposeTests
             new GuidIdGenerator(),
             new StubDisplayIdWrites(),
             new EventStoreRepository(new GuidIdGenerator()),
+            new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
+            new ExecutionOwnershipTracker(),
             Options.Create(new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 }),
             NullLogger<ForkChildExecutionCoordinator>.Instance);
     }

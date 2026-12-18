@@ -23,6 +23,8 @@ namespace Statevia.Core.Application.Services;
 /// <param name="idGenerator">ID 生成。</param>
 /// <param name="displayIdWrites">display ID 割当。</param>
 /// <param name="eventStore">イベントストア。</param>
+/// <param name="terminalWriteGuard">親を Failed にする前の確かめ。</param>
+/// <param name="ownership">Worker 所有トラッカー（親の所有の世代を控える）。</param>
 /// <param name="options">展開リトライ設定。</param>
 /// <param name="logger">ログ。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
@@ -38,6 +40,8 @@ public sealed class ForkChildExecutionCoordinator(
     IIdGenerator idGenerator,
     IDisplayIdWriteService displayIdWrites,
     IEventStoreRepository eventStore,
+    ExecutionTerminalWriteGuard terminalWriteGuard,
+    ExecutionOwnershipTracker ownership,
     IOptions<ForkChildExpansionOptions> options,
     ILogger<ForkChildExecutionCoordinator> logger) : IForkChildExecutionCoordinator
 {
@@ -604,7 +608,10 @@ public sealed class ForkChildExecutionCoordinator(
     /// 親自身も外側の Fork の子なら（ネストした Fork）、同じトランザクションで外側の枝を Failed にして外側の親へ知らせる。
     /// この終端は Engine の投影を通らないので、知らせないと外側の合流が待ち続ける。
     /// 展開のリトライ中に Cancel されるなどして親が既に終端なら、その状態と通知を変えず、残りの子への Cancel だけを積む。
+    /// 親を Failed にする前に、親の行をロックして終端の前の確かめをする（<see cref="ExecutionTerminalWriteGuard.TryLockForTerminalWriteAsync"/>）。
+    /// 所有を失った Worker が、新しい持ち主の進めた親を Failed にしないため。所有を失っていれば例外になり、子への Cancel も積まない。
     /// 親の Engine の Unload は、呼び出し側の <see cref="ForkExpansionHostHandler"/> が行う。
+    /// 待機と実行カーソルは消さない（投影オーケストレータに依存すると循環するため。Fork に着いた直後なので、親の待機はふつう無い）。
     /// </remarks>
     private async Task FailParentAfterExhaustionAsync(
         ForkExpansionRequest request,
@@ -619,9 +626,16 @@ public sealed class ForkChildExecutionCoordinator(
             request.TenantId);
 
         var now = DateTime.UtcNow;
+        long? ownerGeneration = ownership.TryGet(request.ParentExecutionId, out _, out var generation)
+            ? generation
+            : null;
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
+                    var writesParent = await terminalWriteGuard
+                        .TryLockForTerminalWriteAsync(uow, request.ParentExecutionId, ownerGeneration, innerCt)
+                        .ConfigureAwait(false);
+
                     var rows = await branches.ListByParentAndForkNodeAsync(
                             uow,
                             request.ParentExecutionId,
@@ -631,9 +645,7 @@ public sealed class ForkChildExecutionCoordinator(
 
                     await EnqueueCancelForRunningBranchesAsync(uow, rows, now, innerCt).ConfigureAwait(false);
 
-                    var parent = await executions.GetByExecutionIdAsync(uow, request.ParentExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (parent is not null && ExecutionProjectionStatuses.IsTerminal(parent.Status))
+                    if (!writesParent)
                         return;
 
                     var snapshot = await executions.GetSnapshotByExecutionIdAsync(

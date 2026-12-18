@@ -5157,6 +5157,8 @@ public sealed class ExecutionServiceTests
             projection,
             checkpointService,
             NullLogger<ExecutionForkJoinCoordinator>.Instance,
+            terminalWriteGuard,
+            ownership,
             forkChildCoordinator);
         var waitEvents = new ExecutionWaitEventService(
             engine,
@@ -5583,6 +5585,64 @@ public sealed class ExecutionServiceTests
         Assert.Equal(1, coordinator.EvaluateJoinCalls);
         Assert.Contains(executionRepo.Updates, u => u.Status == ExecutionProjectionStatuses.Failed);
         Assert.Equal(1, engine.UnloadCalls);
+    }
+
+    /// <summary>
+    /// ChildCompleted Resume で Join Failed でも、親の所有を失っていたら（別の世代）、親を Failed にせず、外側の親へも知らせずに例外になる（U6）。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenJoinFailedAfterOwnershipLost_WritesNothing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.OtherGeneration;
+        scenario.Coordinator.EvaluateJoinResult = new ForkJoinEvaluation(
+            ForkJoinEvaluationKind.Failed,
+            "Join1",
+            FailureStatus: ExecutionProjectionStatuses.Failed);
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.Service.ResumeNodeAsync(
+            scenario.ExecutionId.ToString("D"),
+            "fork-1",
+            ExecutionWaitEventNames.ChildCompleted,
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Equal(1, scenario.Coordinator.EvaluateJoinCalls);
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Empty(scenario.Coordinator.InTransactionChildTerminalNotifications);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>ChildCompleted Resume で Join Failed でも、親が既に終端なら状態を変えない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenJoinFailedButParentTerminal_KeepsStatus()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Cancelled, owned: true);
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Missing;
+        scenario.Coordinator.EvaluateJoinResult = new ForkJoinEvaluation(
+            ForkJoinEvaluationKind.Failed,
+            "Join1",
+            FailureStatus: ExecutionProjectionStatuses.Failed);
+
+        // Act
+        await scenario.Service.ResumeNodeAsync(
+            scenario.ExecutionId.ToString("D"),
+            "fork-1",
+            ExecutionWaitEventNames.ChildCompleted,
+            idempotencyKey: null,
+            new CommandRequestContext("WORKER", "/internal"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Empty(scenario.Coordinator.InTransactionChildTerminalNotifications);
     }
 
     /// <summary>

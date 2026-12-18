@@ -239,6 +239,8 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
             new GuidIdGenerator(),
             new StubDisplayIdWrites(),
             new EventStoreRepository(new GuidIdGenerator()),
+            new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
+            new ExecutionOwnershipTracker(),
             Options.Create(options),
             NullLogger<ForkChildExecutionCoordinator>.Instance);
     }

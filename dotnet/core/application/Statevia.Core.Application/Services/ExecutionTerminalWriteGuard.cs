@@ -4,7 +4,7 @@ using Statevia.Core.Application.Contracts.Persistence;
 namespace Statevia.Core.Application.Services;
 
 /// <summary>終端の前の確かめの判定。</summary>
-internal enum ExecutionTerminalWriteDecision
+public enum ExecutionTerminalWriteDecision
 {
     /// <summary>実行は終端でなく、所有を持っている。終端を書いてよい。</summary>
     WriteTerminal,
@@ -19,7 +19,7 @@ internal enum ExecutionTerminalWriteDecision
 /// <summary>終端の前の確かめの結果。</summary>
 /// <param name="Decision">判定。</param>
 /// <param name="Status">ロックした実行の行の投影 status。</param>
-internal readonly record struct ExecutionTerminalWriteCheck(ExecutionTerminalWriteDecision Decision, string Status);
+public readonly record struct ExecutionTerminalWriteCheck(ExecutionTerminalWriteDecision Decision, string Status);
 
 /// <summary>
 /// Worker が実行の終端を書く前に、実行の行と所有の行をこの順でロックし、終端を書いてよいかを決める。
@@ -40,7 +40,7 @@ internal readonly record struct ExecutionTerminalWriteCheck(ExecutionTerminalWri
 /// </remarks>
 /// <param name="executions">実行の行のロックと状態の読み取り。</param>
 /// <param name="checkpointStore">所有の行のロック。</param>
-internal sealed class ExecutionTerminalWriteGuard(
+public sealed class ExecutionTerminalWriteGuard(
     IExecutionRepository executions,
     IExecutionCheckpointStore checkpointStore)
 {
@@ -75,5 +75,32 @@ internal sealed class ExecutionTerminalWriteGuard(
                 $"The worker lost ownership of execution '{executionId:D}' (generation {ownerGeneration}).")
         };
         return new ExecutionTerminalWriteCheck(decision, status);
+    }
+
+    /// <summary>
+    /// 実行を、Engine を通さずに終端にしてよいかを決める。所有を持つときは判定の表に従い、持たないときは終端でない行だけをロックする。
+    /// </summary>
+    /// <remarks>
+    /// 物理 Fork の親を、合流の失敗や展開の上限で終端にする経路で、書き込みのトランザクションの最初に使う。
+    /// 既に終端なら（所有の行の有無にかかわらず）状態を変えないので <see langword="false"/> を返す。所有を失っていれば例外にする。
+    /// 所有を持たない経路（同期経路）では、<see cref="IExecutionRepository.TryLockActiveAsync"/> で終端でない行だけをロックする。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。トランザクションの最初で呼ぶ。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ownerGeneration">処理の入口で控えた所有の世代。所有を持たなければ null。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>終端を書いてよいとき <see langword="true"/>。既に終端か、行が無いとき <see langword="false"/>。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
+    public async Task<bool> TryLockForTerminalWriteAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        long? ownerGeneration,
+        CancellationToken ct)
+    {
+        if (ownerGeneration is not { } generation)
+            return await executions.TryLockActiveAsync(uow, executionId, ct).ConfigureAwait(false);
+
+        var check = await CheckAsync(uow, executionId, generation, ct).ConfigureAwait(false);
+        return check.Decision is ExecutionTerminalWriteDecision.WriteTerminal;
     }
 }
