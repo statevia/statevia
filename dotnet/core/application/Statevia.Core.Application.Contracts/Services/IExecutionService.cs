@@ -36,7 +36,8 @@ public interface IExecutionService
     /// <summary>
     /// Engine 載荷前の恒久失敗として投影を Failed にする。すでに終端なら status は変えない。
     /// </summary>
-    /// <remarks>このプロセスが実行の所有を失っていれば、何も書かずに <see cref="ExecutionOwnershipLostException"/> を投げる。呼び出し元の Worker は work item を Complete せず、失敗に数えずに戻す。</remarks>
+    /// <remarks>Worker が所有を取った後にだけ呼ぶ。このプロセスが実行の所有を持っていないか失っていれば、何も書かずに <see cref="ExecutionOwnershipLostException"/> を投げる。
+    /// 呼び出し元の Worker は work item を Complete せず、失敗に数えずに戻す。</remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>更新完了を表すタスク。</returns>
@@ -48,6 +49,7 @@ public interface IExecutionService
     /// 未分類例外の試行上限。載荷済みなら Failed にせず checkpoint を残し <c>restartLost</c> を付ける。
     /// 未載荷なら <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。
     /// </summary>
+    /// <remarks>所有の扱いは <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。</remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>更新完了を表すタスク。</returns>

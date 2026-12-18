@@ -9,7 +9,7 @@
 
 ---
 
-**Version 1.13（2026-12-18）**: 投影キューの投影の更新が、所有を失っていたので書かずに終えたログ（`70408`、Warning）を足す。キーは既存の `ExecutionId` を使う。所有の喪失のログ（`70016`）は、Engine に載っている実行の Cancel で所有が無いときと、終端を書く前の確かめで所有を失っていたときにも出る。
+**Version 1.13（2026-12-18）**: 投影キューの投影の更新が、所有を失っていたので書かずに終えたログ（`70408`、Warning）と、Worker が所有を取る前に例外になった work item を試行回数に数えずに戻したログ（`70019`、Warning）を足す。キーは既存の `ExecutionId` を使う。所有の喪失のログ（`70016`）は、Engine に載っている実行の Cancel で所有が無いときと、終端を書く前の確かめで所有を失っていたときにも出る。
 
 **Version 1.12（2026-12-16）**: 待機の保存の前に実行の終端がコミットされていたので、checkpoint を保存せずに Engine から降ろしたログ（`30031`、Information）を足す。キーは既存の `ExecutionId` / `NodeId` を使う。
 
@@ -160,7 +160,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ドレインの上限時間 | `DrainTimeoutMs` | Worker | 同じログ（`70011`）。ミリ秒。`Statevia:Runtime:Worker:DrainTimeout` |
 | 打ち切った件数 | `AbandonedCount` | Worker | ドレインの上限時間切れ（`70013`）。打ち切って手放す実行の件数 |
 | 打ち切った実行 | `ExecutionIds` | Worker | 同じログ（`70013`）。実行の UUID をカンマ区切りで並べる。`MaxConcurrency` の上限（64）を超えない |
-| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`）・同じ実行を処理中で戻したとき（`70017`）・そのとき戻せなかったとき（`70018`） |
+| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`）・同じ実行を処理中で戻したとき（`70017`）・そのとき戻せなかったとき（`70018`）・所有を取る前の例外で戻したとき（`70019`） |
 | work item 種別 | `WorkItemKind` | Worker | Start / Resume / Cancel |
 | 恒久失敗理由 | `FailureReason` | Worker | `restore_invalid` / `definition_version_missing` / `max_attempts`。YAML 全文は出さない |
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |

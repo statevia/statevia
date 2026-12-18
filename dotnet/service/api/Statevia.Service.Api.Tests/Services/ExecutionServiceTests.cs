@@ -6911,6 +6911,7 @@ public sealed class ExecutionServiceTests
                 Dedup = new FakeCommandDedupRepository(),
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                OwnershipTracker = OwnedBy(executionId),
             });
 
         // Act
@@ -6931,7 +6932,7 @@ public sealed class ExecutionServiceTests
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
 
         // Act
         await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
@@ -8547,7 +8548,7 @@ public sealed class ExecutionServiceTests
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
 
         // Act
         await scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None);
@@ -8618,7 +8619,7 @@ public sealed class ExecutionServiceTests
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
         scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Cancelled;
 
         // Act
@@ -10139,6 +10140,29 @@ public sealed class ExecutionServiceTests
     }
 
     /// <summary>未分類上限テスト用の Lifecycle 依存を組み立てる。</summary>
+    /// <summary>
+    /// 所有の無い Worker は、試行の上限や恒久の失敗でも、実行を Failed にも restartLost にもせず、ロックも取らずに例外になる（要件2.2）。
+    /// </summary>
+    /// <param name="permanent">恒久の失敗の記録か（false なら試行の上限の記録）。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MarkFailure_WhenWorkerHasNoOwnership_ThrowsWithoutWriting(bool permanent)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => permanent
+            ? scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None)
+            : scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
     private static (ExecutionService Sut, FakeExecutionRepository Executions, FakeExecutionCheckpointStore Checkpoints) BuildAttemptLimitSut(
         SqliteTestDatabase sqlite,
         Guid executionId,
@@ -10190,6 +10214,7 @@ public sealed class ExecutionServiceTests
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
+                OwnershipTracker = OwnedBy(executionId),
             });
         return (sut, executionRepo, checkpointStore);
     }

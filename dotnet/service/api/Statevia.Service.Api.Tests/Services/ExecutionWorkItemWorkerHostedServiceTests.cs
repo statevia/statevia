@@ -554,6 +554,89 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
     }
 
+    /// <summary>
+    /// 所有を取る前（所有の獲得）の例外は、試行の上限に達していても、Failed も restartLost も書かず、Complete もせずに数えずに戻す（要件2.2）。
+    /// </summary>
+    /// <param name="kind">work item の種類。</param>
+    [Theory]
+    [InlineData(ExecutionWorkItemKinds.Start)]
+    [InlineData(ExecutionWorkItemKinds.Resume)]
+    [InlineData(ExecutionWorkItemKinds.Cancel)]
+    public async Task ExecuteAsync_WhenOwnershipAcquireThrowsAtMaxAttempts_ReleasesWithoutCounting(string kind)
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [CreateItemAtMaxAttempts(kind)] };
+        var executions = new RecordingExecutionService
+        {
+            BeginOwnedSessionException = new InvalidOperationException("db is down")
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+
+        // Act
+        await RunUntilReleasedAsync(provider, queue);
+
+        // Assert
+        AssertReleasedWithoutFailing(queue, executions);
+    }
+
+    /// <summary>テナントの解決の例外も、所有を取る前の例外として、試行の上限でも数えずに戻す（要件2.2）。</summary>
+    /// <param name="kind">work item の種類。</param>
+    [Theory]
+    [InlineData(ExecutionWorkItemKinds.Start)]
+    [InlineData(ExecutionWorkItemKinds.Resume)]
+    [InlineData(ExecutionWorkItemKinds.Cancel)]
+    public async Task ExecuteAsync_WhenTenantLookupThrowsAtMaxAttempts_ReleasesWithoutCounting(string kind)
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [CreateItemAtMaxAttempts(kind)] };
+        var executions = new RecordingExecutionService();
+        var platformData = new StubPlatformDataAccess
+        {
+            FindTenantException = new InvalidOperationException("db is down")
+        };
+        await using var provider = BuildProvider(queue, executions, platformData);
+
+        // Act
+        await RunUntilReleasedAsync(provider, queue);
+
+        // Assert
+        AssertReleasedWithoutFailing(queue, executions);
+        Assert.Equal(0, executions.BeginOwnedSessionCalls);
+    }
+
+    /// <summary>試行の上限に達した work item を作る。</summary>
+    private static ExecutionWorkItemRow CreateItemAtMaxAttempts(string kind) =>
+        new()
+        {
+            WorkItemId = Guid.NewGuid(),
+            ExecutionId = Guid.NewGuid(),
+            Kind = kind,
+            Payload = "{}",
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 20,
+            CreatedAt = DateTime.UtcNow
+        };
+
+    /// <summary>上限 20 回の Worker を動かし、work item が戻されるまで待つ。</summary>
+    private static async Task RunUntilReleasedAsync(ServiceProvider provider, FakeWorkerQueue queue)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(() => queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(1.5));
+        await sut.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>数えずに戻し、Complete も失敗の記録もしていないことを確かめる。</summary>
+    private static void AssertReleasedWithoutFailing(FakeWorkerQueue queue, RecordingExecutionService executions)
+    {
+        Assert.True(queue.ReleaseWithoutCountingAttemptCallCount >= 1);
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Equal(0, executions.CancelCalls);
+    }
+
     /// <summary>所有 miss を MaxAttempts 回繰り返しても attempts は増えず Failed にしない。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenOwnershipMissRepeatsToMaxAttempts_DoesNotIncreaseAttemptsOrFail()
@@ -2128,10 +2211,15 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             "t1",
             TenantLifecycle.Active);
 
+        /// <summary>設定すると、実行のテナントの解決がこの例外で失敗する。</summary>
+        public Exception? FindTenantException { get; set; }
+
         public Task<ExecutionTenantLookup?> FindExecutionTenantAsync(
             Guid executionId,
             CancellationToken cancellationToken) =>
-            Task.FromResult(TenantToReturn);
+            FindTenantException is { } exception
+                ? Task.FromException<ExecutionTenantLookup?>(exception)
+                : Task.FromResult(TenantToReturn);
 
         public Task<TenantRow?> FindTenantByKeyAsync(string tenantKey, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
@@ -2394,6 +2482,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         private int _openSessionPeak;
 
         public long? BeginGenerationToReturn { get; set; } = 1;
+
+        /// <summary>設定すると、所有の獲得がこの例外で失敗する。</summary>
+        public Exception? BeginOwnedSessionException { get; set; }
         public int BeginOwnedSessionCalls => Volatile.Read(ref _beginOwnedSessionCalls);
         public int EndOwnedSessionCalls => Volatile.Read(ref _endOwnedSessionCalls);
 
@@ -2451,6 +2542,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct)
         {
             Interlocked.Increment(ref _beginOwnedSessionCalls);
+            if (BeginOwnedSessionException is { } exception)
+                return Task.FromException<long?>(exception);
+
             if (BeginGenerationToReturn is not null)
             {
                 var open = Interlocked.Increment(ref _openSessions);

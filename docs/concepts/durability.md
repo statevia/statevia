@@ -9,7 +9,7 @@
 
 ---
 
-**Version 1.11.0（2026-12-18）**: Engine に載っている実行の Cancel と、終端を書く投影の更新でも、所有の世代を確かめるようにした。これまでは、所有を失った Worker の Cancel が、ほかの Worker の終えた実行を `Cancelled` に書き換えうる既知の制約があった。終端で Engine に載っていない実行の Cancel は、試行の上限まで繰り返さずに終える。
+**Version 1.11.0（2026-12-18）**: Engine に載っている実行の Cancel と、終端を書く投影の更新でも、所有の世代を確かめるようにした。これまでは、所有を失った Worker の Cancel が、ほかの Worker の終えた実行を `Cancelled` に書き換えうる既知の制約があった。終端で Engine に載っていない実行の Cancel は、試行の上限まで繰り返さずに終える。所有を取る前（テナントの解決・所有の獲得）の例外は、試行に数えずに戻し、所有の無い Worker が実行を `Failed` にしないようにした。
 
 **Version 1.10.4（2026-12-17）**: checkpoint を消すかを、Engine の今の状態ではなく、同じトランザクションで書いた実行の状態で決めるようにした。`Running` を書いた直後に Cancel で Engine が終端になると、所有を持つ実行の行（所有の情報を含む）が終端の前に消えていた。
 
@@ -98,7 +98,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 `execution_cursors` と `execution_waits`（EventWait の durable wait）は、executions 更新と**同一トランザクション**で同期します。cursor は投影キューと checkpoint 永続化が重なっても PK の原子 upsert で 1 行に収束します。read-model の GET は cursor に依存せず、グラフスナップショットを正とします。
 
-`execution_work_items` の kind は **Start / Resume / Cancel** です（Delay 期限も `Resume` + `mode=event`）。複数の API プロセスは PostgreSQL の `FOR UPDATE SKIP LOCKED` により同一項目を同時処理しません。未完了 item が無い Claim は EXISTS のみで、空の UPDATE トランザクションは開きません。1 ワーカープロセスは `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで Start / Resume を同時処理し、Cancel は独立ループです。同一プロセスが Engine に載荷済みなら Cancel は先に Engine `CancelAsync`（Action CT と次遷移抑制）を呼び、その後 AwaitLoad を IRQ します。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長します。非 Wait Running が無い無進捗が `NoProgressTimeout` を超えると Unload し work item を Complete します（実行行は当面 Running）。保存版の Restore 不能など直らない失敗は Release せず Complete し、未載荷の Start / Resume なら投影を `Failed` にします。未分類例外は `MaxAttempts`（既定 20）で止めます。ただし **開始済み Resume**（非空 graph または正当な runtime checkpoint）の未分類上限は投影を `Failed` にせず checkpoint を残し、既存の `restartLost` を立てます。所有獲得失敗は上限に含めず、claim で増えた `attempts` を戻して Release します。投影キューは現状グローバル直列です。
+`execution_work_items` の kind は **Start / Resume / Cancel** です（Delay 期限も `Resume` + `mode=event`）。複数の API プロセスは PostgreSQL の `FOR UPDATE SKIP LOCKED` により同一項目を同時処理しません。未完了 item が無い Claim は EXISTS のみで、空の UPDATE トランザクションは開きません。1 ワーカープロセスは `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで Start / Resume を同時処理し、Cancel は独立ループです。同一プロセスが Engine に載荷済みなら Cancel は先に Engine `CancelAsync`（Action CT と次遷移抑制）を呼び、その後 AwaitLoad を IRQ します。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長します。非 Wait Running が無い無進捗が `NoProgressTimeout` を超えると Unload し work item を Complete します（実行行は当面 Running）。保存版の Restore 不能など直らない失敗は Release せず Complete し、未載荷の Start / Resume なら投影を `Failed` にします。未分類例外は `MaxAttempts`（既定 20）で止めます。ただし **開始済み Resume**（非空 graph または正当な runtime checkpoint）の未分類上限は投影を `Failed` にせず checkpoint を残し、既存の `restartLost` を立てます。所有獲得失敗は上限に含めず、claim で増えた `attempts` を戻して Release します。所有を取る前の例外（テナントの解決や所有の獲得での DB の障害など）も同じく上限に含めず、実行を `Failed` にも `restartLost` にもせずに戻します（ログ `70019`）。`Failed` や `restartLost` を書けるのは、所有を持つ Worker だけです。投影キューは現状グローバル直列です。
 
 実行中の所有正本は `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation` です。`lease_until` は recovery 検討のトリガに過ぎず、排他は **`owner_generation`（世代）を条件にした更新（fencing）** で担保します。所有の操作は、どれも DB 上の条件付きの 1 文です。
 

@@ -837,11 +837,18 @@ internal sealed class ExecutionLifecycleCommandService(
         if (!string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
             return null;
 
-        return ownership.TryGet(executionId, out _, out var generation)
+        return RequireOwnerGeneration(executionId);
+    }
+
+    /// <summary>トラッカーから所有の世代を控える。このプロセスが所有を持っていなければ例外にする。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <returns>控えた所有の世代。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有が無いとき。</exception>
+    private long RequireOwnerGeneration(Guid executionId) =>
+        ownership.TryGet(executionId, out _, out var generation)
             ? generation
             : throw new ExecutionOwnershipLostException(
-                $"The worker does not hold ownership of execution '{executionId:D}' to cancel it.");
-    }
+                $"The worker does not hold ownership of execution '{executionId:D}'.");
 
     /// <summary>
     /// Engine に載せて取り消す。Worker の Cancel で、実行が既に終端で Engine に載っていなければ、Engine を使わない。
@@ -1379,7 +1386,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     }
 
                     var result = InterruptedExecutionGraph.CloseOpenNodes(state.GraphJson, DateTime.UtcNow);
-                    await ApplyUnstartedPermanentFailureAsync(uow, current, result.GraphJson, innerCt)
+                    await ApplyUnstartedPermanentFailureAsync(uow, current, result.GraphJson, ownerGeneration: null, innerCt)
                         .ConfigureAwait(false);
                     return (InterruptedFailOutcome.Failed, result);
                 },
@@ -1680,9 +1687,14 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。何も書かない。</exception>
+    /// <remarks>
+    /// Worker が所有を取った後の失敗にだけ使う。入口で所有の世代を控え、無ければ何もせずに <see cref="ExecutionOwnershipLostException"/> にする。
+    /// 所有の無い Worker が、ほかの Worker の進めている実行を Failed にしないため。書くときは控えた世代で確かめる。
+    /// </remarks>
+    /// <exception cref="ExecutionOwnershipLostException">所有が無いか、所有を失っていたとき。何も書かない。</exception>
     public async Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct)
     {
+        var ownerGeneration = RequireOwnerGeneration(executionId);
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
         var tenantId = tenantContext.GetRequiredTenantId();
 
@@ -1700,7 +1712,7 @@ internal sealed class ExecutionLifecycleCommandService(
 
                 var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
                     .ConfigureAwait(false);
-                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, innerCt)
+                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, ownerGeneration, innerCt)
                     .ConfigureAwait(false);
                 return true;
             },
@@ -1717,9 +1729,11 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。何も書かない。</exception>
+    /// <remarks>所有の扱いは <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。</remarks>
+    /// <exception cref="ExecutionOwnershipLostException">所有が無いか、所有を失っていたとき。何も書かない。</exception>
     public async Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct)
     {
+        var ownerGeneration = RequireOwnerGeneration(executionId);
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
         var tenantId = tenantContext.GetRequiredTenantId();
 
@@ -1743,12 +1757,13 @@ internal sealed class ExecutionLifecycleCommandService(
                     || HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson);
                 if (hydrated)
                 {
-                    await EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
+                    await EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration, innerCt)
+                        .ConfigureAwait(false);
                     await executions.MarkRestartLostAsync(uow, executionId, innerCt).ConfigureAwait(false);
                     return AttemptLimitOutcome.RestartLost;
                 }
 
-                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, innerCt)
+                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, ownerGeneration, innerCt)
                     .ConfigureAwait(false);
                 return AttemptLimitOutcome.Failed;
             },
@@ -1783,12 +1798,14 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="execution">終端にする実行行。</param>
     /// <param name="graphJson">書き込む実行グラフ JSON。null なら空のグラフ。</param>
+    /// <param name="ownerGeneration">呼び出し元が控えた所有の世代。null ならトラッカーの世代で確かめる。</param>
     /// <param name="innerCt">キャンセル。</param>
     /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。トランザクション全体を戻す。</exception>
     private async Task ApplyUnstartedPermanentFailureAsync(
         ICoreUnitOfWork uow,
         ExecutionRow execution,
         string? graphJson,
+        long? ownerGeneration,
         CancellationToken innerCt)
     {
         graphJson ??= EmptyGraphJson;
@@ -1801,7 +1818,8 @@ internal sealed class ExecutionLifecycleCommandService(
                 nodeIdToClear: null,
                 innerCt)
             .ConfigureAwait(false);
-        await EnsureOwnershipHeldAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
+        await EnsureOwnershipHeldWithGenerationAsync(uow, execution.ExecutionId, ownerGeneration, innerCt)
+            .ConfigureAwait(false);
         await checkpointStore.DeleteAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
         await NotifyChildTerminalInTransactionAsync(
                 uow,
