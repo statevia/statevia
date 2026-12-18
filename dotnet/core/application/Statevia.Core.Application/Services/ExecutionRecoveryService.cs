@@ -97,8 +97,8 @@ internal sealed class ExecutionRecoveryService(
                 {
                     await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                             uow,
-                            engineId,
                             executionId,
+                            status,
                             innerCt)
                         .ConfigureAwait(false);
                 }

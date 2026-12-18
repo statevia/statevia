@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.12 |
-| 更新日 | 2026-12-16 |
+| Version | 1.13 |
+| 更新日 | 2026-12-18 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.13（2026-12-18）**: 投影キューの投影の更新が、所有を失っていたので書かずに終えたログ（`70408`、Warning）を足す。キーは既存の `ExecutionId` を使う。所有の喪失のログ（`70016`）は、Engine に載っている実行の Cancel で所有が無いときと、終端を書く前の確かめで所有を失っていたときにも出る。
 
 **Version 1.12（2026-12-16）**: 待機の保存の前に実行の終端がコミットされていたので、checkpoint を保存せずに Engine から降ろしたログ（`30031`、Information）を足す。キーは既存の `ExecutionId` / `NodeId` を使う。
 

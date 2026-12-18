@@ -140,6 +140,14 @@ internal sealed class EventStoreRepository : IEventStoreRepository
     }
 
     /// <inheritdoc />
+    public Task<bool> ExistsAsync(ICoreUnitOfWork uow, Guid executionId, EventStoreEventType eventType, CancellationToken ct)
+    {
+        var typeString = eventType.ToPersistedString();
+        return uow.GetDb().EventStore.AsNoTracking()
+            .AnyAsync(e => e.ExecutionId == executionId && e.Type == typeString, ct);
+    }
+
+    /// <inheritdoc />
     public async Task<long> GetMaxSeqAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct = default)
     {
         var max = await uow.GetDb().EventStore.AsNoTracking()

@@ -61,4 +61,16 @@ public interface IEventStoreRepository
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>最大 seq。監査イベントが無ければ 0。</returns>
     Task<long> GetMaxSeqAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct = default);
+
+    /// <summary>実行に、指定した種別の監査イベントが 1 件以上あるかを返す。</summary>
+    /// <remarks>
+    /// 終端の後に、足りない監査イベントだけを足すかを決めるのに使う（Cancel が投影の更新と行き違った場合の <c>WorkflowCancelled</c>）。
+    /// 同時に 2 つが足そうとした場合は、Serializable のトランザクションで片方が直列化の失敗になり、やり直して足さない。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="eventType">監査イベントの種別。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>1 件以上あれば <see langword="true"/>。</returns>
+    Task<bool> ExistsAsync(ICoreUnitOfWork uow, Guid executionId, EventStoreEventType eventType, CancellationToken ct);
 }

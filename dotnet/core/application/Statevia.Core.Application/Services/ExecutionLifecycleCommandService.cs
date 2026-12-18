@@ -44,6 +44,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="workQueue">work queue（任意）。</param>
 /// <param name="forkChildCoordinator">Fork 協調（任意）。</param>
 /// <param name="auditContext">監査イベントに残す Actor と相関 ID の決定。</param>
+/// <param name="terminalWriteGuard">Worker の Cancel が終端を書く前の確かめ。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -71,6 +72,7 @@ internal sealed class ExecutionLifecycleCommandService(
     ExecutionIdempotencyService idempotency,
     ExecutionProjectionOrchestrator projection,
     IAuditContext auditContext,
+    ExecutionTerminalWriteGuard terminalWriteGuard,
     IExecutionWorkQueue? workQueue = null,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
@@ -607,12 +609,27 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="ct">キャンセル。</param>
     /// <returns>確認が終わると完了するタスク。</returns>
     /// <exception cref="ExecutionOwnershipLostException">所有の世代が一致しないとき。</exception>
-    public async Task EnsureOwnershipHeldAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    public Task EnsureOwnershipHeldAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
+        EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration: null, ct);
+
+    /// <summary>
+    /// 控えた世代（null ならトラッカーの世代）で所有の行をロックし、所有を失っていれば <see cref="ExecutionOwnershipLostException"/> を投げる。
+    /// </summary>
+    /// <remarks>世代を控えていない（null）で、トラッカーにも所有が無ければ何もしない。</remarks>
+    private async Task EnsureOwnershipHeldWithGenerationAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        long? ownerGeneration,
+        CancellationToken ct)
     {
-        if (!ownership.TryGet(executionId, out _, out var generation))
+        long generation;
+        if (ownerGeneration is { } captured)
+            generation = captured;
+        else if (!ownership.TryGet(executionId, out _, out generation))
             return;
 
-        if (!await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false))
+        if (await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false)
+            is not ExecutionOwnershipLockResult.Held)
         {
             throw new ExecutionOwnershipLostException(
                 $"The worker lost ownership of execution '{executionId:D}' (generation {generation}).");
@@ -719,6 +736,9 @@ internal sealed class ExecutionLifecycleCommandService(
             return;
         }
 
+        // Worker の Cancel は、子への連鎖と Engine の変更より前に、所有の世代を控える。所有が無ければ何もせずに戻す。
+        var ownerGeneration = CaptureWorkerOwnerGeneration(uuid.Value, requestContext);
+
         // WORKER / 同期 Cancel: 未終端子へ Cancel をカスケード（ネストは各層で再帰）。
         if (forkChildCoordinator is not null)
         {
@@ -740,6 +760,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 clientEventId,
                 dedupKey,
                 auditOrigin,
+                ownerGeneration,
                 ct)
             .ConfigureAwait(false);
         if (unstartedCancel == UnstartedCancelOutcome.Terminated)
@@ -751,14 +772,13 @@ internal sealed class ExecutionLifecycleCommandService(
             execution = await GetRequiredExecutionAsync(tenantId, uuid.Value, ct).ConfigureAwait(false);
         }
 
-        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
-
-        var cancelApply = await engine.CancelAsync(uuid.Value.ToString(), clientEventId).ConfigureAwait(false);
-        var skipCancelEventAppend = cancelApply.IsAlreadyApplied;
+        var skipCancelEventAppend = await ApplyEngineCancelAsync(uuid.Value, execution, clientEventId, ownerGeneration, ct)
+            .ConfigureAwait(false);
 
         var cancelPayload = JsonSerializer.Serialize(
             new { tenantId },
             JsonSerializerProfiles.CamelCase);
+        var cancelEvent = new CancelEventToRecord(clientEventId, cancelPayload, auditOrigin, skipCancelEventAppend);
 
         await mutationPersistence.ExecuteSerializableWithRetryAsync(
             tenantId,
@@ -766,83 +786,245 @@ internal sealed class ExecutionLifecycleCommandService(
             clientEventId,
             async (uow, ctInner) =>
             {
-                // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
-                var (projStatus, projGraphJson) = projection.BuildProjectionFromEngine(uuid.Value);
-                // 取り消した後の Engine は終端なので、Running を書かず、戻り値は false にならない。
-                await projection.WriteProjectionAsync(
-                        uow,
-                        uuid.Value,
-                        tenantId,
-                        projStatus,
-                        projGraphJson,
-                        nodeIdToClear: null,
-                        ctInner)
-                    .ConfigureAwait(false);
+                ExecutionTerminalWriteCheck? terminalCheck = ownerGeneration is { } generation
+                    ? await terminalWriteGuard.CheckAsync(uow, uuid.Value, generation, ctInner).ConfigureAwait(false)
+                    : null;
 
-                // 合流を待つ分岐の子は Cancel の後に Engine の投影の更新が走らないので、ここで親へ知らせる。
-                // 既に完了していた（Completed）なら知らせない。output などを持つので、それらを渡せる投影の更新の側に任せる（ここで null で知らせると失う）。
-                if (projStatus is ExecutionProjectionStatuses.Cancelled)
+                if (terminalCheck is { Decision: not ExecutionTerminalWriteDecision.WriteTerminal } alreadyTerminal)
                 {
-                    await NotifyChildTerminalInTransactionAsync(uow, uuid.Value, projStatus, ctInner)
-                        .ConfigureAwait(false);
-                }
-
-                if (!skipCancelEventAppend)
-                {
-                    await eventStore
-                        .AppendAsync(
-                            uow,
-                            uuid.Value,
-                            EventStoreEventType.WorkflowCancelled,
-                            cancelPayload,
-                            auditOrigin,
-                            ctInner)
+                    await CompleteCancelOfTerminalExecutionAsync(uow, uuid.Value, alreadyTerminal, cancelEvent, ctInner)
                         .ConfigureAwait(false);
                 }
                 else
                 {
-                    await eventStore.TryAppendIfAbsentByClientEventAsync(
-                        uow,
-                        uuid.Value,
-                        clientEventId,
-                        EventStoreEventType.WorkflowCancelled,
-                        cancelPayload,
-                        auditOrigin,
-                        ctInner).ConfigureAwait(false);
+                    await WriteCancelledProjectionAsync(
+                            uow,
+                            uuid.Value,
+                            tenantId,
+                            requireLoadedEngine: terminalCheck is not null,
+                            cancelEvent,
+                            ctInner)
+                        .ConfigureAwait(false);
                 }
 
-                if (dedupKey is { } saveKey)
-                {
-                    var now = DateTime.UtcNow;
-                    await dedup.SaveAsync(
-                        uow,
-                        new CommandDedupRow
-                        {
-                            DedupKey = saveKey.DedupKey,
-                            Endpoint = saveKey.Endpoint,
-                            IdempotencyKey = saveKey.IdempotencyKey,
-                            RequestHash = null,
-                            StatusCode = HttpStatus204NoContent,
-                            ResponseBody = null,
-                            CreatedAt = now,
-                            ExpiresAt = now.AddHours(24)
-                        },
-                        ctInner).ConfigureAwait(false);
-                }
-
-                var nowUtc = DateTime.UtcNow;
-                await eventDeliveryDedup.TryUpdateStatusAsync(
-                    uow,
-                    tenantId,
-                    uuid.Value,
-                    clientEventId,
-                    new EventDeliveryDedupStatusUpdate(
-                        EventDeliveryDedupStatuses.Applied,
-                        nowUtc,
-                        AppliedAt: nowUtc,
-                        ErrorCode: null),
-                    ctInner).ConfigureAwait(false);
+                await SaveCancelAppliedRecordsAsync(uow, tenantId, uuid.Value, clientEventId, dedupKey, ctInner)
+                    .ConfigureAwait(false);
             },
+            ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Cancel で残す監査イベント（<c>WorkflowCancelled</c>）の内容。</summary>
+    /// <param name="ClientEventId">Cancel の client event ID。</param>
+    /// <param name="PayloadJson">監査イベントの payload。</param>
+    /// <param name="AuditOrigin">受け付けた Cancel の Actor と相関 ID。</param>
+    /// <param name="EngineAlreadyApplied">Engine が同じ Cancel を適用済みだったか。適用済みなら、同じ client event の監査イベントが無いときだけ足す。</param>
+    private sealed record CancelEventToRecord(
+        Guid ClientEventId,
+        string PayloadJson,
+        AuditOrigin AuditOrigin,
+        bool EngineAlreadyApplied);
+
+    /// <summary>
+    /// Worker の Cancel なら、トラッカーから所有の世代を控える。Worker でなければ <see langword="null"/>。
+    /// </summary>
+    /// <remarks>
+    /// 控えた世代は、開始前の判定と、書き込みのトランザクションでの終端の前の確かめ（<see cref="ExecutionTerminalWriteGuard"/>）に使う。
+    /// 処理の途中でトラッカーが空になったり、同じプロセスが所有を取り直したりしても、自分の世代だけを確かめるため。
+    /// </remarks>
+    /// <exception cref="ExecutionOwnershipLostException">Worker の Cancel で、所有が無いとき（待機の保存で手放した直後など）。何も変えていない。</exception>
+    private long? CaptureWorkerOwnerGeneration(Guid executionId, CommandRequestContext requestContext)
+    {
+        if (!string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
+            return null;
+
+        return ownership.TryGet(executionId, out _, out var generation)
+            ? generation
+            : throw new ExecutionOwnershipLostException(
+                $"The worker does not hold ownership of execution '{executionId:D}' to cancel it.");
+    }
+
+    /// <summary>
+    /// Engine に載せて取り消す。Worker の Cancel で、実行が既に終端で Engine に載っていなければ、Engine を使わない。
+    /// </summary>
+    /// <remarks>終端の実行は Engine に載せられず例外になるので、載せようとすると work item が試行の上限まで繰り返していた。</remarks>
+    /// <returns>Engine が同じ Cancel を適用済みだったとき <see langword="true"/>。Engine を使わなかったときは <see langword="false"/>。</returns>
+    private async Task<bool> ApplyEngineCancelAsync(
+        Guid executionId,
+        ExecutionRow execution,
+        Guid clientEventId,
+        long? ownerGeneration,
+        CancellationToken ct)
+    {
+        var engineExecutionId = executionId.ToString();
+        if (ownerGeneration is not null
+            && ExecutionProjectionStatuses.IsTerminal(execution.Status)
+            && engine.GetSnapshot(engineExecutionId) is null)
+        {
+            return false;
+        }
+
+        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
+        var cancelApply = await engine.CancelAsync(engineExecutionId, clientEventId).ConfigureAwait(false);
+        return cancelApply.IsAlreadyApplied;
+    }
+
+    /// <summary>
+    /// Engine から作った投影（取り消した後なので終端）を書き、分岐の子なら親へ知らせ、<c>WorkflowCancelled</c> を残す。
+    /// </summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="requireLoadedEngine">Worker の Cancel か。Engine から外れていたら、所有を失ったものとして例外にする。</param>
+    /// <param name="cancelEvent">残す監査イベント。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <exception cref="ExecutionOwnershipLostException">Worker の Cancel で、Engine から外れていたとき。</exception>
+    private async Task WriteCancelledProjectionAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        Guid tenantId,
+        bool requireLoadedEngine,
+        CancelEventToRecord cancelEvent,
+        CancellationToken ct)
+    {
+        if (requireLoadedEngine && engine.GetSnapshot(executionId.ToString()) is null)
+        {
+            throw new ExecutionOwnershipLostException(
+                $"The engine no longer holds execution '{executionId:D}' while the worker cancels it.");
+        }
+
+        // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
+        var (projStatus, projGraphJson) = projection.BuildProjectionFromEngine(executionId);
+        // 取り消した後の Engine は終端なので、Running を書かず、戻り値は false にならない。
+        await projection.WriteProjectionAsync(
+                uow,
+                executionId,
+                tenantId,
+                projStatus,
+                projGraphJson,
+                nodeIdToClear: null,
+                ct)
+            .ConfigureAwait(false);
+
+        // 合流を待つ分岐の子は Cancel の後に Engine の投影の更新が走らないので、ここで親へ知らせる。
+        // 既に完了していた（Completed）なら知らせない。output などを持つので、それらを渡せる投影の更新の側に任せる（ここで null で知らせると失う）。
+        if (projStatus is ExecutionProjectionStatuses.Cancelled)
+        {
+            await NotifyChildTerminalInTransactionAsync(uow, executionId, projStatus, ct).ConfigureAwait(false);
+        }
+
+        if (!cancelEvent.EngineAlreadyApplied)
+        {
+            await eventStore
+                .AppendAsync(
+                    uow,
+                    executionId,
+                    EventStoreEventType.WorkflowCancelled,
+                    cancelEvent.PayloadJson,
+                    cancelEvent.AuditOrigin,
+                    ct)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            await eventStore.TryAppendIfAbsentByClientEventAsync(
+                uow,
+                executionId,
+                cancelEvent.ClientEventId,
+                EventStoreEventType.WorkflowCancelled,
+                cancelEvent.PayloadJson,
+                cancelEvent.AuditOrigin,
+                ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Worker の Cancel で、実行が既に終端だったときの後始末。状態・グラフ・待機は変えない。
+    /// </summary>
+    /// <remarks>
+    /// <para>状態が <c>Cancelled</c> で <c>WorkflowCancelled</c> がまだ 1 件も無ければ足し、分岐の子なら親へ知らせる（重なっても合流は 1 回しか進まない）。
+    /// 同じ Worker の投影の更新が先に <c>Cancelled</c> を書いて Engine から降ろした場合に、監査イベントを失わないため。
+    /// <c>Completed</c> などと行き違った Cancel では足さない（U4: <c>cancelRequested</c> が残るだけ）。</para>
+    /// <para>所有の行が控えた世代のまま残っていれば消す。終端の実行に、所有の獲得が作った空の Checkpoint を残さないため。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="terminalCheck">終端の前の確かめの結果。</param>
+    /// <param name="cancelEvent">足すかもしれない監査イベント。</param>
+    /// <param name="ct">キャンセル。</param>
+    private async Task CompleteCancelOfTerminalExecutionAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        ExecutionTerminalWriteCheck terminalCheck,
+        CancelEventToRecord cancelEvent,
+        CancellationToken ct)
+    {
+        if (terminalCheck.Decision is ExecutionTerminalWriteDecision.AlreadyTerminalOwned)
+            await checkpointStore.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
+
+        if (terminalCheck.Status is not ExecutionProjectionStatuses.Cancelled
+            || await eventStore.ExistsAsync(uow, executionId, EventStoreEventType.WorkflowCancelled, ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        await eventStore
+            .AppendAsync(
+                uow,
+                executionId,
+                EventStoreEventType.WorkflowCancelled,
+                cancelEvent.PayloadJson,
+                cancelEvent.AuditOrigin,
+                ct)
+            .ConfigureAwait(false);
+        await NotifyChildTerminalInTransactionAsync(uow, executionId, ExecutionProjectionStatuses.Cancelled, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Cancel の HTTP 冪等の記録（あれば）と、配信の記録の適用済みを書く。</summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="clientEventId">Cancel の client event ID。</param>
+    /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
+    /// <param name="ct">キャンセル。</param>
+    private async Task SaveCancelAppliedRecordsAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        Guid executionId,
+        Guid clientEventId,
+        CommandDedupKey? dedupKey,
+        CancellationToken ct)
+    {
+        if (dedupKey is { } saveKey)
+        {
+            var now = DateTime.UtcNow;
+            await dedup.SaveAsync(
+                uow,
+                new CommandDedupRow
+                {
+                    DedupKey = saveKey.DedupKey,
+                    Endpoint = saveKey.Endpoint,
+                    IdempotencyKey = saveKey.IdempotencyKey,
+                    RequestHash = null,
+                    StatusCode = HttpStatus204NoContent,
+                    ResponseBody = null,
+                    CreatedAt = now,
+                    ExpiresAt = now.AddHours(24)
+                },
+                ct).ConfigureAwait(false);
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        await eventDeliveryDedup.TryUpdateStatusAsync(
+            uow,
+            tenantId,
+            executionId,
+            clientEventId,
+            new EventDeliveryDedupStatusUpdate(
+                EventDeliveryDedupStatuses.Applied,
+                nowUtc,
+                AppliedAt: nowUtc,
+                ErrorCode: null),
             ct).ConfigureAwait(false);
     }
 
@@ -1327,6 +1509,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
     /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
+    /// <param name="ownerGeneration">Worker の Cancel が入口で控えた所有の世代。Worker でなければ null。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>結果。<see cref="UnstartedCancelOutcome.Terminated"/> 以外は協調 Cancel へ進む。</returns>
     private async Task<UnstartedCancelOutcome> TryTerminateUnstartedCancelAsync(
@@ -1335,6 +1518,7 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid clientEventId,
         CommandDedupKey? dedupKey,
         AuditOrigin auditOrigin,
+        long? ownerGeneration,
         CancellationToken ct)
     {
         if (engine.GetSnapshot(executionId.ToString()) is not null)
@@ -1355,6 +1539,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 clientEventId,
                 dedupKey,
                 auditOrigin,
+                ownerGeneration,
                 ct)
             .ConfigureAwait(false);
         return terminated ? UnstartedCancelOutcome.Terminated : UnstartedCancelOutcome.NoLongerUnstarted;
@@ -1368,6 +1553,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
     /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
+    /// <param name="ownerGeneration">Worker の Cancel が入口で控えた所有の世代。null ならトラッカーの世代で確かめる。</param>
     /// <param name="ct">キャンセル。</param>
     /// <remarks>
     /// <para>残 Start work item を同一 UoW で Complete し、所有 seed の空 checkpoint を削除する。
@@ -1388,6 +1574,7 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid clientEventId,
         CommandDedupKey? dedupKey,
         AuditOrigin auditOrigin,
+        long? ownerGeneration,
         CancellationToken ct)
     {
         var cancelPayload = JsonSerializer.Serialize(
@@ -1400,7 +1587,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
                     return false;
 
-                await EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
+                await EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration, innerCt).ConfigureAwait(false);
 
                 var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt)
                     .ConfigureAwait(false);

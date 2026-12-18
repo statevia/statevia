@@ -302,6 +302,9 @@ public sealed class ForkExpansionHostHandlerTests
         public Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
 
+        public Task<string?> LockAndGetStatusAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
+            throw new NotImplementedException();
+
         public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
     }

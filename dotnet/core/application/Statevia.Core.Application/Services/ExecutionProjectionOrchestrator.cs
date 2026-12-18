@@ -21,6 +21,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="ownership">Worker 所有トラッカー（投影後 Unload 判定）。</param>
+/// <param name="terminalWriteGuard">終端を書く前の確かめ。</param>
 /// <param name="projectionUpdateQueue">投影更新キュー。未注入時は no-op。</param>
 /// <param name="forkChildCoordinator">子終端通知（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
@@ -36,6 +37,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     ICoreTransactionExecutor executor,
     ILogger<ExecutionProjectionOrchestrator> logger,
     ExecutionOwnershipTracker ownership,
+    ExecutionTerminalWriteGuard terminalWriteGuard,
     IExecutionProjectionUpdateQueue? projectionUpdateQueue = null,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
@@ -187,16 +189,24 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <summary>
     /// Engine 状態を executions / operational へ投影し、必要なら Unload と子終端通知を行う。
     /// </summary>
+    /// <remarks>
+    /// <para>書く状態が終端で、このプロセスが所有を持つときだけ、トランザクションの最初で終端の前の確かめ（<see cref="ExecutionTerminalWriteGuard"/>）をする。
+    /// 所有を失っていれば <see cref="Contracts.ExecutionOwnershipLostException"/> になり、何も書かない（新しい持ち主の Checkpoint も消さない）。
+    /// 終端の後始末まで済んでいれば、何も書かずに Engine を降ろす。同じ所有の間に Cancel が先に終端を書いていれば、グラフを書いて Checkpoint を消す。</para>
+    /// <para>書く状態が終端なら、何も書かなかったときも、分岐の子の終端を親へ知らせる。再開の記録など、知らせない経路が先に終端と Checkpoint の削除をコミットしていることがあるため。
+    /// 知らせるのが重なっても、合流は 1 回しか進まない。</para>
+    /// <para>所有を持たないときと、終端でない状態を書くときは確かめない。</para>
+    /// </remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="shouldDiscardRuntimeCheckpointAsync">checkpoint 破棄候補判定。</param>
-    /// <param name="discardOrRefreshRuntimeCheckpointAsync">破棄または所有中 refresh。</param>
+    /// <param name="discardOrRefreshRuntimeCheckpointAsync">破棄または所有中 refresh。書いた status を渡す。</param>
     /// <param name="upsertRuntimeCheckpointAsync">runtime checkpoint upsert。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
     public async Task UpdateProjectionFromEngineAsync(
         Guid executionId,
         Func<Guid, string, string, CancellationToken, Task<bool>> shouldDiscardRuntimeCheckpointAsync,
-        Func<ICoreUnitOfWork, string, Guid, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
+        Func<ICoreUnitOfWork, Guid, string, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
         Func<ICoreUnitOfWork, string, Guid, CancellationToken, Task<bool>> upsertRuntimeCheckpointAsync,
         CancellationToken ct)
     {
@@ -209,49 +219,32 @@ internal sealed class ExecutionProjectionOrchestrator(
             return;
 
         var engineExecutionId = executionId.ToString();
+        // 終端を書くときは、所有の世代を控えて、トランザクションの最初で確かめる（所有が無ければ確かめずに現行どおり書く）。
+        long? ownerGeneration = ExecutionProjectionStatuses.IsTerminal(status)
+            && ownership.TryGet(executionId, out _, out var generation)
+                ? generation
+                : null;
         var shouldUnloadAfterProjection = await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
-                var execution = await executions.GetByExecutionIdAsync(uow, executionId, innerCt).ConfigureAwait(false);
-                if (execution is null)
-                    return false;
-
-                // 既に終端なら、遅れた Running は何も書かない。Engine の後始末は、終端を書いた側と Worker に任せる。
-                if (!await WriteProjectionAsync(
-                            uow,
-                            executionId,
-                            execution.TenantId,
-                            status,
-                            graphJson,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false))
+                if (ownerGeneration is { } heldGeneration
+                    && (await terminalWriteGuard.CheckAsync(uow, executionId, heldGeneration, innerCt).ConfigureAwait(false))
+                        .Decision is ExecutionTerminalWriteDecision.AlreadyTerminalReleased)
                 {
-                    return false;
+                    // 終端の後始末まで済んでいる。何も書かずに Engine を降ろす。
+                    return true;
                 }
 
-                // durable Wait / 物理 Join 待ちが無い／終端なら checkpoint を削除する。
-                // ただし Worker 所有中は lease / fencing 行を消さない（Heartbeat が世代不一致で落ちる）。
-                // Unload / 終端 Delete は「書いた投影 status」が終端のときだけ。live snapshot がこの tx 中に終端しても、
-                // Running の graph を書いたあとに Engine を落とすと AwaitLocal が最終投影できない。
-                if (await shouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, innerCt)
-                        .ConfigureAwait(false))
-                {
-                    if (!ExecutionProjectionStatuses.IsTerminal(status))
-                        return false;
-
-                    return await discardOrRefreshRuntimeCheckpointAsync(
-                            uow,
-                            engineExecutionId,
-                            executionId,
-                            innerCt)
-                        .ConfigureAwait(false);
-                }
-
-                var upserted = await upsertRuntimeCheckpointAsync(uow, engineExecutionId, executionId, innerCt)
+                return await WriteProjectionAndCheckpointAsync(
+                        uow,
+                        executionId,
+                        status,
+                        graphJson,
+                        shouldDiscardRuntimeCheckpointAsync,
+                        discardOrRefreshRuntimeCheckpointAsync,
+                        upsertRuntimeCheckpointAsync,
+                        innerCt)
                     .ConfigureAwait(false);
-                // 所有セッション中の Unload 境界は Worker（Await / EndOwnedSession）。投影からは落とさない。
-                return upserted && !ownership.TryGet(executionId, out _, out _);
             },
             ct).ConfigureAwait(false);
 
@@ -277,6 +270,63 @@ internal sealed class ExecutionProjectionOrchestrator(
                     ct)
                 .ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// 投影の更新のトランザクションで、実行の状態とグラフを書き、Checkpoint を消すか保存する。
+    /// </summary>
+    /// <returns>投影の後に Engine を降ろしてよいとき <see langword="true"/>。</returns>
+    private async Task<bool> WriteProjectionAndCheckpointAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string status,
+        string graphJson,
+        Func<Guid, string, string, CancellationToken, Task<bool>> shouldDiscardRuntimeCheckpointAsync,
+        Func<ICoreUnitOfWork, Guid, string, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
+        Func<ICoreUnitOfWork, string, Guid, CancellationToken, Task<bool>> upsertRuntimeCheckpointAsync,
+        CancellationToken innerCt)
+    {
+        var engineExecutionId = executionId.ToString();
+        var execution = await executions.GetByExecutionIdAsync(uow, executionId, innerCt).ConfigureAwait(false);
+        if (execution is null)
+            return false;
+
+        // 既に終端なら、遅れた Running は何も書かない。Engine の後始末は、終端を書いた側と Worker に任せる。
+        if (!await WriteProjectionAsync(
+                    uow,
+                    executionId,
+                    execution.TenantId,
+                    status,
+                    graphJson,
+                    nodeIdToClear: null,
+                    innerCt)
+                .ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        // durable Wait / 物理 Join 待ちが無い／終端なら checkpoint を削除する。
+        // ただし Worker 所有中は lease / fencing 行を消さない（Heartbeat が世代不一致で落ちる）。
+        // Unload / 終端 Delete は「書いた投影 status」が終端のときだけ。live snapshot がこの tx 中に終端しても、
+        // Running の graph を書いたあとに Engine を落とすと AwaitLocal が最終投影できない。
+        if (await shouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, innerCt)
+                .ConfigureAwait(false))
+        {
+            if (!ExecutionProjectionStatuses.IsTerminal(status))
+                return false;
+
+            return await discardOrRefreshRuntimeCheckpointAsync(
+                    uow,
+                    executionId,
+                    status,
+                    innerCt)
+                .ConfigureAwait(false);
+        }
+
+        var upserted = await upsertRuntimeCheckpointAsync(uow, engineExecutionId, executionId, innerCt)
+            .ConfigureAwait(false);
+        // 所有セッション中の Unload 境界は Worker（Await / EndOwnedSession）。投影からは落とさない。
+        return upserted && !ownership.TryGet(executionId, out _, out _);
     }
 
     /// <summary>書いた status が終端のときだけ、<see cref="TryGetChildTerminalContextJson"/> で子の終端の文脈を取る。終端でなければ各要素 null。</summary>

@@ -52,4 +52,10 @@ internal static partial class ExecutionProjectionUpdateQueueLogMessages
         Level = LogLevel.Warning,
         Message = "Skip suspend checkpoint because tenant was not found for execution {ExecutionId}.")]
     public static partial void SkipSuspendCheckpointTenantNotFound(this ILogger logger, Guid executionId);
+
+    [LoggerMessage(
+        EventId = 70408,
+        Level = LogLevel.Warning,
+        Message = "Projection queue skipped update because the worker lost ownership ExecutionId={executionId}")]
+    public static partial void ProjectionSkippedOwnershipLost(this ILogger logger, Guid executionId);
 }

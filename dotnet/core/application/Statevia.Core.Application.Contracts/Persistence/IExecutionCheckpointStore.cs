@@ -76,14 +76,14 @@ public interface IExecutionCheckpointStore
     /// </summary>
     /// <remarks>
     /// 実行の記録を書くトランザクションの中で、コミットの前に呼ぶ。ロックを持つ間、回復（<c>FOR UPDATE SKIP LOCKED</c>）は世代を上げられず、
-    /// 他の Worker の獲得はコミットまで待つ。値は変えない。行が無い（終端で削除済み）ときも <see langword="false"/> を返す。
+    /// 他の Worker の獲得はコミットまで待つ。値は変えない。ロックできなかったときは、行が無いか、世代が違うかを分けて返す。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="ownerGeneration">所有の世代。一致するときだけロックする。</param>
     /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>ロックできたら <see langword="true"/>。世代が一致しなければ（所有を失った）<see langword="false"/>。</returns>
-    Task<bool> TryLockOwnershipAsync(
+    /// <returns>ロックできたら <see cref="ExecutionOwnershipLockResult.Held"/>。行が無ければ <see cref="ExecutionOwnershipLockResult.Missing"/>、世代が違えば <see cref="ExecutionOwnershipLockResult.OtherGeneration"/>。</returns>
+    Task<ExecutionOwnershipLockResult> TryLockOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         long ownerGeneration,

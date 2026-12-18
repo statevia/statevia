@@ -516,8 +516,8 @@ internal sealed class ExecutionWaitEventService(
                     {
                         await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                                 uow,
-                                persist.EngineId,
                                 persist.ExecutionId,
+                                persist.PubStatus,
                                 ctInner)
                             .ConfigureAwait(false);
                     }

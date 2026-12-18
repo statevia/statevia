@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Security;
 using Statevia.Service.Api.Configuration;
@@ -446,6 +447,19 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
                 state.IdleSignal.TrySetCanceled(stoppingToken);
             }
             throw;
+        }
+        catch (ExecutionOwnershipLostException)
+        {
+            // 所有を失った Worker の投影は、再試行しても書けない。退避もせずに終える。Engine と所有の後始末は、その実行の処理枠に任せる。
+            lock (state.Gate)
+            {
+                state.ConsecutiveFailureCount = 0;
+                state.IsQueued = false;
+                state.IsProcessing = false;
+                state.IdleSignal.TrySetResult(true);
+            }
+
+            _logger.ProjectionSkippedOwnershipLost(executionId);
         }
 #pragma warning disable CA1031 // BackgroundService 投影キュー: 未取得例外も試行カウント・DLQ へ確実に集約する
         catch (Exception exception)

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Contracts;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Engine.Abstractions;
@@ -103,6 +104,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         internal int UpdateProjectionCallCount { get; private set; }
 
+        // true なら、失敗を所有の喪失（ExecutionOwnershipLostException）にする。
+        internal bool ThrowOwnershipLost { get; init; }
+
         internal FakeExecutionService(int failuresBeforeSuccess)
         {
             _failuresBeforeSuccess = failuresBeforeSuccess;
@@ -119,7 +123,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             if (_failuresBeforeSuccess > 0)
             {
                 _failuresBeforeSuccess -= 1;
-                throw new InvalidOperationException("projection update failed");
+                throw ThrowOwnershipLost
+                    ? new ExecutionOwnershipLostException("ownership lost")
+                    : new InvalidOperationException("projection update failed");
             }
 
             return Task.CompletedTask;
@@ -447,6 +453,47 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             // Assert
             Assert.Equal(3, callCountAfterDeadLetter);
             Assert.Equal(callCountAfterDeadLetter, executionService.UpdateProjectionCallCount);
+        }
+        finally
+        {
+            await queue.StopAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// 所有を失った投影の更新は、再試行も退避もせずに終え、次の通知は通常どおり処理する。
+    /// </summary>
+    [Fact]
+    public async Task EmitNodeCompletedAsync_WhenOwnershipLost_EndsWithoutRetryOrDeadLetter()
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var executionEngine = new FakeExecutionEngine();
+        var executionService = new FakeExecutionService(failuresBeforeSuccess: 1) { ThrowOwnershipLost = true };
+        await using var serviceProvider = BuildServiceProvider(executionService);
+        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        {
+            MaxGlobalQueueSize = 10,
+            ProjectionFlushDebounceMs = 0,
+            MaxRetryAttempts = 1,
+            RetryBaseDelayMs = 0,
+            RetryMaxDelayMs = 0
+        });
+        await queue.StartAsync(CancellationToken.None);
+
+        try
+        {
+            // Act
+            await executionEngine.EmitNodeCompletedAsync(executionId);
+            using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await queue.DrainAsync(executionId, drainTimeout.Token);
+            var callCountAfterLost = executionService.UpdateProjectionCallCount;
+            await executionEngine.EmitNodeCompletedAsync(executionId);
+            await queue.DrainAsync(executionId, drainTimeout.Token);
+
+            // Assert
+            Assert.Equal(1, callCountAfterLost);
+            Assert.Equal(2, executionService.UpdateProjectionCallCount);
         }
         finally
         {

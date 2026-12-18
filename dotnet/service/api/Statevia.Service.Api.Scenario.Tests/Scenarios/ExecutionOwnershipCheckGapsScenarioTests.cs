@@ -5,6 +5,8 @@ using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Statevia.Core.Application.Contracts;
 using Statevia.Core.Application.Contracts.Services;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
@@ -15,16 +17,18 @@ using Xunit.Abstractions;
 namespace Statevia.Service.Api.Scenario.Tests.Scenarios;
 
 /// <summary>
-/// Engine に載っている実行の投影の更新が、所有と Cancel の受け付けをどう扱うかを、実際の Engine と PostgreSQL で確かめるシナリオ。
+/// Engine に載っている実行の Cancel と投影の更新が、所有の喪失と Cancel の受け付けをどう扱うかを、実際の Engine と PostgreSQL で確かめるシナリオ。
 /// </summary>
 /// <remarks>
 /// <para>待機で止まった実行の Checkpoint をこのプロセスの Engine に載せ、テストが Worker の代わりに所有を持つ。
 /// work item は積まないので、プロセス内の Worker はこの実行に触れない。</para>
+/// <para>別の Worker の動きは、DB を直接書き換えて作る。</para>
 /// </remarks>
 [Trait("Category", "Scenario")]
 [Collection(nameof(PostgresScenarioCollection))]
 public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
 {
+    private const string OtherWorkerGraphJson = """{"nodes":[{"nodeId":"written-by-other-worker"}],"edges":[]}""";
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(10);
 
     private readonly ScenarioDatabaseSeeder _seeder;
@@ -41,6 +45,72 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
         _seeder = new ScenarioDatabaseSeeder(fixture.ConnectionString);
         _http = new ScenarioHttpClient(fixture.Factory!);
         _output = output;
+    }
+
+    /// <summary>
+    /// Engine に載せたまま所有を失い、別の Worker が実行を Completed にした後に Cancel しても、
+    /// 状態・グラフを上書きせず、WorkflowCancelled も残さない。
+    /// </summary>
+    [SkippableFact]
+    public async Task CancelLoaded_AfterOtherWorkerCompleted_DoesNotOverwrite()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await StartParkedExecutionAsync();
+        await using var worker = CreateWorker(executionId);
+        await LoadAsOwnerAsync(worker, executionId);
+        await using (var db = CreateDbContext())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE execution_runtime_checkpoints
+                SET owner_worker_id = 'worker-b', owner_generation = owner_generation + 1
+                WHERE execution_id = {executionId};
+                UPDATE executions SET status = 'Completed' WHERE execution_id = {executionId};
+                UPDATE execution_graph_snapshots SET graph_json = {OtherWorkerGraphJson} WHERE execution_id = {executionId};
+                """);
+        }
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => worker.CancelAsync());
+
+        // Assert
+        var outcome = await ReadOutcomeAsync(executionId);
+        _output.WriteLine($"exception={exception?.GetType().Name ?? "なし"} {outcome}");
+        Assert.Equal(("Completed", 0), (outcome.Status, outcome.CancelledEvents));
+        Assert.Contains("written-by-other-worker", outcome.GraphJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 同じ Worker の投影の更新が先に Cancelled をコミットして Engine から降ろしていても、Cancel は失敗せず、WorkflowCancelled を 1 件残す。
+    /// </summary>
+    /// <remarks>投影の更新は、同じ書き込みをするトランザクションで代える。Cancel の書き込みを行ロックで待たせてから、降ろしてコミットする。</remarks>
+    [SkippableFact]
+    public async Task CancelLoaded_WhenProjectionCommitsAndUnloadsFirst_KeepsCancelledEvent()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await StartParkedExecutionAsync();
+        await using var worker = CreateWorker(executionId);
+        await LoadAsOwnerAsync(worker, executionId);
+        await using var projectionDb = CreateDbContext();
+        await using var projection = await projectionDb.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await projectionDb.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE executions SET status = 'Cancelled', cancel_requested = true WHERE execution_id = {executionId};
+            DELETE FROM execution_runtime_checkpoints WHERE execution_id = {executionId};
+            """);
+
+        // Act
+        var cancel = Record.ExceptionAsync(() => worker.CancelAsync());
+        await WaitUntilBlockedOnLockAsync(cancel);
+        worker.Unload();
+        await projection.CommitAsync();
+        var exception = await cancel.WaitAsync(StepTimeout);
+
+        // Assert
+        var outcome = await ReadOutcomeAsync(executionId);
+        _output.WriteLine($"exception={exception?.GetType().Name ?? "なし"}: {exception?.Message} {outcome}");
+        Assert.Null(exception);
+        Assert.Equal(("Cancelled", 1), (outcome.Status, outcome.CancelledEvents));
     }
 
     /// <summary>受け付けた Cancel のフラグは、適用の前に投影を更新しても消えない。</summary>
@@ -137,6 +207,22 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
         }
     }
 
+    /// <summary>このデータベースのどれかのセッションが行ロックを待つまで待つ。</summary>
+    private async Task WaitUntilBlockedOnLockAsync(Task blocked)
+    {
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%executions%'",
+            connection);
+        using var timeout = new CancellationTokenSource(StepTimeout);
+        while ((long)(await command.ExecuteScalarAsync(timeout.Token))! == 0)
+        {
+            Assert.False(blocked.IsCompleted, "Cancel の書き込みが行ロックで待たずに終わった。");
+            await Task.Delay(TimeSpan.FromMilliseconds(20), timeout.Token);
+        }
+    }
+
     private async Task<Outcome> ReadOutcomeAsync(Guid executionId)
     {
         await using var db = CreateDbContext();
@@ -186,6 +272,16 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
                 Services.GetRequiredService(sessionType),
                 [executionId, execution, CancellationToken.None])!;
             Assert.NotNull(Services.GetRequiredService<IExecutionEngine>().GetSnapshot(executionId.ToString()));
+        }
+
+        public async Task CancelAsync()
+        {
+            using var context = EnterTenant();
+            await Executions.CancelAsync(
+                executionId.ToString("D"),
+                idempotencyKey: null,
+                new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+                CancellationToken.None);
         }
 
         public async Task UpdateProjectionAsync()

@@ -296,8 +296,8 @@ internal sealed class ExecutionForkJoinCoordinator(
 
                     await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                             uow,
-                            parentExecutionId.ToString(),
                             parentExecutionId,
+                            failureStatus,
                             innerCt)
                         .ConfigureAwait(false);
 
@@ -409,8 +409,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                     {
                         await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                                 uow,
-                                engineId,
                                 parentExecutionId,
+                                writeStatus,
                                 innerCt)
                             .ConfigureAwait(false);
                     }

@@ -3,11 +3,15 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.10.3 |
-| 更新日 | 2026-12-16 |
+| Version | 1.11.0 |
+| 更新日 | 2026-12-18 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.11.0（2026-12-18）**: Engine に載っている実行の Cancel と、終端を書く投影の更新でも、所有の世代を確かめるようにした。これまでは、所有を失った Worker の Cancel が、ほかの Worker の終えた実行を `Cancelled` に書き換えうる既知の制約があった。終端で Engine に載っていない実行の Cancel は、試行の上限まで繰り返さずに終える。
+
+**Version 1.10.4（2026-12-17）**: checkpoint を消すかを、Engine の今の状態ではなく、同じトランザクションで書いた実行の状態で決めるようにした。`Running` を書いた直後に Cancel で Engine が終端になると、所有を持つ実行の行（所有の情報を含む）が終端の前に消えていた。
 
 **Version 1.10.3（2026-12-16）**: 終わった実行に遅れて届いた `Running` の書き込みは、状態・グラフ・待機・checkpoint のどれも変えないようにした。終端を守る条件が実際の経路で働いていなかったので、完了した実行が動作中に戻りえた。
 
@@ -102,7 +106,13 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - **延長・checkpoint の保存・解除**: 手元の世代と DB の世代が一致するときだけ書く。一致しなければ何も書かず、失敗として返す
 - **recovery**: `ExecutionOwnershipRecoveryHostedService` が、lease の切れた所有を `FOR UPDATE SKIP LOCKED` で取り、同じ文で所有者を外して世代を 1 上げ、`Resume mode=recovery` を enqueue します（Wait イベントは消費しない）
 
-ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき、`restartLost` を立てるとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。これらの経路では、所有を持ち続けている間に世代が変わっても、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。Engine に載っている実行の Cancel は、まだ世代を確かめません（既知の制約）。
+ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき、`restartLost` を立てるとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。これらの経路では、所有を持ち続けている間に世代が変わっても、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。Engine に載っている実行の Cancel と、終端を書く投影の更新も、書き込みのトランザクションの最初に、実行の行と所有の行をこの順でロックして確かめます。
+
+- Worker の Cancel は、処理の入口で所有の世代を控えます。所有が無ければ、子への Cancel の連鎖も Engine の変更もせずに、work item を試行回数に数えずに戻します（ログ `70016`）。
+- 実行が終端でなく世代が一致すれば、終端を書きます。世代が違う、または終端でないのに所有の行が無ければ、所有を失ったものとして何も書きません。
+- 実行が既に終端で所有の行が無ければ、終端の後始末まで済んでいるので、状態・グラフ・待機は変えません。Cancel は、状態が `Cancelled` で `WorkflowCancelled` がまだ無いときだけ、監査イベントを足します。同じ Worker の投影の更新が先に `Cancelled` を書いた場合に、監査イベントを失わないためです。
+- 終端で Engine に載っていない実行の Cancel は、Engine に載せずに終えます。所有の獲得が作った空の checkpoint も消します。
+- 投影キューからの投影の更新が所有を失っていたときは、再試行も退避もせずに終えます（ログ `70408`）。Engine と所有の後始末は、その実行の処理枠に任せます。
 
 開始前の Cancel では、同じトランザクションで、実行が終端でないことと、正当な runtime checkpoint が無いことも確かめ直します。開始前でなくなっていれば何も書かず、終端ならその扱いに、動いていれば Engine に載せてから行う Cancel に進みます（ログ `30030`）。
 
@@ -120,7 +130,7 @@ DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKE
 | `PendingPhysicalJoin` | 親に未終端の物理分岐（`execution_branches.status=Running`）がある |
 
 - **内容破棄候補**: 投影が終端、または Running かつ上記理由が空。
-- **OwnedLease（Worker 所有）は同列にしない**。終端では所有中でも行を Delete する。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
+- **OwnedLease（Worker 所有）は同列にしない**。同じトランザクションで書いた状態が終端なら、所有中でも行を Delete する。消すかは Engine の今の状態では決めない。所有を持つ実行の行を消すのは、終端を書いたトランザクションだけである。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
 
 Hosted Fork の詳細は [fork-join.md](../specifications/execution/fork-join.md)。
 
