@@ -203,15 +203,34 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <para>同じトランザクションで、世代が一致する行を次の順に処理する。先に、実行が終端なら行を消す（終端の実行に所有の種を空の Checkpoint として残さない）。
+    /// 消した行が無ければ、実行が終端でないときだけ持ち主と lease を外す。どちらも 0 件なら、もう一度だけ消す文を流す。</para>
+    /// <para>最後の 1 回は、消す文が終端でない状態を読んだ直後に、別のトランザクション（同じ持ち主のローカルの Cancel など）が終端をコミットした並びのため。
+    /// READ COMMITTED では文ごとにコミット済みの状態を読むので、持ち主を外す文が終端を見て 0 件になり、続く消す文が行を消す。
+    /// 終端の状態は戻らない（終端を守る書き込み）ので、終端を見た後に状態が変わることは考えなくてよい。</para>
+    /// <para>実行の状態はテナントのクエリフィルタを外して読む。Worker は所有を手放す処理を、テナントの文脈を外した後
+    /// （work item の後片付け）に呼ぶので、フィルタが効くと実行が見えず、終端の行も消えずに残る。
+    /// 消せるのは世代が一致する持ち主だけで、この表にはもともとテナントのフィルタが無い。</para>
+    /// </remarks>
     public async Task<bool> TryClearOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         long ownerGeneration,
         CancellationToken ct)
     {
+        var db = uow.GetDb();
+        if (await TryDeleteTerminalCheckpointAsync(db, executionId, ownerGeneration, ct).ConfigureAwait(false))
+            return true;
+
         var nowUtc = DateTime.UtcNow;
-        var updated = await uow.GetDb().ExecutionCheckpoints
-            .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
+        var updated = await db.ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId
+                && x.OwnerGeneration == ownerGeneration
+                && !db.Executions.IgnoreQueryFilters().Any(e => e.ExecutionId == x.ExecutionId
+                    && (e.Status == ExecutionProjectionStatuses.Completed
+                        || e.Status == ExecutionProjectionStatuses.Failed
+                        || e.Status == ExecutionProjectionStatuses.Cancelled)))
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(x => x.OwnerWorkerId, (string?)null)
@@ -219,6 +238,33 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
                     .SetProperty(x => x.UpdatedAt, nowUtc),
                 ct)
             .ConfigureAwait(false);
-        return updated == 1;
+        if (updated == 1)
+            return true;
+
+        return await TryDeleteTerminalCheckpointAsync(db, executionId, ownerGeneration, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>世代が一致し、実行が終端（Completed / Failed / Cancelled）なら Checkpoint の行を消す。</summary>
+    /// <param name="db">参加中のトランザクションの DbContext。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ownerGeneration">一致を求める所有の世代。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>行を消したら <see langword="true"/>。</returns>
+    private static async Task<bool> TryDeleteTerminalCheckpointAsync(
+        CoreDbContext db,
+        Guid executionId,
+        long ownerGeneration,
+        CancellationToken ct)
+    {
+        var deleted = await db.ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId
+                && x.OwnerGeneration == ownerGeneration
+                && db.Executions.IgnoreQueryFilters().Any(e => e.ExecutionId == x.ExecutionId
+                    && (e.Status == ExecutionProjectionStatuses.Completed
+                        || e.Status == ExecutionProjectionStatuses.Failed
+                        || e.Status == ExecutionProjectionStatuses.Cancelled)))
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
+        return deleted == 1;
     }
 }

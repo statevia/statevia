@@ -257,7 +257,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal("{}", document.CheckpointJson);
     }
 
-    /// <summary>世代が一致すれば所有者と lease を消し、世代は残す。</summary>
+    /// <summary>実行が終端でなく世代が一致すれば、所有者と lease を消し、世代と Checkpoint は残す。</summary>
     [Fact]
     public async Task TryClearOwnershipAsync_WhenGenerationMatches_ClearsOwnerAndKeepsGeneration()
     {
@@ -299,15 +299,132 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(OtherWorkerId, document.OwnerWorkerId);
     }
 
+    /// <summary>実行が終端で世代が一致すれば、Checkpoint の行ごと消して true を返す（所有の種を空の Checkpoint として残さない）。</summary>
+    [Theory]
+    [InlineData("Completed")]
+    [InlineData("Failed")]
+    [InlineData("Cancelled")]
+    public async Task TryClearOwnershipAsync_WhenExecutionTerminalAndGenerationMatches_DeletesCheckpoint(string terminalStatus)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db,
+            executionId,
+            WorkerId,
+            DateTime.UtcNow.AddMinutes(1),
+            ownerGeneration: 2,
+            executionStatus: terminalStatus);
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        var cleared = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        Assert.True(cleared);
+        await using var read = db.Factory.CreateDbContext();
+        Assert.False(await read.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
+    /// <summary>
+    /// テナントのクエリフィルタが有効で、テナントの文脈が無いとき（Worker の work item の後片付け）も、終端の実行の行を消す。
+    /// </summary>
+    [Fact]
+    public async Task TryClearOwnershipAsync_WhenQueryFilterEnabledWithoutTenantContext_DeletesTerminalCheckpoint()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db,
+            executionId,
+            WorkerId,
+            DateTime.UtcNow.AddMinutes(1),
+            ownerGeneration: 2,
+            executionStatus: "Cancelled");
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(new CoreDbContext(
+            db.Options,
+            NullTenantContextAccessor.Instance,
+            Statevia.Core.Application.Contracts.Security.EnabledTenantQueryFilterOptions.Instance));
+
+        // Act
+        var cleared = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        Assert.True(cleared);
+        await using var read = db.Factory.CreateDbContext();
+        Assert.False(await read.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
+    /// <summary>
+    /// 消す文が終端でない状態を読んだ後、持ち主を外す文の前に別のトランザクションが終端をコミットしても（同じ持ち主のローカルの Cancel など）、
+    /// 持ち主を外すだけで終えず、行を消す。
+    /// </summary>
+    [Fact]
+    public async Task TryClearOwnershipAsync_WhenExecutionTurnsTerminalBetweenStatements_DeletesCheckpoint()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2);
+        var store = new PostgresExecutionCheckpointStore();
+        var options = new DbContextOptionsBuilder<CoreDbContext>(db.Options)
+            .AddInterceptors(new TerminateBeforeOwnerClearInterceptor(executionId))
+            .Options;
+        await using var uow = new CoreUnitOfWork(new CoreDbContext(
+            options,
+            NullTenantContextAccessor.Instance,
+            Statevia.Core.Application.Contracts.Security.DisabledTenantQueryFilterOptions.Instance));
+
+        // Act
+        var cleared = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        Assert.True(cleared);
+        await using var read = db.Factory.CreateDbContext();
+        Assert.False(await read.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
+    /// <summary>実行が終端でも世代が古ければ、行を消さず所有も変えずに false を返す。</summary>
+    [Fact]
+    public async Task TryClearOwnershipAsync_WhenExecutionTerminalAndGenerationStale_KeepsCheckpoint()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db,
+            executionId,
+            OtherWorkerId,
+            DateTime.UtcNow.AddMinutes(1),
+            ownerGeneration: 3,
+            executionStatus: "Completed");
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        var cleared = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        Assert.False(cleared);
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal(OtherWorkerId, document.OwnerWorkerId);
+        Assert.Equal(3, document.OwnerGeneration);
+    }
+
     /// <summary>所有の列を指定して、親の実行と Checkpoint の文書を入れる。</summary>
     private static async Task SeedCheckpointAsync(
         SqliteTestDatabase db,
         Guid executionId,
         string? ownerWorkerId,
         DateTime? leaseUntil,
-        long ownerGeneration)
+        long ownerGeneration,
+        string executionStatus = "Running")
     {
-        await SeedExecutionAsync(db, executionId);
+        await SeedExecutionAsync(db, executionId, executionStatus);
         await using var seed = db.Factory.CreateDbContext();
         seed.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
         {
@@ -330,7 +447,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
     }
 
     /// <summary>SQLite の execution_runtime_checkpoints の FK を満たすため、親の実行を入れる。</summary>
-    private static async Task SeedExecutionAsync(SqliteTestDatabase db, Guid executionId)
+    private static async Task SeedExecutionAsync(SqliteTestDatabase db, Guid executionId, string status = "Running")
     {
         var definitionId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
@@ -351,12 +468,41 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             TenantId = TestTenantIds.DefaultTenantId,
             DefinitionId = definitionId,
             DefinitionVersionId = versionId,
-            Status = "Running",
+            Status = status,
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
             RestartLost = false
         });
         await seed.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Checkpoint の持ち主を外す UPDATE の直前に、同じ接続で実行の状態を <c>Cancelled</c> にする。
+    /// 消す文と持ち主を外す文の間に、別のトランザクションが終端をコミットした並びを作る。
+    /// </summary>
+    private sealed class TerminateBeforeOwnerClearInterceptor(Guid executionId) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.TrimStart().StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("execution_runtime_checkpoints", StringComparison.Ordinal))
+            {
+                await using var terminate = command.Connection!.CreateCommand();
+                terminate.Transaction = command.Transaction;
+                terminate.CommandText = "UPDATE executions SET status = 'Cancelled' WHERE execution_id = $id";
+                var parameter = terminate.CreateParameter();
+                parameter.ParameterName = "$id";
+                parameter.Value = executionId.ToString().ToUpperInvariant();
+                terminate.Parameters.Add(parameter);
+                await terminate.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return await base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 }

@@ -16,6 +16,10 @@ namespace Statevia.Core.Application.Services;
 /// 受け付けで照合できなければ、今と同じ 422 を返す。Service API が止まっても、適用の後の実行は Worker が所有つきで動かすので引き継がれる。</para>
 /// <para>物理子終端 <c>child.completed</c> の Join 再評価は <see cref="ExecutionForkJoinCoordinator"/> へ委譲する。</para>
 /// <para>checkpoint 寿命の破棄判定は <see cref="ExecutionCheckpointService"/> を利用する。</para>
+/// <para>Worker の再開は、Engine に適用した後の記録（Engine の待ち・投影の解決・再開の記録・投影の予約）を、呼び出し元のキャンセルではなく
+/// <see cref="AppliedMutationPersistTimeout"/> の上限で打ち切る。ローカルの Cancel の割り込み・ドレイン・heartbeat の喪失で記録が打ち切られると、
+/// Engine は再開済みなのに監査イベント（<c>EventPublished</c>）と配送の <c>APPLIED</c> が残らず、取り直した work item は待機がもう無いので記録しないまま終わるため。
+/// 割り込みは記録の後に効く。所有を失っていれば、記録のトランザクションの中の確かめが失敗して書かない。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="displayIds">表示 ID 解決。</param>
@@ -69,6 +73,16 @@ internal sealed class ExecutionWaitEventService(
 {
     /// <summary>HTTP 204 No Content。</summary>
     private const int HttpStatus204NoContent = 204;
+
+    /// <summary>
+    /// Engine に再開を適用した後の記録を、呼び出し元のキャンセルに替えて打ち切る上限。10 秒。
+    /// </summary>
+    /// <remarks>
+    /// <para>記録は通常 100 ミリ秒未満で、直列化の再試行が重なっても数百ミリ秒である。Engine の待ち 2 つは各 2 秒で打ち切る。</para>
+    /// <para>Worker の後片付けの上限（10 秒）と同じにする。ドレインの上限時間で打ち切るときも、ホストの停止の猶予（ドレインの上限時間 + 50 秒。HostShutdownMarginOverDrain）に収めるため。
+    /// 直列化の再試行の総待ち（<c>EventDelivery:Retry:MaxTotalBackoffMs</c>、既定 8 秒）が重なって上限を過ぎたら、配送を <c>FAILED</c> にし、<see cref="TimeoutException"/> にする。呼び出し元が取り消していないので割り込みではなく失敗として返し、Worker は試行に数えて Release する（取り消しの例外のままだと lease の喪失と取り違える）。</para>
+    /// </remarks>
+    internal static readonly TimeSpan AppliedMutationPersistTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Worker が Engine 操作に付ける要求の文脈のメソッド名（<c>ExecutionWorkItemWorkerHostedService</c> と同じ）。</summary>
     private const string WorkerCommandMethod = "WORKER";
@@ -269,43 +283,60 @@ internal sealed class ExecutionWaitEventService(
         // Resume 正本: nodeId + eventName。wait 行は nodeId で先行削除する。
         // 許可外イベント・非アクティブ Wait などは 422。
         var engineId = uuid.Value.ToString();
+        // ここまでに届いた取り消しは、Engine に適用せずに打ち切る。適用した後は下の上限つきのトークンで記録する。
+        ct.ThrowIfCancellationRequested();
         InvokeEngineWaitMutation(() => engine.ResumeWaitNode(engineId, nodeId, eventName));
-        // Resume のグラフ完了は非同期継続のため、投影取得前に Wait 完了を待つ。
-        await WaitForEngineWaitNodeCompletedAsync(engineId, nodeId, ct).ConfigureAwait(false);
-        // 続けて後続 Task が落ち着くまで待つ（Wait 完了直後の RUNNING 中間像の永続化を避ける）。
-        await WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
 
-        // Again → Fork の Suspend Unload 後は in-process snapshot が欠ける。SuspendHandler 投影を正とする。
-        var (engineStillLoaded, pubStatus, pubGraphJson) =
-            await ResolveProjectionAfterWaitResumeAsync(uuid.Value, ct).ConfigureAwait(false);
+        // Engine に適用した後の記録は、ローカルの Cancel の割り込みやドレインで打ち切らない（打ち切ると Engine と監査イベントが食い違ったまま戻らない）。
+        using var appliedCts = new CancellationTokenSource(AppliedMutationPersistTimeout);
+        var appliedToken = appliedCts.Token;
+        try
+        {
+            // Resume のグラフ完了は非同期継続のため、投影取得前に Wait 完了を待つ。
+            await WaitForEngineWaitNodeCompletedAsync(engineId, nodeId, appliedToken).ConfigureAwait(false);
+            // 続けて後続 Task が落ち着くまで待つ（Wait 完了直後の RUNNING 中間像の永続化を避ける）。
+            await WaitForEngineQuiescedAfterWaitAsync(engineId, appliedToken).ConfigureAwait(false);
 
-        // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
-        var publishedPayload = requestContext.PublishingExecutionId is { } publishingExecutionId
-            ? JsonSerializer.Serialize(
-                new { tenantId, name = eventName, nodeId, publishingExecutionId },
-                JsonSerializerProfiles.CamelCase)
-            : JsonSerializer.Serialize(
-                new { tenantId, name = eventName, nodeId },
-                JsonSerializerProfiles.CamelCase);
+            // Again → Fork の Suspend Unload 後は in-process snapshot が欠ける。SuspendHandler 投影を正とする。
+            var (engineStillLoaded, pubStatus, pubGraphJson) =
+                await ResolveProjectionAfterWaitResumeAsync(uuid.Value, appliedToken).ConfigureAwait(false);
 
-        await PersistWaitResumeSideEffectsAsync(
-                new WaitResumePersistRequest(
-                    tenantId,
-                    uuid.Value,
-                    engineId,
-                    nodeId,
-                    clientEventId,
-                    dedupKey,
-                    engineStillLoaded,
-                    pubStatus,
-                    pubGraphJson,
-                    publishedPayload,
-                    auditOrigin),
-                ct)
-            .ConfigureAwait(false);
+            // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
+            var publishedPayload = requestContext.PublishingExecutionId is { } publishingExecutionId
+                ? JsonSerializer.Serialize(
+                    new { tenantId, name = eventName, nodeId, publishingExecutionId },
+                    JsonSerializerProfiles.CamelCase)
+                : JsonSerializer.Serialize(
+                    new { tenantId, name = eventName, nodeId },
+                    JsonSerializerProfiles.CamelCase);
 
-        // 永続化中に進んだ Engine 完了を取りこぼさない（中間 RUNNING 上書きの保険）。
-        await projection.EnqueueAsync(uuid.Value, ct).ConfigureAwait(false);
+            await PersistWaitResumeSideEffectsAsync(
+                    new WaitResumePersistRequest(
+                        tenantId,
+                        uuid.Value,
+                        engineId,
+                        nodeId,
+                        clientEventId,
+                        dedupKey,
+                        engineStillLoaded,
+                        pubStatus,
+                        pubGraphJson,
+                        publishedPayload,
+                        auditOrigin),
+                    appliedToken)
+                .ConfigureAwait(false);
+
+            // 永続化中に進んだ Engine 完了を取りこぼさない（中間 RUNNING 上書きの保険）。
+            await projection.EnqueueAsync(uuid.Value, appliedToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception) when (!ct.IsCancellationRequested)
+        {
+            // 呼び出し元は取り消していない（上限の超過など）ので、割り込みではなく失敗として返す（Worker は試行に数えて Release する）。
+            // OperationCanceledException のままだと、Worker は lease の喪失と取り違え、所有も work item も手放さない。
+            throw new TimeoutException(
+                $"Recording the applied resume of execution '{uuid.Value:D}' was cancelled without the caller's cancellation (limit {AppliedMutationPersistTimeout.TotalSeconds:0} seconds).",
+                exception);
+        }
     }
 
     /// <summary>Worker 以外（HTTP）からの要求か。HTTP の要求は受け付けだけを行い、適用は Worker に任せる。</summary>

@@ -114,15 +114,15 @@ public static class RuntimeServiceCollectionExtensions
     }
 
     /// <summary>
-    /// ホストの停止の猶予のうち、ドレインの上限時間に上乗せする分。上限時間で手放す後片付け（所有の解放と work item の Release で合わせて 10 秒、続くセッションの終了で 10 秒まで）と、
+    /// ホストの停止の猶予のうち、ドレインの上限時間に上乗せする分。上限時間で手放す後片付け（Engine に適用済みの再開の記録が終わるのを待つ 10 秒、記録を打ち切ったときのロールバックと配送を FAILED にする補助の更新で 5 秒ずつ、所有の解放と work item の Release で合わせて 10 秒、続くセッションの終了で 10 秒まで）と、
     /// ほかのホストサービスの停止が収まる長さにする。
     /// </summary>
-    private static readonly TimeSpan HostShutdownMarginOverDrain = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HostShutdownMarginOverDrain = TimeSpan.FromSeconds(50);
 
     /// <summary>worker hosted service を登録し、ホストの停止の猶予をドレインの上限時間に合わせる。</summary>
     /// <remarks>
     /// <para>
-    /// <see cref="HostOptions.ShutdownTimeout"/> を、設定済みの値と「<see cref="WorkerRuntimeOptions.DrainTimeout"/> + 30 秒」の長い方にする。
+    /// <see cref="HostOptions.ShutdownTimeout"/> を、設定済みの値と「<see cref="WorkerRuntimeOptions.DrainTimeout"/> + 50 秒」の長い方にする。
     /// ホストはこの時間だけ Worker のドレインを待つ。既定（30 秒）のままだと、ドレインの途中でホストが待つのをやめる。
     /// </para>
     /// <para>

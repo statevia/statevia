@@ -19,6 +19,15 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
         int MaxAttempts,
         int TotalBackoffMs);
 
+    /// <summary>
+    /// 配送を <c>FAILED</c> にする補助の更新の上限。5 秒。
+    /// </summary>
+    /// <remarks>
+    /// 取り消しで記録を終えるときは呼び出し元のトークンが発火済みなので、それを使うと補助の更新が必ず失敗し、配送が <c>RECEIVED</c> のまま残る。
+    /// 1 件の UPDATE なので、DB が応答していれば 5 秒で足りる。取り消しの経路のロールバックも同じ上限で待つ。
+    /// </remarks>
+    private static readonly TimeSpan DeliveryFailureMarkTimeout = TimeSpan.FromSeconds(5);
+
     private readonly ICoreUnitOfWorkFactory _unitOfWorkFactory;
     private readonly IEventDeliveryDedupRepository _eventDeliveryDedup;
     private readonly IOptions<EventDeliveryRetryOptions> _eventDeliveryRetryOptions;
@@ -61,12 +70,23 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            await using var uow = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
-            await uow.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken).ConfigureAwait(false);
+            ICoreUnitOfWork createdUnitOfWork;
+            try
+            {
+                createdUnitOfWork = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (EventDeliveryRetryPolicy.IsNonRetryableTimeoutOrCancellation(ex))
+            {
+                // 試行を始める前に取り消されたときも、配送を RECEIVED のまま残さない。
+                await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId).ConfigureAwait(false);
+                throw;
+            }
+
+            await using var uow = createdUnitOfWork;
 
             async Task PersistFailureAsync(Exception failure)
             {
-                await TryRollbackSerializableTransactionAsync(uow, cancellationToken).ConfigureAwait(false);
+                await TryRollbackSerializableTransactionAsync(uow).ConfigureAwait(false);
                 totalBackoffMs = await ApplySerializablePersistenceFailureAsync(
                     failure,
                     tenantId,
@@ -79,6 +99,8 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
 
             try
             {
+                // トランザクションの開始も try の中に置き、取り消しなら配送を FAILED にする。
+                await uow.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken).ConfigureAwait(false);
                 await applyAsync(uow, cancellationToken).ConfigureAwait(false);
                 await uow.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -86,8 +108,8 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
             }
             catch (Exception ex) when (EventDeliveryRetryPolicy.IsNonRetryableTimeoutOrCancellation(ex))
             {
-                await TryRollbackSerializableTransactionAsync(uow, cancellationToken).ConfigureAwait(false);
-                await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId, cancellationToken)
+                await TryRollbackSerializableTransactionAsync(uow).ConfigureAwait(false);
+                await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId)
                     .ConfigureAwait(false);
                 throw;
             }
@@ -113,13 +135,17 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
         throw new InvalidOperationException("Serializable persistence retry loop ended unexpectedly.");
     }
 
-    private static async Task TryRollbackSerializableTransactionAsync(
-        ICoreUnitOfWork uow,
-        CancellationToken cancellationToken)
+    /// <summary>直列化のトランザクションをロールバックする。失敗は握り、配送を FAILED にする後続の処理へ進める。</summary>
+    /// <remarks>
+    /// 呼び出し元のトークンではなく <see cref="DeliveryFailureMarkTimeout"/> の上限で待つ。呼び出し元のトークンは発火済みのことがあり、
+    /// それを使うとロールバックが取り消しの例外で抜けて、配送を <c>FAILED</c> にできない。DB が応答しないときも、ホストの停止の猶予を使い切らない。
+    /// </remarks>
+    private static async Task TryRollbackSerializableTransactionAsync(ICoreUnitOfWork uow)
     {
         try
         {
-            await uow.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            using var timeout = new CancellationTokenSource(DeliveryFailureMarkTimeout);
+            await uow.RollbackAsync(timeout.Token).ConfigureAwait(false);
         }
         catch (DbException)
         {
@@ -128,6 +154,10 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
         catch (InvalidOperationException)
         {
             // 接続切断後など、既に破棄されたトランザクションのロールバック失敗は無視する。
+        }
+        catch (OperationCanceledException)
+        {
+            // 上限で打ち切ったロールバックは、接続の破棄でサーバー側が戻す。呼び出し元の例外を優先する。
         }
     }
 
@@ -158,7 +188,7 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
                         retryProgress.MaxAttempts,
                         delayMs: 0,
                         ex.Message);
-                    await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId, cancellationToken)
+                    await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId)
                         .ConfigureAwait(false);
                     throw new InvalidOperationException(
                         "Serializable persistence retry stopped: total backoff budget exhausted.",
@@ -179,7 +209,16 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
                 ex.Message);
             if (delayMs > 0)
             {
-                await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 再試行の待ちで取り消されたときも、配送を RECEIVED のまま残さない。
+                    await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId).ConfigureAwait(false);
+                    throw;
+                }
             }
 
             return newTotalBackoffMs;
@@ -197,7 +236,7 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
                 ex.Message);
         }
 
-        await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId, cancellationToken)
+        await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId)
             .ConfigureAwait(false);
         ExceptionDispatchInfo.Capture(ex).Throw();
         return 0;
@@ -238,14 +277,16 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
         return string.Empty;
     }
 
+    /// <summary>配送の記録を <c>FAILED</c> にする。呼び出し元のトークンではなく <see cref="DeliveryFailureMarkTimeout"/> の上限で書き、失敗は握る。</summary>
     private async Task TryMarkEventDeliveryFailedAsync(
         Guid tenantId,
         Guid executionId,
-        Guid clientEventId,
-        CancellationToken cancellationToken)
+        Guid clientEventId)
     {
         try
         {
+            using var timeout = new CancellationTokenSource(DeliveryFailureMarkTimeout);
+            var cancellationToken = timeout.Token;
             await using var uow = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
             var nowUtc = DateTime.UtcNow;
             await _eventDeliveryDedup.TryUpdateStatusAsync(

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.11.0 |
-| 更新日 | 2026-12-18 |
+| Version | 1.12.0 |
+| 更新日 | 2026-12-19 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.12.0（2026-12-19）**: 終端の実行の所有を手放すときも checkpoint の行を消すようにした。これまでは、Cancel で終端になった実行などに、所有の外れた空の行が残っていた。待機の再開を Engine に適用した後の記録（監査イベント `EventPublished` と状態）は、同じ実行へのキャンセルで打ち切らないようにした。打ち切ると、Engine だけが進み、再開の記録が抜けた `Completed` が残りえた。
 
 **Version 1.11.0（2026-12-18）**: Engine に載っている実行の Cancel と、終端を書く投影の更新でも、所有の世代を確かめるようにした。これまでは、所有を失った Worker の Cancel が、ほかの Worker の終えた実行を `Cancelled` に書き換えうる既知の制約があった。終端で Engine に載っていない実行の Cancel は、試行の上限まで繰り返さずに終える。所有を取る前（テナントの解決・所有の獲得）の例外は、試行に数えずに戻し、所有の無い Worker が実行を `Failed` にしないようにした。物理 Fork の親を、合流の失敗や展開の上限で終端にするときも、所有を確かめ、既に終端の親は変えないようにした。キュー済みの開始・待機の再開の記録・物理 Join の完了・recovery が終端を書くときも、書く前に確かめる。既に終端なら、再開の監査イベントを残して書き直さない。
 
@@ -112,6 +114,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - 実行が終端でなく世代が一致すれば、終端を書きます。世代が違う、または終端でないのに所有の行が無ければ、所有を失ったものとして何も書きません。
 - 実行が既に終端で所有の行が無ければ、終端の後始末まで済んでいるので、状態・グラフ・待機は変えません。Cancel は、状態が `Cancelled` で `WorkflowCancelled` がまだ無いときだけ、監査イベントを足します。同じ Worker の投影の更新が先に `Cancelled` を書いた場合に、監査イベントを失わないためです。
 - キュー済みの開始、待機の再開の記録、物理 Join の完了、recovery の復元で Engine が終端まで進んでいたときも、終端を書く前に同じ確かめをします。実行が既に終端なら状態は書き直さず、受け付けた再開の監査イベント（`EventPublished`）だけを残します。このとき所有の行が無くても、所有を失ったとはみなしません。同じ Worker の投影の更新が先に終端を書き、checkpoint を消した場合があるからです。
+- 待機の再開を Engine に適用した後の記録は、同じ Worker に届いた同じ実行への Cancel では打ち切りません。記録を終えてから Cancel を適用し直します。記録には上限時間（ドレインの上限時間で打ち切るときの後片付けと同じ 10 秒）があり、超えたら試行回数に数えて work item を戻します。
 - 終端で Engine に載っていない実行の Cancel は、Engine に載せずに終えます。所有の獲得が作った空の checkpoint も消します。
 - 投影の更新は、同じ所有の間に別の経路が違う終端（合流の失敗の `Failed` など）を書いていたら、状態を書き換えず、checkpoint だけを消します。親へは DB に書かれた終端を知らせます。
 - 投影キューからの投影の更新が所有を失っていたときは、再試行も退避もせずに終えます（ログ `70408`）。Engine と所有の後始末は、その実行の処理枠に任せます。
@@ -120,7 +123,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKED` で wait を排他 claim し、同一トランザクションで wait 削除と `Resume mode=event` を投入します。これらの HostedService は既定では Service API 内で動きますが、`Statevia:Runtime` で無効化し `dotnet/service/runtime` の Scheduler / Worker へ分離できます。
 
-ステップ完了ごとに、durable Wait または物理 Join があるときだけ checkpoint を更新する。Unload は durable Wait 到達・物理 Join 待ち解消後の不要時・または終端に限定します。終端では所有中でも checkpoint 行を削除します。recovery で Action が再実行されうる場合、Action 側の冪等（または適用済み検知）を前提とします。
+ステップ完了ごとに、durable Wait または物理 Join があるときだけ checkpoint を更新する。Unload は durable Wait 到達・物理 Join 待ち解消後の不要時・または終端に限定します。終端では所有中でも checkpoint 行を削除します。終端の実行の所有を手放すときも、世代が一致すれば行を削除します。recovery で Action が再実行されうる場合、Action 側の冪等（または適用済み検知）を前提とします。
 
 ## runtime checkpoint 寿命表
 
@@ -132,7 +135,7 @@ DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKE
 | `PendingPhysicalJoin` | 親に未終端の物理分岐（`execution_branches.status=Running`）がある |
 
 - **内容破棄候補**: 投影が終端、または Running かつ上記理由が空。
-- **OwnedLease（Worker 所有）は同列にしない**。同じトランザクションで書いた状態が終端なら、所有中でも行を Delete する。消すかは Engine の今の状態では決めない。所有を持つ実行の行を消すのは、終端を書いたトランザクションだけである。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
+- **OwnedLease（Worker 所有）は同列にしない**。同じトランザクションで書いた状態が終端なら、所有中でも行を Delete する。消すかは Engine の今の状態では決めない。所有を持つ実行の行を消すのは、終端を書いたトランザクションと、終端の実行の所有を手放すトランザクション（世代が一致するときだけ）の 2 つである。後者は、別の経路が終端を書いた後に、所有の獲得が作った空の行や所有の情報だけの行が残らないようにするためである。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
 
 Hosted Fork の詳細は [fork-join.md](../specifications/execution/fork-join.md)。
 

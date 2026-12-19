@@ -2080,6 +2080,70 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(1, executions.EndOwnedSessionCalls);
     }
 
+    /// <summary>
+    /// 再開の記録の間にローカルの Cancel の割り込みが入っても、記録が終わってから割り込みが効き、Cancel を適用し直して再開の work item を Complete する（要件2.2）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenLocalCancelInterruptsResumeRecord_CompletesResumeAfterRecord()
+    {
+        // Arrange
+        var resume = NewEventResumeItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [resume] };
+        var resumeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService
+        {
+            ResumeGate = resumeGate,
+            AwaitLocalLoadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ResumeCalls == 1, TimeSpan.FromSeconds(5));
+
+        // Act
+        queue.ItemsToClaim = [resume, NewCancelItem(resume.ExecutionId)];
+        await WaitUntilAsync(() => queue.CompleteCallCount >= 1, TimeSpan.FromSeconds(5));
+        var completedBeforeRecordFinished = queue.CompleteCallCount;
+        resumeGate.SetResult();
+        await WaitUntilAsync(() => queue.CompleteCallCount >= 2, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert: 記録の間に Complete されたのは Cancel の work item だけ。記録の後に Cancel を適用し直して、再開の work item も Complete する。
+        Assert.Equal(1, completedBeforeRecordFinished);
+        Assert.Equal(2, queue.CompleteCallCount);
+        Assert.Equal(2, executions.CancelCalls);
+        Assert.Equal(0, queue.ReleaseCallCount);
+    }
+
+    /// <summary>
+    /// 再開の記録が上限を超えて <see cref="TimeoutException"/> になったら、lease の喪失と取り違えず、失敗として試行に数えて Release し、所有のセッションを終える。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenResumeRecordTimesOut_ReleasesCountingAttemptAndEndsSession()
+    {
+        // Arrange
+        var resume = NewEventResumeItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [resume] };
+        var resumeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        resumeGate.SetException(new TimeoutException("applied resume record exceeded the limit"));
+        var executions = new RecordingExecutionService { ResumeGate = resumeGate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(
+            () => queue.ReleaseCallCount > 0 && executions.EndOwnedSessionCalls > 0,
+            TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseCallCount);
+        Assert.Equal(0, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(1, executions.EndOwnedSessionCalls);
+    }
+
     /// <summary>2 回目の Cancel が断られても、実行が終端でなければ Start の work item を Complete せず Release する（別の異常を終端と取り違えない）。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenInterruptedCancelFailsForNonTerminalExecution_ReleasesStartWorkItem()
@@ -2173,6 +2237,21 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             ExecutionId = executionId,
             Kind = ExecutionWorkItemKinds.Cancel,
             Payload = "{}",
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+
+    /// <summary>待機を再開する Resume（<c>mode=event</c>）の work item を作る。</summary>
+    private static ExecutionWorkItemRow NewEventResumeItem() =>
+        new()
+        {
+            WorkItemId = Guid.NewGuid(),
+            ExecutionId = Guid.NewGuid(),
+            Kind = ExecutionWorkItemKinds.Resume,
+            Payload = JsonSerializer.Serialize(
+                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, NodeId: "wait-1", EventName: "Go", IdempotencyKey: null),
+                ExecutionWorkItemPayloadJson.Options),
             AvailableAt = DateTime.UtcNow,
             Attempts = 0,
             CreatedAt = DateTime.UtcNow
@@ -2738,8 +2817,12 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         {
             Interlocked.Increment(ref _resumeCalls);
             LastResumeContext = requestContext;
-            return Task.CompletedTask;
+            // Engine に適用した後の記録は呼び出し元のキャンセルで打ち切らない（ExecutionWaitEventService と同じ）。
+            return ResumeGate?.Task ?? Task.CompletedTask;
         }
+
+        /// <summary>設定すると、ResumeNodeAsync がこれの完了まで戻らない。キャンセルは無視する（Engine に適用した後の記録の振る舞い）。</summary>
+        public TaskCompletionSource? ResumeGate { get; set; }
 
         /// <summary>最後の CancelAsync に渡った要求の文脈。</summary>
         public CommandRequestContext? LastCancelContext { get; private set; }

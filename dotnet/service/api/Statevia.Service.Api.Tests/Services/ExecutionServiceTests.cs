@@ -7860,6 +7860,92 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
+    /// <summary>
+    /// Engine に再開を適用した直後に呼び出し元のトークンが取り消されても（ローカルの Cancel の割り込み）、再開の記録は打ち切らず、EventPublished と実行の状態を書く（要件2.2）。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenCancelledAfterEngineResume_StillPersistsEventPublished()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var scenario = new RunningPersistScenario("resume");
+        var resumeGraph = scenario.Engine.OnResumeWaitNode;
+        scenario.Engine.OnResumeWaitNode = () =>
+        {
+            resumeGraph?.Invoke();
+            cts.Cancel();
+        };
+
+        // Act
+        await scenario.RunAsync(sqlite, cts.Token);
+
+        // Assert
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+        Assert.NotEmpty(scenario.Executions.Updates);
+    }
+
+    /// <summary>
+    /// Engine に再開を適用した後の記録が、呼び出し元の取り消しなしに打ち切られたら（記録の上限の超過）、割り込みではなく失敗として
+    /// <see cref="TimeoutException"/> を返す。取り消しの例外のままだと、Worker は lease の喪失と取り違えて所有も work item も手放さない。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenAppliedRecordCancelledWithoutCaller_ThrowsTimeoutException()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.EventStore.ThrowFromAppendWithDb = new OperationCanceledException();
+
+        // Act
+        var exception = await Assert.ThrowsAsync<TimeoutException>(() => scenario.RunAsync(sqlite));
+
+        // Assert
+        Assert.IsAssignableFrom<OperationCanceledException>(exception.InnerException);
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
+    /// <summary>Engine に再開を適用した後に呼び出し元も取り消していたら、取り消しの例外のまま返す（Worker が割り込みとして扱う）。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenAppliedRecordCancelledWithCaller_KeepsOperationCanceled()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var scenario = new RunningPersistScenario("resume");
+        var resumeGraph = scenario.Engine.OnResumeWaitNode;
+        scenario.Engine.OnResumeWaitNode = () =>
+        {
+            resumeGraph?.Invoke();
+            cts.Cancel();
+        };
+        scenario.EventStore.ThrowFromAppendWithDb = new OperationCanceledException();
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => scenario.RunAsync(sqlite, cts.Token));
+
+        // Assert
+        Assert.IsAssignableFrom<OperationCanceledException>(exception);
+    }
+
+    /// <summary>Engine に再開を適用する前に取り消されていたら、今までどおり打ち切り、Engine も監査イベントも変えない（要件2.3）。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenCancelledBeforeEngineResume_StopsWithoutResuming()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var scenario = new RunningPersistScenario("resume");
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scenario.RunAsync(sqlite, cts.Token));
+
+        // Assert
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
     /// <summary>既に終端でも、所有の行が別の世代なら、再開の記録は所有を失ったものとして何も残さない。</summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenTerminalAndOtherGeneration_ThrowsOwnershipLost()
@@ -8050,7 +8136,7 @@ public sealed class ExecutionServiceTests
             IsFailed = false
         };
 
-        public async Task RunAsync(SqliteTestDatabase sqlite)
+        public async Task RunAsync(SqliteTestDatabase sqlite, CancellationToken ct = default)
         {
             var sut = BuildExecutionService(
                 sqlite,
@@ -8076,7 +8162,7 @@ public sealed class ExecutionServiceTests
             await (_path switch
             {
                 "recover" => sut.RecoverExecutionAsync(_executionId, context, CancellationToken.None),
-                "resume" => sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, CancellationToken.None),
+                "resume" => sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, ct),
                 "join" => ResumeChildCompletedAsync(sut, _executionId),
                 "persist" => sut.PersistCheckpointAndUnloadAsync(_executionId, "node-1", CancellationToken.None),
                 "await" => sut.AwaitLocalExecutionLoadAsync(_executionId, Timeout.InfiniteTimeSpan, CancellationToken.None),

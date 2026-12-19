@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.32 |
-| 更新日 | 2026-12-08 |
+| Version | 1.33 |
+| 更新日 | 2026-12-19 |
+
+**Version 1.33（2026-12-19）**: `execution_runtime_checkpoints` の行の寿命を書いた。終端の実行の所有を手放すときは行を消す。修正の前に終端の実行に残った、持ち主の無い行を 1 回だけ消した（マイグレーション `DeleteTerminalExecutionCheckpoints`）。スキーマとインデックスの変更は無い。
 
 **Version 1.32（2026-12-08）**: `tenant_limit_overrides` のキーに、テナント内の作成件数の 3 つ（`tenant.projects`、`tenant.definitions`、`tenant.schedules`）が加わった。件数は作成のたびに `projects`・`definitions`・`schedules` を数える。スキーマとインデックスの変更は無い。
 
@@ -371,6 +373,8 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 | owner_generation | bigint | NOT NULL | fencing token。所有獲得のたびに +1 |
 
 **インデックス:** `lease_until`（期限切れ所有スキャン）。ステップ完了・heartbeat 更新は `owner_generation` 一致条件付き。
+
+**行の寿命:** 実行が終端になると行は残らない。終端を書くトランザクションが消し、終端の実行の work item が所有を取って何もせずに手放すときも、世代が一致すれば消す。終端でない実行で所有を手放すときは、`owner_worker_id` と `lease_until` だけを NULL にして行を残す。
 
 ### 2.10.3 execution_work_items
 
@@ -1159,6 +1163,7 @@ erDiagram
 | `20261201155527_AddExecutionWorkItemAuditOrigin` | `execution_work_items` に `actor_kind` / `actor_id` / `correlation_id` を追加 |
 | `20261203153506_DropExecutionEvents` | 書き込みの無かった `execution_events` を削除。Down は空のテーブルを作り直すだけ |
 | `20261206035310_AddTenantLimitOverrides` | `tenant_limit_overrides` を追加 |
+| `20261219105407_DeleteTerminalExecutionCheckpoints` | 終端の実行に残った、持ち主の無い `execution_runtime_checkpoints` の行を消す（データだけ。Down では戻さない） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 
