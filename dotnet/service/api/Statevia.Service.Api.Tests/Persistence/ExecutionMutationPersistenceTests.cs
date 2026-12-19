@@ -228,6 +228,59 @@ public sealed class ExecutionMutationPersistenceTests
         Assert.Equal(1, dedup.FailedStatusUpdates);
     }
 
+    /// <summary>試行を始める前（トランザクションの開始）に取り消されていても、配送を RECEIVED のまま残さず FAILED にする（要件2.5）。</summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenCancelledBeforeTransactionBegins_MarksFailedAndRethrows()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(sqlite, dedup);
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                (_, _) => Task.CompletedTask,
+                cts.Token));
+
+        // Assert
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
+    /// <summary>
+    /// 直列化の衝突と呼び出し元の取り消しが重なっても、ロールバックを取り消し済みのトークンで待たず、配送を FAILED にする（要件2.5）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenConflictAfterCallerCancelled_MarksFailedAndRethrows()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(sqlite, dedup);
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                async (_, _) =>
+                {
+                    await cts.CancelAsync();
+                    throw CreatePostgresException("40001");
+                },
+                cts.Token));
+
+        // Assert
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
     /// <summary>直列化の再試行の待ちの間に取り消されても、配送を RECEIVED のまま残さず FAILED にする（要件2.5）。</summary>
     [Fact]
     public async Task ExecuteSerializableWithRetryAsync_WhenCancelledDuringRetryDelay_MarksFailedAndRethrows()

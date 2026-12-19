@@ -2115,6 +2115,35 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, queue.ReleaseCallCount);
     }
 
+    /// <summary>
+    /// 再開の記録が上限を超えて <see cref="TimeoutException"/> になったら、lease の喪失と取り違えず、失敗として試行に数えて Release し、所有のセッションを終える。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenResumeRecordTimesOut_ReleasesCountingAttemptAndEndsSession()
+    {
+        // Arrange
+        var resume = NewEventResumeItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [resume] };
+        var resumeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        resumeGate.SetException(new TimeoutException("applied resume record exceeded the limit"));
+        var executions = new RecordingExecutionService { ResumeGate = resumeGate };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(
+            () => queue.ReleaseCallCount > 0 && executions.EndOwnedSessionCalls > 0,
+            TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(1, queue.ReleaseCallCount);
+        Assert.Equal(0, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(1, executions.EndOwnedSessionCalls);
+    }
+
     /// <summary>2 回目の Cancel が断られても、実行が終端でなければ Start の work item を Complete せず Release する（別の異常を終端と取り違えない）。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenInterruptedCancelFailsForNonTerminalExecution_ReleasesStartWorkItem()
@@ -2213,7 +2242,6 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CreatedAt = DateTime.UtcNow
         };
 
-    /// <summary>すぐ取得できる Start の work item を作る。</summary>
     /// <summary>待機を再開する Resume（<c>mode=event</c>）の work item を作る。</summary>
     private static ExecutionWorkItemRow NewEventResumeItem() =>
         new()
@@ -2229,6 +2257,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CreatedAt = DateTime.UtcNow
         };
 
+    /// <summary>すぐ取得できる Start の work item を作る。</summary>
     private static ExecutionWorkItemRow NewStartItem()
     {
         var executionId = Guid.NewGuid();

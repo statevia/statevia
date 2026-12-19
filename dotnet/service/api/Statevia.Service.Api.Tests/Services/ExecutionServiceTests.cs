@@ -7885,6 +7885,49 @@ public sealed class ExecutionServiceTests
         Assert.NotEmpty(scenario.Executions.Updates);
     }
 
+    /// <summary>
+    /// Engine に再開を適用した後の記録が、呼び出し元の取り消しなしに打ち切られたら（記録の上限の超過）、割り込みではなく失敗として
+    /// <see cref="TimeoutException"/> を返す。取り消しの例外のままだと、Worker は lease の喪失と取り違えて所有も work item も手放さない。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenAppliedRecordCancelledWithoutCaller_ThrowsTimeoutException()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.EventStore.ThrowFromAppendWithDb = new OperationCanceledException();
+
+        // Act
+        var exception = await Assert.ThrowsAsync<TimeoutException>(() => scenario.RunAsync(sqlite));
+
+        // Assert
+        Assert.IsAssignableFrom<OperationCanceledException>(exception.InnerException);
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
+    /// <summary>Engine に再開を適用した後に呼び出し元も取り消していたら、取り消しの例外のまま返す（Worker が割り込みとして扱う）。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenAppliedRecordCancelledWithCaller_KeepsOperationCanceled()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var scenario = new RunningPersistScenario("resume");
+        var resumeGraph = scenario.Engine.OnResumeWaitNode;
+        scenario.Engine.OnResumeWaitNode = () =>
+        {
+            resumeGraph?.Invoke();
+            cts.Cancel();
+        };
+        scenario.EventStore.ThrowFromAppendWithDb = new OperationCanceledException();
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => scenario.RunAsync(sqlite, cts.Token));
+
+        // Assert
+        Assert.IsAssignableFrom<OperationCanceledException>(exception);
+    }
+
     /// <summary>Engine に再開を適用する前に取り消されていたら、今までどおり打ち切り、Engine も監査イベントも変えない（要件2.3）。</summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenCancelledBeforeEngineResume_StopsWithoutResuming()
