@@ -113,12 +113,17 @@ public interface IExecutionCheckpointStore
         ExecutionCheckpointRuntimeUpsert upsert,
         CancellationToken ct);
 
-    /// <summary>世代一致時のみ所有を解放する（Unload 時）。</summary>
+    /// <summary>世代一致時のみ所有を解放する（Unload 時）。実行が終端なら Checkpoint の行ごと消す。</summary>
+    /// <remarks>
+    /// 終端の実行の work item（再開・Cancel）は、所有を取った後に終端を見て何もせずに手放すことがある。
+    /// 持ち主を外すだけだと、所有を取ったときの種が空の Checkpoint として残るので、終端なら行を消す。
+    /// 終端でなければ、持ち主と lease だけを外して Checkpoint を残す。
+    /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="ownerGeneration">所有の世代。一致するときだけ処理する。</param>
     /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>解放できたら <see langword="true"/>。世代が一致しなければ <see langword="false"/>。</returns>
+    /// <returns>解放できた（行を消したか、持ち主を外した）ら <see langword="true"/>。世代が一致しなければ <see langword="false"/>。</returns>
     Task<bool> TryClearOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,

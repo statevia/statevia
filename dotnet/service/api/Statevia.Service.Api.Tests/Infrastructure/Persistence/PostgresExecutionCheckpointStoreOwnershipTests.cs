@@ -257,7 +257,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal("{}", document.CheckpointJson);
     }
 
-    /// <summary>世代が一致すれば所有者と lease を消し、世代は残す。</summary>
+    /// <summary>実行が終端でなく世代が一致すれば、所有者と lease を消し、世代と Checkpoint は残す。</summary>
     [Fact]
     public async Task TryClearOwnershipAsync_WhenGenerationMatches_ClearsOwnerAndKeepsGeneration()
     {
@@ -299,15 +299,72 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(OtherWorkerId, document.OwnerWorkerId);
     }
 
+    /// <summary>実行が終端で世代が一致すれば、Checkpoint の行ごと消して true を返す（所有の種を空の Checkpoint として残さない）。</summary>
+    [Theory]
+    [InlineData("Completed")]
+    [InlineData("Failed")]
+    [InlineData("Cancelled")]
+    public async Task TryClearOwnershipAsync_WhenExecutionTerminalAndGenerationMatches_DeletesCheckpoint(string terminalStatus)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db,
+            executionId,
+            WorkerId,
+            DateTime.UtcNow.AddMinutes(1),
+            ownerGeneration: 2,
+            executionStatus: terminalStatus);
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        var cleared = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        Assert.True(cleared);
+        await using var read = db.Factory.CreateDbContext();
+        Assert.False(await read.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
+    /// <summary>実行が終端でも世代が古ければ、行を消さず所有も変えずに false を返す。</summary>
+    [Fact]
+    public async Task TryClearOwnershipAsync_WhenExecutionTerminalAndGenerationStale_KeepsCheckpoint()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db,
+            executionId,
+            OtherWorkerId,
+            DateTime.UtcNow.AddMinutes(1),
+            ownerGeneration: 3,
+            executionStatus: "Completed");
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        var cleared = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        Assert.False(cleared);
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal(OtherWorkerId, document.OwnerWorkerId);
+        Assert.Equal(3, document.OwnerGeneration);
+    }
+
     /// <summary>所有の列を指定して、親の実行と Checkpoint の文書を入れる。</summary>
     private static async Task SeedCheckpointAsync(
         SqliteTestDatabase db,
         Guid executionId,
         string? ownerWorkerId,
         DateTime? leaseUntil,
-        long ownerGeneration)
+        long ownerGeneration,
+        string executionStatus = "Running")
     {
-        await SeedExecutionAsync(db, executionId);
+        await SeedExecutionAsync(db, executionId, executionStatus);
         await using var seed = db.Factory.CreateDbContext();
         seed.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
         {
@@ -330,7 +387,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
     }
 
     /// <summary>SQLite の execution_runtime_checkpoints の FK を満たすため、親の実行を入れる。</summary>
-    private static async Task SeedExecutionAsync(SqliteTestDatabase db, Guid executionId)
+    private static async Task SeedExecutionAsync(SqliteTestDatabase db, Guid executionId, string status = "Running")
     {
         var definitionId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
@@ -351,7 +408,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             TenantId = TestTenantIds.DefaultTenantId,
             DefinitionId = definitionId,
             DefinitionVersionId = versionId,
-            Status = "Running",
+            Status = status,
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,

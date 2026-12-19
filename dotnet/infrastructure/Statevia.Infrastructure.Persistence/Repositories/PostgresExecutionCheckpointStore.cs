@@ -203,14 +203,32 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// 同じトランザクションで 2 文を順に実行する。先に、世代が一致し実行が終端なら行を消す（終端の実行に所有の種を空の Checkpoint として残さない）。
+    /// 消した行が無ければ、世代が一致するときだけ持ち主と lease を外す。
+    /// 終端の状態は戻らない（終端を守る書き込み）ので、消す文が終端を見た後に状態が変わることは考えなくてよい。
+    /// </remarks>
     public async Task<bool> TryClearOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         long ownerGeneration,
         CancellationToken ct)
     {
+        var db = uow.GetDb();
+        var deleted = await db.ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId
+                && x.OwnerGeneration == ownerGeneration
+                && db.Executions.Any(e => e.ExecutionId == x.ExecutionId
+                    && (e.Status == ExecutionProjectionStatuses.Completed
+                        || e.Status == ExecutionProjectionStatuses.Failed
+                        || e.Status == ExecutionProjectionStatuses.Cancelled)))
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
+        if (deleted == 1)
+            return true;
+
         var nowUtc = DateTime.UtcNow;
-        var updated = await uow.GetDb().ExecutionCheckpoints
+        var updated = await db.ExecutionCheckpoints
             .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
             .ExecuteUpdateAsync(
                 setters => setters

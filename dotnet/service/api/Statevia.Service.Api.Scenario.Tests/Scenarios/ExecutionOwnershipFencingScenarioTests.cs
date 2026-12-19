@@ -313,6 +313,30 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         Assert.False(await db.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
     }
 
+    /// <summary>
+    /// Cancel で終端にした後に、終端の実行の work item（再開など）が所有を取って何もせずに手放すと、所有を取ったときの種
+    /// （空の Checkpoint）は残らない。
+    /// </summary>
+    [SkippableFact]
+    public async Task EndOwnedSession_AfterCancelTerminatedExecution_LeavesNoCheckpoint()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+        await CancelAsOwnerAsync(executionId, "worker-a", ReleasedGeneration);
+
+        // Act
+        var (generation, seededDuringSession) = await RunOwnedSessionWithoutWritingAsync(executionId, "worker-b");
+
+        // Assert
+        var (status, _) = await ReadExecutionOutcomeAsync(executionId);
+        Assert.Equal("Cancelled", status);
+        Assert.NotNull(generation);
+        Assert.True(seededDuringSession);
+        await using var db = CreateDbContext();
+        Assert.False(await db.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
     /// <summary>世代が一致すれば、Checkpoint の保存と lease の延長が 1 文で書かれる。</summary>
     [SkippableFact]
     public async Task TryUpsertRuntimeWithGeneration_WhenGenerationMatches_SavesCheckpointAndLease()
@@ -465,6 +489,40 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         {
             tracker.Clear(executionId);
         }
+    }
+
+    /// <summary>
+    /// Worker と同じく所有セッションを始め、実行の記録を書かずに終える（終端を見て何もしない work item と同じ）。
+    /// </summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="workerId">所有を取る Worker の ID。</param>
+    /// <returns>取った所有の世代と、セッションの間に Checkpoint の行があったか。</returns>
+    private async Task<(long? Generation, bool SeededDuringSession)> RunOwnedSessionWithoutWritingAsync(
+        Guid executionId,
+        string workerId)
+    {
+        using var scope = Fixture.Factory!.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        using var context = services.GetRequiredService<ITenantContextAccessor>().SetContext(new TenantContextState(
+            ScenarioTenantIds.DefaultTenantId,
+            "default",
+            PrincipalId: null,
+            TenantLifecycle.Active,
+            new HashSet<string>(StringComparer.Ordinal) { WellKnownPermissionKeys.ExecutionsWrite }));
+        var executions = services.GetRequiredService<IExecutionService>();
+        var generation = await executions.BeginOwnedSessionAsync(
+            executionId,
+            workerId,
+            TimeSpan.FromMinutes(5),
+            CancellationToken.None);
+        bool seeded;
+        await using (var db = CreateDbContext())
+        {
+            seeded = await db.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId);
+        }
+
+        await executions.EndOwnedSessionAsync(executionId, CancellationToken.None);
+        return (generation, seeded);
     }
 
     /// <summary>実行の状態と、書かれた監査イベントの種別を読む。</summary>
