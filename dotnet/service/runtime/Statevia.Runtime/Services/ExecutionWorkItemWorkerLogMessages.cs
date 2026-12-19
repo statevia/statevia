@@ -290,4 +290,27 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Exception exception,
         Guid workItemId,
         Guid executionId);
+
+    /// <summary>
+    /// 実行の所有を取る前（テナントの解決や所有の獲得）に例外になったので、work item を試行に数えずに戻すことを記録する。
+    /// </summary>
+    /// <remarks>
+    /// 所有の無い Worker は、実行を Failed にも <c>restartLost</c> にもしない。試行の上限に達していても Complete せずに戻し、
+    /// DB が直った後の取得で所有を取ってから、開始・再開・Cancel を適用する。
+    /// </remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。解決する前なら null。</param>
+    [LoggerMessage(
+        EventId = 70019,
+        Level = LogLevel.Warning,
+        Message = "Execution work item {WorkItemId} failed before the worker took ownership of execution {ExecutionId}; released without counting an attempt. TenantId={tenantId}")]
+    public static partial void WorkItemFailedBeforeOwnership(
+        this ILogger logger,
+        Exception exception,
+        Guid workItemId,
+        Guid executionId,
+        Guid? tenantId);
 }

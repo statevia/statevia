@@ -194,7 +194,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
             uow, executionId, ReleasedGeneration, CancellationToken.None));
 
         // Assert
-        Assert.True(locked);
+        Assert.Equal(ExecutionOwnershipLockResult.Held, locked);
         var after = await ReadCheckpointAsync(executionId);
         Assert.Equal(before.OwnerGeneration, after.OwnerGeneration);
         Assert.Equal(before.OwnerWorkerId, after.OwnerWorkerId);
@@ -202,9 +202,9 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         Assert.Equal(before.UpdatedAt, after.UpdatedAt);
     }
 
-    /// <summary>回復が世代を上げた後は、前の持ち主は所有の行をロックできない。</summary>
+    /// <summary>回復が世代を上げた後は、前の持ち主は所有の行をロックできず、別の世代と返す。</summary>
     [SkippableFact]
-    public async Task TryLockOwnership_AfterRecoveryBumpsGeneration_ReturnsFalse()
+    public async Task TryLockOwnership_AfterRecoveryBumpsGeneration_ReturnsOtherGeneration()
     {
         // Arrange
         SkipIfDockerUnavailable();
@@ -216,7 +216,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
             uow, executionId, ReleasedGeneration, CancellationToken.None));
 
         // Assert
-        Assert.False(locked);
+        Assert.Equal(ExecutionOwnershipLockResult.OtherGeneration, locked);
     }
 
     /// <summary>

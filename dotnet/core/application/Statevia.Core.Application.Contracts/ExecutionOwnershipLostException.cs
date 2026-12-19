@@ -36,4 +36,11 @@ public sealed class ExecutionOwnershipLostException : Exception
         : base(message, innerException)
     {
     }
+
+    /// <summary>手元の世代の所有を失ったことを表す例外を作る。メッセージの形を経路のあいだでそろえる。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ownerGeneration">失った所有の世代（処理の入口で控えた値）。</param>
+    /// <returns>作った例外。</returns>
+    public static ExecutionOwnershipLostException ForGeneration(Guid executionId, long ownerGeneration) =>
+        new($"The worker lost ownership of execution '{executionId:D}' (generation {ownerGeneration}).");
 }

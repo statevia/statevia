@@ -38,6 +38,13 @@ public sealed class ExecutionOwnershipTracker
         return false;
     }
 
+    /// <summary>このプロセスが所有を持てば、その世代を返す。持たなければ null。</summary>
+    /// <remarks>終端の前の確かめに渡す世代を、処理の入口で控えるときに使う。</remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>所有の世代。登録が無ければ <see langword="null"/>。</returns>
+    public long? GetGenerationOrNull(Guid executionId) =>
+        TryGet(executionId, out _, out var ownerGeneration) ? ownerGeneration : null;
+
     /// <summary>所有登録を削除する。</summary>
     /// <param name="executionId">Execution ID。登録が無ければ何もしない。</param>
     public void Clear(Guid executionId) => _sessions.TryRemove(executionId, out _);

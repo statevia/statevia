@@ -126,7 +126,7 @@ internal sealed class ExecutionCheckpointService(
     /// <remarks>
     /// 保持理由は <see cref="RuntimeCheckpointRetainReasons"/> のみ
     ///（PendingWaits / PendingPhysicalJoin）。
-    /// Worker 所有 lease は同列にしない。終端では所有中でも
+    /// Worker 所有 lease は同列にしない。書いた状態が終端なら、所有中でも
     /// <see cref="DiscardOrRefreshRuntimeCheckpointAsync"/> が Delete する。
     /// </remarks>
     /// <param name="executionId">Execution ID。</param>
@@ -173,17 +173,19 @@ internal sealed class ExecutionCheckpointService(
     }
 
     /// <summary>
-    /// 内容破棄候補の checkpoint を削除する。終端は Worker 所有中でも Delete する。
+    /// 内容破棄候補の checkpoint を削除する。同じトランザクションで書いた実行の状態が終端なら、Worker 所有中でも Delete する。
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 終端では所有中でも行を残さない（短寿命 L1 の Completed 後残りと refresh UPDATE を止める）。
-    /// Running かつ所有中は lease seed 行を残し、runtime JSON は refresh しない。
+    /// 削除するかは、Engine の今の状態ではなく、そのトランザクションで書いた状態で決める。
+    /// Running を書いた後に Cancel で Engine が終端になっても、所有を持つ実行の行は消さない。
+    /// Checkpoint の行は所有の情報も持つので、Running のまま消えると、所有を失ったのと見分けられなくなる。
+    /// これで、所有を持つ実行の行を消すのは、終端を書いたトランザクションだけになる。
     /// </para>
     /// <para>
-    /// Running 中も保持理由が空なら内容破棄候補になるが、実行中 Engine は落とさない。
-    /// 終端のときだけ <see langword="true"/> を返し、投影同期後の Unload を許可する。
-    /// 投影 tx は書いた status が終端のときだけ本メソッドを呼ぶ（Running 書き込み後に live 終端を見て Unload しない）。
+    /// 書いた状態が終端なら、所有中でも行を残さない（短寿命 L1 の Completed 後残りと refresh UPDATE を止める）。
+    /// Running かつ所有中は lease seed 行を残し、runtime JSON は refresh しない。所有が無ければ削除する。
+    /// 書いた状態が終端のときだけ <see langword="true"/> を返し、投影同期後の Unload を許可する。
     /// </para>
     /// </remarks>
     /// <returns>
@@ -192,19 +194,16 @@ internal sealed class ExecutionCheckpointService(
     /// <see langword="false"/>。
     /// </returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="engineExecutionId">Engine に渡した実行 ID（辞書キー）。</param>
     /// <param name="executionId">Execution ID。</param>
+    /// <param name="writtenStatus">同じトランザクションで <c>executions</c> に書いた投影 status。</param>
     /// <param name="ct">キャンセル トークン。</param>
     public async Task<bool> DiscardOrRefreshRuntimeCheckpointAsync(
         ICoreUnitOfWork uow,
-        string engineExecutionId,
         Guid executionId,
+        string writtenStatus,
         CancellationToken ct)
     {
-        var snapshot = engine.GetSnapshot(engineExecutionId);
-        var isTerminal = snapshot is { IsTerminal: true };
-
-        if (isTerminal)
+        if (ExecutionProjectionStatuses.IsTerminal(writtenStatus))
         {
             await checkpointStore.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
             return true;
@@ -504,8 +503,7 @@ internal sealed class ExecutionCheckpointService(
                         // false = 世代不一致。上の書き込みごとロールバックし、DB 所有は勝者側に残す。呼び出し側でローカル Clear/Unload する。
                         if (!upserted)
                         {
-                            throw new ExecutionOwnershipLostException(
-                                $"The worker lost ownership of execution '{request.ExecutionId:D}' (generation {generation}).");
+                            throw ExecutionOwnershipLostException.ForGeneration(request.ExecutionId, generation);
                         }
 
                         await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)

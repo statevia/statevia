@@ -350,6 +350,12 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     abortToken)
                 .ConfigureAwait(false);
         }
+        catch (Exception exception) when (exception is not OperationCanceledException && tenantId is null)
+        {
+            // テナントを解決する前の例外は、Cancel を適用せずに Complete しないように、数えずに戻す。
+            await ReleaseFailedBeforeOwnershipAsync(item, queue, exception, tenantId: null, abortToken)
+                .ConfigureAwait(false);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await HandleProcessFailureAsync(
@@ -549,6 +555,11 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                         .ConfigureAwait(false);
                 }
             }
+            catch (Exception exception) when (!sessionStarted)
+            {
+                // 所有を取る前の例外は、実行の失敗にしない（所有の無い Worker が Failed を書かないため）。
+                await ReleaseFailedBeforeOwnershipAsync(item, queue, exception, tenantId, ct).ConfigureAwait(false);
+            }
             catch (Exception exception)
             {
                 // テナントの文脈はこの catch に来る前に外れている。上限・恒久の失敗の処理は文脈を要るので、設定し直す。
@@ -562,7 +573,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                             tenantId,
                             ct)
                         .ConfigureAwait(false);
-                    sessionStarted = sessionStarted && keepsSession;
+                    sessionStarted = keepsSession;
                 }
             }
         }
@@ -840,6 +851,41 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             return true;
         }
 #pragma warning restore CA1031
+    }
+
+    /// <summary>
+    /// 所有を取る前（テナントの解決・所有の獲得）の例外を記録して報告し、work item を試行に数えずに戻す。
+    /// </summary>
+    /// <remarks>
+    /// <see cref="HandleProcessFailureAsync"/> に渡すと、試行の上限で、所有の無い Worker が実行を Failed にするか、
+    /// 記録できずに Complete して実行を Running のまま残す。数えずに戻せば、DB が直った後の取得で所有を取り、開始・再開・Cancel を適用できる。
+    /// 障害が続く間は <see cref="RetryDelay"/> ごとに試し、そのたびに記録する。
+    /// </remarks>
+    /// <param name="item">戻す work item。</param>
+    /// <param name="queue">work item のキュー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="tenantId">テナント ID。解決する前なら null。</param>
+    /// <param name="ct">キャンセル。</param>
+    private async Task ReleaseFailedBeforeOwnershipAsync(
+        ExecutionWorkItemRow item,
+        IExecutionWorkQueue queue,
+        Exception exception,
+        Guid? tenantId,
+        CancellationToken ct)
+    {
+        logger.WorkItemFailedBeforeOwnership(exception, item.WorkItemId, item.ExecutionId, tenantId);
+        unexpectedExceptions.Report(
+            exception,
+            new UnexpectedExceptionTags(
+                TenantId: tenantId,
+                ExecutionId: item.ExecutionId.ToString("D"),
+                WorkItemId: item.WorkItemId));
+        await queue.ReleaseWithoutCountingAttemptAsync(
+                item.WorkItemId,
+                _leaseOwner,
+                DateTime.UtcNow.Add(RetryDelay),
+                ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>

@@ -224,6 +224,54 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Contains(ExecutionWaitEventNames.ChildCompleted, resume.Payload, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// 展開が上限まで失敗したときに親の所有を失っていたら（別の世代）、親を Failed にせず、子への Cancel も積まずに例外になる（U6）。
+    /// </summary>
+    [Fact]
+    public async Task ExpandForkAsync_WhenAttemptsExhaustedAfterOwnershipLost_WritesNothing()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, Guid.NewGuid(), DateTime.UtcNow);
+        await using (var seed = new CoreDbContext(db.Options))
+        {
+            seed.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
+            {
+                ExecutionId = parentId,
+                CheckpointJson = "{}",
+                SchemaVersion = 1,
+                UpdatedAt = DateTime.UtcNow,
+                OwnerWorkerId = "worker-b",
+                LeaseUntil = DateTime.UtcNow.AddMinutes(1),
+                OwnerGeneration = 2
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(parentId, "worker-a", 1);
+        var workQueue = new CapturingWorkQueue();
+        var sut = CreateSut(
+            db.Factory,
+            workQueue,
+            new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
+            branches: new ThrowingBranchRepository(),
+            ownership: ownership);
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(
+            () => sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None));
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var parent = await verify.Executions.SingleAsync(x => x.ExecutionId == parentId);
+        Assert.Equal(ExecutionProjectionStatuses.Running, parent.Status);
+        Assert.Empty(workQueue.Items);
+    }
+
     /// <summary>展開のリトライ中に Cancel されて終端になった親は、上限に達しても Failed で上書きせず、残りの子への Cancel だけを積む。</summary>
     [Fact]
     public async Task ExpandForkAsync_WhenAttemptsExhaustedButParentAlreadyCancelled_KeepsCancelled()
@@ -315,7 +363,8 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         IDbContextFactory<CoreDbContext> factory,
         IExecutionWorkQueue workQueue,
         ForkChildExpansionOptions options,
-        IExecutionBranchRepository? branches = null)
+        IExecutionBranchRepository? branches = null,
+        ExecutionOwnershipTracker? ownership = null)
     {
         var uowFactory = new TestCoreUnitOfWorkFactory(factory);
         var executor = new TestCoreTransactionExecutor(uowFactory);
@@ -328,6 +377,8 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             new GuidIdGenerator(),
             new StubDisplayIdWrites(),
             new EventStoreRepository(new GuidIdGenerator()),
+            new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
+            ownership ?? new ExecutionOwnershipTracker(),
             Options.Create(options),
             NullLogger<ForkChildExecutionCoordinator>.Instance);
     }

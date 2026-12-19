@@ -202,6 +202,26 @@ internal sealed class ExecutionRepository : IExecutionRepository
     }
 
     /// <inheritdoc />
+    public async Task<string?> LockAndGetStatusAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var db = uow.GetDb();
+        var locked = await db.Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, x => x.UpdatedAt), ct)
+            .ConfigureAwait(false);
+        if (locked == 0)
+            return null;
+
+        return await db.Executions.AsNoTracking()
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId)
+            .Select(x => x.Status)
+            .SingleAsync(ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     /// <remarks>テナント query filter を無視して ID 指定で更新する（<see cref="UpdateExecutionAndSnapshotAsync"/> と同じ）。
     /// テナントの境界は、受け付けの入口がテナントを条件に実行を読んで確かめる。</remarks>
     public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)

@@ -493,7 +493,7 @@ internal sealed class ExecutionWaitEventService(
                 var persist = await RefreshWaitResumePersistRequestAsync(uow, request, ctInner)
                     .ConfigureAwait(false);
                 // 既に終端なら false。待機と checkpoint には触れず、適用済みの再開の監査と冪等の記録だけを残す。
-                var projected = await projection.WriteProjectionAsync(
+                var projected = await projection.WriteProjectionUnderOwnershipAsync(
                         uow,
                         persist.ExecutionId,
                         persist.TenantId,
@@ -503,7 +503,8 @@ internal sealed class ExecutionWaitEventService(
                         ctInner)
                     .ConfigureAwait(false);
 
-                await lifecycle.EnsureOwnershipHeldAsync(uow, persist.ExecutionId, ctInner).ConfigureAwait(false);
+                await lifecycle.EnsureOwnershipAfterProjectionAsync(uow, persist.ExecutionId, projected, ctInner)
+                    .ConfigureAwait(false);
 
                 if (projected && persist.EngineStillLoaded)
                 {
@@ -516,8 +517,8 @@ internal sealed class ExecutionWaitEventService(
                     {
                         await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                                 uow,
-                                persist.EngineId,
                                 persist.ExecutionId,
+                                persist.PubStatus,
                                 ctInner)
                             .ConfigureAwait(false);
                     }

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6.2 |
-| 更新日 | 2026-12-16 |
+| Version | 1.6.3 |
+| 更新日 | 2026-12-18 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [fork-join.md](fork-join.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
 
 ---
@@ -21,6 +21,8 @@
 - **禁止**: 利用者向け文書に `exit` 語彙を出さない。
 
 ---
+
+**Version 1.6.3（2026-12-18）**: Worker の Cancel は実行の所有を持つ Worker だけが適用すること、既に終端の実行では状態を変えないこと、`Cancelled` で監査イベントが無ければ 1 件だけ足すことを書いた。
 
 **Version 1.6.2（2026-12-16）**: 受理で立った `cancelRequested` は、その後の投影の更新でも、完了と行き違っても戻らないことを書いた。
 
@@ -96,6 +98,8 @@ Subscribe は入れ子ワークフローの **公式な子→親 Resume では�
 - 同一プロセスが Engine に載荷済みのとき、Worker は Engine `CancelAsync` を先に呼び、その後 AwaitLoad を IRQ する。IRQ だけでは完走させない。
 - HTTP Start のあと Engine Start 前（正当な runtime checkpoint が無い）でも、Worker は hydrate せず投影を `Cancelled` にし、Cancelled 事実を発行する。残 Start work item は Complete し、後続の `engine.Start` は走らない。分岐の子なら、同じトランザクションで枝を `Cancelled` にして親へ子の終端を知らせる（[fork-join.md](fork-join.md)「Hosted での集約」）。未 Start 終端と実行中停止は別契約である。
 - 204 時点では Cancelled 事実を発行しない。
+- Cancel を適用するのは、実行の所有を持つ Worker だけである。所有が無ければ（待機で手放した直後など）、何も変えずに work item を戻し、所有を取り直してから適用する（[durability.md](../../concepts/durability.md)）。
+- 適用の時点で実行が既に終端なら、状態・グラフ・待機は変えない。`Completed` などと行き違った Cancel は、`cancelRequested` が残るだけになる。状態が `Cancelled` で `WorkflowCancelled` がまだ無いときだけ、監査イベントを 1 件足す。終端で Engine に載っていない実行の Cancel は、再試行せずに終える。
 
 ## 状態
 

@@ -105,11 +105,13 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(WorkerId, document.OwnerWorkerId);
     }
 
-    /// <summary>世代が一致すればロックでき、一致しなければ false を返す。</summary>
+    /// <summary>世代が一致すればロックでき、一致しなければ別の世代と返す。</summary>
+    /// <param name="ownerGeneration">控えた世代。</param>
+    /// <param name="expected">期待する結果。</param>
     [Theory]
-    [InlineData(2L, true)]
-    [InlineData(1L, false)]
-    public async Task TryLockOwnershipAsync_ReturnsWhetherGenerationMatches(long ownerGeneration, bool expected)
+    [InlineData(2L, ExecutionOwnershipLockResult.Held)]
+    [InlineData(1L, ExecutionOwnershipLockResult.OtherGeneration)]
+    public async Task TryLockOwnershipAsync_ReturnsWhetherGenerationMatches(long ownerGeneration, ExecutionOwnershipLockResult expected)
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -123,6 +125,22 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
 
         // Assert
         Assert.Equal(expected, locked);
+    }
+
+    /// <summary>所有の行が無ければ、行が無いと返す（終端の後始末で消えた場合と、所有を失った場合を、呼び出し元が実行の状態で分ける）。</summary>
+    [Fact]
+    public async Task TryLockOwnershipAsync_WhenRowMissing_ReturnsMissing()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        var locked = await store.TryLockOwnershipAsync(uow, Guid.NewGuid(), 1, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ExecutionOwnershipLockResult.Missing, locked);
     }
 
     /// <summary>世代が一致すれば lease を延ばす。</summary>

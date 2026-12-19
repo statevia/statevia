@@ -123,6 +123,20 @@ public interface IExecutionRepository
     Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
 
     /// <summary>
+    /// 実行の行を状態にかかわらず参加中のトランザクションでロックし（値を変えない UPDATE）、ロックの後の状態を返す。
+    /// </summary>
+    /// <remarks>
+    /// 終端を書く前の確かめの最初に使う。終端の行もロックするのは、後でグラフを書くときに、所有の行 → <c>executions</c> の逆順のロックにならないようにするため。
+    /// Serializable のトランザクションで、ほかのトランザクションが先に同じ行を更新してコミットしていれば、直列化の失敗になり、確かめからやり直せる。
+    /// テナント query filter は無視する（<see cref="TryLockActiveAsync"/> と同じ）。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>ロックした行の投影 status。行が無ければ <see langword="null"/>。</returns>
+    Task<string?> LockAndGetStatusAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
+
+    /// <summary>
     /// Cancel を受け付けたことを示すフラグ（<c>cancel_requested</c>）を実行に立てる。status と実行グラフは書かない。
     /// </summary>
     /// <remarks>

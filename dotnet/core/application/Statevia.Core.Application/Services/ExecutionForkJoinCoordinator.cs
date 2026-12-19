@@ -21,6 +21,8 @@ namespace Statevia.Core.Application.Services;
 /// <param name="projection">投影オーケストレータ。</param>
 /// <param name="checkpoints">checkpoint 寿命・破棄。</param>
 /// <param name="logger">構造化ログ。</param>
+/// <param name="terminalWriteGuard">親を終端にする前の確かめ。</param>
+/// <param name="ownership">Worker 所有トラッカー（親の所有の世代を控える）。</param>
 /// <param name="forkChildCoordinator">Join 評価・展開協調（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
@@ -36,6 +38,8 @@ internal sealed class ExecutionForkJoinCoordinator(
     ExecutionProjectionOrchestrator projection,
     ExecutionCheckpointService checkpoints,
     ILogger<ExecutionForkJoinCoordinator> logger,
+    ExecutionTerminalWriteGuard terminalWriteGuard,
+    ExecutionOwnershipTracker ownership,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
     /// <summary>
@@ -255,6 +259,9 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <para>親自身も外側の Fork の子なら（ネストした Fork）、親を終端にする同じトランザクションで外側の枝を終端にし、外側の親へ知らせる。
     /// この終端は Engine の投影を通らないので、知らせないと外側の枝が Running のまま残り、外側の合流が待ち続ける。
     /// 終端は失敗か取り消しなので、output・states・vars は渡さない。分岐の子でなければ通知は何もしない。</para>
+    /// <para>親を終端にする前に、親の行をロックして終端の前の確かめをする（<see cref="ExecutionTerminalWriteGuard.TryLockForTerminalWriteAsync"/>）。
+    /// 既に終端なら状態も通知も変えない。所有を失っていれば例外になり、何も書かない。
+    /// 状態は <see cref="ExecutionProjectionOrchestrator.WriteProjectionAsync"/> で書き、親の待機と実行カーソルも終端に合わせて消す。</para>
     /// </remarks>
     /// <param name="childCoordinator">兄弟の取り消しと、外側の親への通知に使う Fork 子協調。</param>
     /// <param name="parentExecutionId">親 execution。</param>
@@ -281,23 +288,32 @@ internal sealed class ExecutionForkJoinCoordinator(
                 ct)
             .ConfigureAwait(false);
         var graphJson = snapshot?.GraphJson ?? """{"nodes":[],"edges":[]}""";
+        var ownerGeneration = ownership.GetGenerationOrNull(parentExecutionId);
 
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
-                    await executions
-                        .UpdateExecutionAndSnapshotAsync(
+                    if (!await terminalWriteGuard
+                            .TryLockForTerminalWriteAsync(uow, parentExecutionId, ownerGeneration, innerCt)
+                            .ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    await projection.WriteProjectionAsync(
                             uow,
                             parentExecutionId,
+                            tenantId,
                             failureStatus,
                             graphJson,
+                            nodeIdToClear: null,
                             innerCt)
                         .ConfigureAwait(false);
 
                     await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                             uow,
-                            parentExecutionId.ToString(),
                             parentExecutionId,
+                            failureStatus,
                             innerCt)
                         .ConfigureAwait(false);
 
@@ -384,8 +400,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                     var writeStatus = freshStatus ?? status;
                     var writeGraph = freshGraph ?? graphJson;
 
-                    // 合流の間に親の終端がコミットされたら、何も書かない。
-                    if (!await projection.WriteProjectionAsync(
+                    // 合流の間に親の終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
+                    if (!await projection.WriteProjectionUnderOwnershipAsync(
                                 uow,
                                 parentExecutionId,
                                 execution.TenantId,
@@ -409,8 +425,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                     {
                         await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                                 uow,
-                                engineId,
                                 parentExecutionId,
+                                writeStatus,
                                 innerCt)
                             .ConfigureAwait(false);
                     }
