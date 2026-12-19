@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -316,6 +317,110 @@ public sealed class ExecutionMutationPersistenceTests
         Assert.Equal(1, dedup.FailedStatusUpdates);
     }
 
+    /// <summary>作業単位を作る段階で取り消されても、配送を RECEIVED のまま残さず FAILED にして取り消しを投げ直す（要件2.5）。</summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenUnitOfWorkCreationCancelled_MarksFailedAndRethrows()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var dedup = new RecordingEventDeliveryDedup();
+        var factory = new ControlledUnitOfWorkFactory(new TestCoreUnitOfWorkFactory(sqlite.Factory))
+        {
+            ThrowWhenCancelled = true
+        };
+        var sut = CreateSut(factory, dedup);
+        var applyCalls = 0;
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                (_, _) =>
+                {
+                    applyCalls++;
+                    return Task.CompletedTask;
+                },
+                cts.Token));
+
+        // Assert
+        Assert.Equal(0, applyCalls);
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
+    /// <summary>ロールバックが上限で打ち切られても、その取り消しを握り、元の取り消しを投げて配送を FAILED にする。</summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenRollbackCancelled_MarksFailedAndRethrowsOriginal()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedup = new RecordingEventDeliveryDedup();
+        var factory = new ControlledUnitOfWorkFactory(new TestCoreUnitOfWorkFactory(sqlite.Factory))
+        {
+            RollbackException = new OperationCanceledException("rollback timed out")
+        };
+        var sut = CreateSut(factory, dedup);
+        var original = new OperationCanceledException("apply cancelled");
+
+        // Act
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                (_, _) => throw original,
+                CancellationToken.None));
+
+        // Assert
+        Assert.Same(original, thrown);
+        Assert.Equal(1, factory.RollbackCalls);
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
+    /// <summary>
+    /// 直列化の衝突で再試行の待ちを入れた後、待ちの合計が上限に達したら、それ以上待たずに配送を FAILED にして打ち切る。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenBackoffBudgetExhausted_MarksFailedAndThrows()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(
+            sqlite,
+            dedup,
+            Options.Create(new EventDeliveryRetryOptions
+            {
+                BaseDelayMs = 1,
+                MaxDelayMs = 1,
+                Jitter = false,
+                MaxTotalBackoffMs = 1,
+                SerializablePersistenceMaxAttempts = 3
+            }));
+        var applyCalls = 0;
+
+        // Act
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                (_, _) =>
+                {
+                    applyCalls++;
+                    throw CreatePostgresException("40001");
+                },
+                CancellationToken.None));
+
+        // Assert
+        Assert.Equal(2, applyCalls);
+        Assert.IsType<PostgresException>(thrown.InnerException);
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
     private static PostgresException CreatePostgresException(string sqlState) =>
         new(
             messageText: "postgres failure",
@@ -326,16 +431,68 @@ public sealed class ExecutionMutationPersistenceTests
     private static ExecutionMutationPersistence CreateSut(
         SqliteTestDatabase sqlite,
         IEventDeliveryDedupRepository dedup,
+        IOptions<EventDeliveryRetryOptions>? retryOptions = null) =>
+        CreateSut(new TestCoreUnitOfWorkFactory(sqlite.Factory), dedup, retryOptions);
+
+    private static ExecutionMutationPersistence CreateSut(
+        ICoreUnitOfWorkFactory unitOfWorkFactory,
+        IEventDeliveryDedupRepository dedup,
         IOptions<EventDeliveryRetryOptions>? retryOptions = null)
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Items[RequestLogContext.TraceIdItemKey] = "trace-mutation";
         return new ExecutionMutationPersistence(
-            new TestCoreUnitOfWorkFactory(sqlite.Factory),
+            unitOfWorkFactory,
             dedup,
             retryOptions ?? RetryOptions,
             new HttpContextAccessor { HttpContext = httpContext },
             NullLogger<ExecutionMutationPersistence>.Instance);
+    }
+
+    /// <summary>作業単位の作成とロールバックで、取り消しや例外を起こせる factory。</summary>
+    /// <param name="inner">実際の作業単位を作る factory。</param>
+    private sealed class ControlledUnitOfWorkFactory(ICoreUnitOfWorkFactory inner) : ICoreUnitOfWorkFactory
+    {
+        /// <summary>取り消し済みのトークンで作業単位を作ろうとしたら、取り消しを投げる。</summary>
+        public bool ThrowWhenCancelled { get; init; }
+
+        /// <summary>ロールバックで投げる例外。null なら実際にロールバックする。</summary>
+        public Exception? RollbackException { get; init; }
+
+        /// <summary>ロールバックが呼ばれた回数。</summary>
+        public int RollbackCalls { get; private set; }
+
+        public async Task<ICoreUnitOfWork> CreateAsync(CancellationToken cancellationToken = default)
+        {
+            if (ThrowWhenCancelled)
+                cancellationToken.ThrowIfCancellationRequested();
+
+            var unitOfWork = await inner.CreateAsync(cancellationToken).ConfigureAwait(false);
+            return new ControlledUnitOfWork(unitOfWork, this);
+        }
+
+        private sealed class ControlledUnitOfWork(ICoreUnitOfWork inner, ControlledUnitOfWorkFactory owner) : ICoreUnitOfWork
+        {
+            public ICoreDatabase Db => inner.Db;
+
+            public Task BeginTransactionAsync(IsolationLevel level, CancellationToken cancellationToken) =>
+                inner.BeginTransactionAsync(level, cancellationToken);
+
+            public Task<int> SaveChangesAsync(CancellationToken cancellationToken) =>
+                inner.SaveChangesAsync(cancellationToken);
+
+            public Task CommitAsync(CancellationToken cancellationToken) => inner.CommitAsync(cancellationToken);
+
+            public Task RollbackAsync(CancellationToken cancellationToken)
+            {
+                owner.RollbackCalls++;
+                return owner.RollbackException is { } exception
+                    ? Task.FromException(exception)
+                    : inner.RollbackAsync(cancellationToken);
+            }
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
     }
 
     private sealed class RecordingEventDeliveryDedup : IEventDeliveryDedupRepository
