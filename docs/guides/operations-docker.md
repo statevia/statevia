@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.20 |
-| 更新日 | 2026-12-11 |
+| Version | 1.21 |
+| 更新日 | 2026-12-19 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.21（2026-12-19）**: 停止の猶予に足す後片付けの時間を 30 秒から 50 秒に直した。
 
 **Version 1.20（2026-12-11）**: Worker を安全に止める手順（ドレインと停止の猶予）を追加。
 
@@ -94,7 +96,7 @@ Worker は停止の合図（SIGTERM）を受けると、処理中の実行を待
 | 設定 | 既定 | 決め方 |
 | --- | --- | --- |
 | `Statevia__Runtime__Worker__DrainTimeout` | 5 分 | いちばん長い Action にかかる時間より長くする。上限は 1 時間 |
-| コンテナの停止の猶予 | compose では 6 分（`stop_grace_period`） | `DrainTimeout` に、後片付けの 30 秒と余裕を足す |
+| コンテナの停止の猶予 | compose では 6 分（`stop_grace_period`） | `DrainTimeout` に、後片付けの 50 秒と余裕を足す |
 
 - compose では `worker` と `service-api`（既定の構成では Worker を内蔵する）の `stop_grace_period` を 6 分にしてあります。`DrainTimeout` を延ばすときは、こちらも延ばします。
 - **Kubernetes では、Pod の `terminationGracePeriodSeconds` が既定の 30 秒のままでは足りません。** 既定の `DrainTimeout` なら 360 以上にします。
