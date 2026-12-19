@@ -407,6 +407,42 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
     }
 
+    /// <summary>
+    /// 載せている実行への Cancel で、テナントの解決が例外になったら、試行の上限でも Cancel を適用せずに Complete せず、試行に数えずに戻す（要件2.2）。
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenLocalCancelTenantLookupThrows_ReleasesCancelWithoutCounting()
+    {
+        // Arrange
+        var start = NewStartItem();
+        var queue = new FakeWorkerQueue { ItemsToClaim = [start] };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = new RecordingExecutionService { AwaitLocalLoadGate = gate };
+        var platformData = new StubPlatformDataAccess();
+        await using var provider = BuildProvider(queue, executions, platformData);
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+        var cancel = NewCancelItem(start.ExecutionId);
+        cancel.Attempts = 20;
+        platformData.FindTenantException = new InvalidOperationException("db is down");
+
+        // Act
+        queue.ItemsToClaim = [start, cancel];
+        await WaitUntilAsync(
+            () => queue.ReleaseWithoutCountingAttemptCallCount > 0 || queue.CompleteCallCount > 0,
+            TimeSpan.FromSeconds(5));
+        var completedBeforeStartFinished = queue.CompleteCallCount;
+        var cancelCallsBeforeStartFinished = executions.CancelCalls;
+        gate.SetResult();
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(0, completedBeforeStartFinished);
+        Assert.Equal(0, cancelCallsBeforeStartFinished);
+        Assert.True(queue.ReleaseWithoutCountingAttemptCallCount >= 1);
+    }
+
     /// <summary>割り込まれた側の 2 回目の Cancel で所有を失っていたら、Start の work item を試行に数えずに戻し、ローカルの所有を捨てる。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenInterruptedCancelLosesOwnership_ReleasesWithoutCounting()
