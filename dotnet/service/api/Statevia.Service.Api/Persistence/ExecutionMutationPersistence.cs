@@ -19,6 +19,15 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
         int MaxAttempts,
         int TotalBackoffMs);
 
+    /// <summary>
+    /// 配送を <c>FAILED</c> にする補助の更新の上限。5 秒。
+    /// </summary>
+    /// <remarks>
+    /// 取り消しで記録を終えるときは呼び出し元のトークンが発火済みなので、それを使うと補助の更新が必ず失敗し、配送が <c>RECEIVED</c> のまま残る。
+    /// 1 件の UPDATE なので、DB が応答していれば 5 秒で足りる。
+    /// </remarks>
+    private static readonly TimeSpan DeliveryFailureMarkTimeout = TimeSpan.FromSeconds(5);
+
     private readonly ICoreUnitOfWorkFactory _unitOfWorkFactory;
     private readonly IEventDeliveryDedupRepository _eventDeliveryDedup;
     private readonly IOptions<EventDeliveryRetryOptions> _eventDeliveryRetryOptions;
@@ -86,8 +95,9 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
             }
             catch (Exception ex) when (EventDeliveryRetryPolicy.IsNonRetryableTimeoutOrCancellation(ex))
             {
-                await TryRollbackSerializableTransactionAsync(uow, cancellationToken).ConfigureAwait(false);
-                await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId, cancellationToken)
+                // 呼び出し元のトークンは発火済みのことがある。ロールバックで取り消しの例外になると、配送を FAILED にできない。
+                await TryRollbackSerializableTransactionAsync(uow, CancellationToken.None).ConfigureAwait(false);
+                await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId)
                     .ConfigureAwait(false);
                 throw;
             }
@@ -158,7 +168,7 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
                         retryProgress.MaxAttempts,
                         delayMs: 0,
                         ex.Message);
-                    await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId, cancellationToken)
+                    await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId)
                         .ConfigureAwait(false);
                     throw new InvalidOperationException(
                         "Serializable persistence retry stopped: total backoff budget exhausted.",
@@ -179,7 +189,16 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
                 ex.Message);
             if (delayMs > 0)
             {
-                await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 再試行の待ちで取り消されたときも、配送を RECEIVED のまま残さない。
+                    await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId).ConfigureAwait(false);
+                    throw;
+                }
             }
 
             return newTotalBackoffMs;
@@ -197,7 +216,7 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
                 ex.Message);
         }
 
-        await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId, cancellationToken)
+        await TryMarkEventDeliveryFailedAsync(tenantId, executionId, clientEventId)
             .ConfigureAwait(false);
         ExceptionDispatchInfo.Capture(ex).Throw();
         return 0;
@@ -238,14 +257,16 @@ internal sealed class ExecutionMutationPersistence : IExecutionMutationPersisten
         return string.Empty;
     }
 
+    /// <summary>配送の記録を <c>FAILED</c> にする。呼び出し元のトークンではなく <see cref="DeliveryFailureMarkTimeout"/> の上限で書き、失敗は握る。</summary>
     private async Task TryMarkEventDeliveryFailedAsync(
         Guid tenantId,
         Guid executionId,
-        Guid clientEventId,
-        CancellationToken cancellationToken)
+        Guid clientEventId)
     {
         try
         {
+            using var timeout = new CancellationTokenSource(DeliveryFailureMarkTimeout);
+            var cancellationToken = timeout.Token;
             await using var uow = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
             var nowUtc = DateTime.UtcNow;
             await _eventDeliveryDedup.TryUpdateStatusAsync(

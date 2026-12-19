@@ -201,6 +201,68 @@ public sealed class ExecutionMutationPersistenceTests
         Assert.True(dedup.FailedStatusUpdates >= 1);
     }
 
+    /// <summary>呼び出し元のトークンが取り消されて記録を終えるときも、配送を FAILED にする（発火済みのトークンで補助の更新を書かない。要件2.5）。</summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenCallerTokenCancelled_MarksFailedAndRethrows()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(sqlite, dedup);
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.ExecuteSerializableWithRetryAsync(
+                TestTenantIds.T1TenantId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                async (_, token) =>
+                {
+                    await cts.CancelAsync();
+                    token.ThrowIfCancellationRequested();
+                },
+                cts.Token));
+
+        // Assert
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
+    /// <summary>直列化の再試行の待ちの間に取り消されても、配送を RECEIVED のまま残さず FAILED にする（要件2.5）。</summary>
+    [Fact]
+    public async Task ExecuteSerializableWithRetryAsync_WhenCancelledDuringRetryDelay_MarksFailedAndRethrows()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var dedup = new RecordingEventDeliveryDedup();
+        var sut = CreateSut(
+            sqlite,
+            dedup,
+            Options.Create(new EventDeliveryRetryOptions
+            {
+                BaseDelayMs = 10_000,
+                MaxDelayMs = 10_000,
+                Jitter = false,
+                MaxTotalBackoffMs = 60_000,
+                SerializablePersistenceMaxAttempts = 3
+            }));
+
+        // Act
+        var run = sut.ExecuteSerializableWithRetryAsync(
+            TestTenantIds.T1TenantId,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            (_, _) => throw CreatePostgresException("40001"),
+            cts.Token);
+        await Task.Delay(100);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+        // Assert
+        Assert.Equal(1, dedup.FailedStatusUpdates);
+    }
+
     private static PostgresException CreatePostgresException(string sqlState) =>
         new(
             messageText: "postgres failure",
@@ -210,14 +272,15 @@ public sealed class ExecutionMutationPersistenceTests
 
     private static ExecutionMutationPersistence CreateSut(
         SqliteTestDatabase sqlite,
-        IEventDeliveryDedupRepository dedup)
+        IEventDeliveryDedupRepository dedup,
+        IOptions<EventDeliveryRetryOptions>? retryOptions = null)
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Items[RequestLogContext.TraceIdItemKey] = "trace-mutation";
         return new ExecutionMutationPersistence(
             new TestCoreUnitOfWorkFactory(sqlite.Factory),
             dedup,
-            RetryOptions,
+            retryOptions ?? RetryOptions,
             new HttpContextAccessor { HttpContext = httpContext },
             NullLogger<ExecutionMutationPersistence>.Instance);
     }

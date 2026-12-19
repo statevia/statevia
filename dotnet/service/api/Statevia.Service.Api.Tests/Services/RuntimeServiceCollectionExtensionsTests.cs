@@ -39,7 +39,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         Assert.Contains(typeof(ExecutionWorkItemWorkerHostedService), hostedImplementations);
     }
 
-    /// <summary>Worker を登録すると、既定のドレインの上限時間（5 分）に 30 秒を足した値がホストの停止の猶予になる。</summary>
+    /// <summary>Worker を登録すると、既定のドレインの上限時間（5 分）に 40 秒を足した値がホストの停止の猶予になる。</summary>
     [Fact]
     public void AddStateviaRuntimeWorkerHostedService_WithDefaultDrainTimeout_ExtendsHostShutdownTimeout()
     {
@@ -53,7 +53,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         var host = provider.GetRequiredService<IOptions<HostOptions>>().Value;
 
         // Assert
-        Assert.Equal(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(30), host.ShutdownTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(40), host.ShutdownTimeout);
     }
 
     /// <summary>ドレインの上限時間を変えると、ホストの停止の猶予もそれに合わせて延びる。</summary>
@@ -73,7 +73,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         var host = provider.GetRequiredService<IOptions<HostOptions>>().Value;
 
         // Assert
-        Assert.Equal(TimeSpan.FromMinutes(20) + TimeSpan.FromSeconds(30), host.ShutdownTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(20) + TimeSpan.FromSeconds(40), host.ShutdownTimeout);
     }
 
     /// <summary>運用者がドレインより長い停止の猶予を設定していれば、その値を残す（Worker の登録より後に設定しても縮めない）。</summary>
@@ -94,7 +94,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         Assert.Equal(TimeSpan.FromMinutes(15), host.ShutdownTimeout);
     }
 
-    /// <summary>運用者がドレインより短い停止の猶予を設定していても、ドレインの上限時間 + 30 秒まで延ばす。</summary>
+    /// <summary>運用者がドレインより短い停止の猶予を設定していても、ドレインの上限時間 + 40 秒まで延ばす。</summary>
     [Fact]
     public void AddStateviaRuntimeWorkerHostedService_WhenHostShutdownTimeoutShorter_ExtendsToDrainTimeout()
     {
@@ -109,7 +109,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         var host = provider.GetRequiredService<IOptions<HostOptions>>().Value;
 
         // Assert
-        Assert.Equal(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(30), host.ShutdownTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(40), host.ShutdownTimeout);
     }
 
     /// <summary>AddStateviaSchedulerHost は Common（IIdGenerator）・Persistence・Scheduler を登録する。</summary>

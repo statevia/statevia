@@ -7860,6 +7860,49 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
+    /// <summary>
+    /// Engine に再開を適用した直後に呼び出し元のトークンが取り消されても（ローカルの Cancel の割り込み）、再開の記録は打ち切らず、EventPublished と実行の状態を書く（要件2.2）。
+    /// </summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenCancelledAfterEngineResume_StillPersistsEventPublished()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        var scenario = new RunningPersistScenario("resume");
+        var resumeGraph = scenario.Engine.OnResumeWaitNode;
+        scenario.Engine.OnResumeWaitNode = () =>
+        {
+            resumeGraph?.Invoke();
+            cts.Cancel();
+        };
+
+        // Act
+        await scenario.RunAsync(sqlite, cts.Token);
+
+        // Assert
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+        Assert.NotEmpty(scenario.Executions.Updates);
+    }
+
+    /// <summary>Engine に再開を適用する前に取り消されていたら、今までどおり打ち切り、Engine も監査イベントも変えない（要件2.3）。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenCancelledBeforeEngineResume_StopsWithoutResuming()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var scenario = new RunningPersistScenario("resume");
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scenario.RunAsync(sqlite, cts.Token));
+
+        // Assert
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
     /// <summary>既に終端でも、所有の行が別の世代なら、再開の記録は所有を失ったものとして何も残さない。</summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenTerminalAndOtherGeneration_ThrowsOwnershipLost()
@@ -8050,7 +8093,7 @@ public sealed class ExecutionServiceTests
             IsFailed = false
         };
 
-        public async Task RunAsync(SqliteTestDatabase sqlite)
+        public async Task RunAsync(SqliteTestDatabase sqlite, CancellationToken ct = default)
         {
             var sut = BuildExecutionService(
                 sqlite,
@@ -8076,7 +8119,7 @@ public sealed class ExecutionServiceTests
             await (_path switch
             {
                 "recover" => sut.RecoverExecutionAsync(_executionId, context, CancellationToken.None),
-                "resume" => sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, CancellationToken.None),
+                "resume" => sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, ct),
                 "join" => ResumeChildCompletedAsync(sut, _executionId),
                 "persist" => sut.PersistCheckpointAndUnloadAsync(_executionId, "node-1", CancellationToken.None),
                 "await" => sut.AwaitLocalExecutionLoadAsync(_executionId, Timeout.InfiniteTimeSpan, CancellationToken.None),
