@@ -573,7 +573,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                             tenantId,
                             ct)
                         .ConfigureAwait(false);
-                    sessionStarted = sessionStarted && keepsSession;
+                    sessionStarted = keepsSession;
                 }
             }
         }

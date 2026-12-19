@@ -484,7 +484,7 @@ internal sealed class ExecutionLifecycleCommandService(
                             StartedAt = existing.StartedAt
                         };
                         // 開始の処理の間に終端がコミットされたら false。待機と checkpoint には触れない。
-                        projected = await projection.WriteProjectionAsync(
+                        projected = await projection.WriteProjectionUnderOwnershipAsync(
                                 uow,
                                 resolvedExecutionId,
                                 args.TenantId,
@@ -495,7 +495,8 @@ internal sealed class ExecutionLifecycleCommandService(
                             .ConfigureAwait(false);
                     }
 
-                    await EnsureOwnershipHeldAsync(uow, resolvedExecutionId, innerCt).ConfigureAwait(false);
+                    await EnsureOwnershipAfterProjectionAsync(uow, resolvedExecutionId, projected, innerCt)
+                        .ConfigureAwait(false);
 
                     var checkpointSaved = false;
                     if (projected
@@ -613,6 +614,45 @@ internal sealed class ExecutionLifecycleCommandService(
         EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration: null, ct);
 
     /// <summary>
+    /// 実行の状態を書いた後に所有を確かめる。書かなかった（既に終端だった）ときは、所有の行が無いことを所有の喪失とみなさない。
+    /// </summary>
+    /// <remarks>
+    /// <para>状態を書いたとき（<paramref name="projected"/> が true）は <see cref="EnsureOwnershipHeldAsync"/> と同じ。</para>
+    /// <para>既に終端で書かなかったときは、所有の行が別の世代のときだけ <see cref="ExecutionOwnershipLostException"/> にする。
+    /// 行が無いのは、同じ所有の間に投影の更新が終端を書いて Checkpoint の行を消した（終端の後始末まで済んだ）場合があるため。
+    /// これを所有の喪失とみなすと、再開の記録が監査イベント（<c>EventPublished</c>）と冪等の記録ごと戻り、取り直した work item は待機がもう無いので監査イベントを残さずに終わる。
+    /// 終端の前の確かめの「終端・行が無い」と同じ扱いである。</para>
+    /// <para>このプロセスが所有を持たなければ何もしない。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="projected">このトランザクションで実行の状態を書いたか（<see cref="ExecutionProjectionOrchestrator.WriteProjectionUnderOwnershipAsync"/> の戻り値）。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>確認が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
+    public async Task EnsureOwnershipAfterProjectionAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        bool projected,
+        CancellationToken ct)
+    {
+        if (projected)
+        {
+            await EnsureOwnershipHeldAsync(uow, executionId, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!ownership.TryGet(executionId, out _, out var generation))
+            return;
+
+        if (await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false)
+            is ExecutionOwnershipLockResult.OtherGeneration)
+        {
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, generation);
+        }
+    }
+
+    /// <summary>
     /// 控えた世代（null ならトラッカーの世代）で所有の行をロックし、所有を失っていれば <see cref="ExecutionOwnershipLostException"/> を投げる。
     /// </summary>
     /// <remarks>世代を控えていない（null）で、トラッカーにも所有が無ければ何もしない。</remarks>
@@ -631,8 +671,7 @@ internal sealed class ExecutionLifecycleCommandService(
         if (await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false)
             is not ExecutionOwnershipLockResult.Held)
         {
-            throw new ExecutionOwnershipLostException(
-                $"The worker lost ownership of execution '{executionId:D}' (generation {generation}).");
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, generation);
         }
     }
 
@@ -801,7 +840,7 @@ internal sealed class ExecutionLifecycleCommandService(
                             uow,
                             uuid.Value,
                             tenantId,
-                            requireLoadedEngine: terminalCheck is not null,
+                            isWorkerCancel: terminalCheck is not null,
                             cancelEvent,
                             ctInner)
                         .ConfigureAwait(false);
@@ -881,7 +920,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="tenantId">テナント ID。</param>
-    /// <param name="requireLoadedEngine">Worker の Cancel か。Engine から外れていたら、所有を失ったものとして例外にする。</param>
+    /// <param name="isWorkerCancel">Worker の Cancel か。Engine から外れていたら、所有を失ったものとして例外にする。</param>
     /// <param name="cancelEvent">残す監査イベント。</param>
     /// <param name="ct">キャンセル。</param>
     /// <exception cref="ExecutionOwnershipLostException">Worker の Cancel で、Engine から外れていたとき。</exception>
@@ -889,11 +928,11 @@ internal sealed class ExecutionLifecycleCommandService(
         ICoreUnitOfWork uow,
         Guid executionId,
         Guid tenantId,
-        bool requireLoadedEngine,
+        bool isWorkerCancel,
         CancelEventToRecord cancelEvent,
         CancellationToken ct)
     {
-        if (requireLoadedEngine && engine.GetSnapshot(executionId.ToString()) is null)
+        if (isWorkerCancel && engine.GetSnapshot(executionId.ToString()) is null)
         {
             throw new ExecutionOwnershipLostException(
                 $"The engine no longer holds execution '{executionId:D}' while the worker cancels it.");
@@ -918,6 +957,10 @@ internal sealed class ExecutionLifecycleCommandService(
         {
             await NotifyChildTerminalInTransactionAsync(uow, executionId, projStatus, ct).ConfigureAwait(false);
         }
+
+        // 取り消す前に Engine が完了していた（Completed）なら、Cancel は適用されていないので WorkflowCancelled を残さない。
+        if (projStatus is not ExecutionProjectionStatuses.Cancelled)
+            return;
 
         if (!cancelEvent.EngineAlreadyApplied)
         {

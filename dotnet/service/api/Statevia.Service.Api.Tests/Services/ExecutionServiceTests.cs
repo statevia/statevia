@@ -7609,7 +7609,10 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
     }
 
-    /// <summary>待機の再開の永続化で所有を失っていたら、実行の状態を書いた後、監査イベントより前にトランザクションの中で例外を投げる。</summary>
+    /// <summary>
+    /// 待機の再開の永続化で所有を失っていたら、終端でない状態を書いた後、監査イベントより前にトランザクションの中で例外を投げる。
+    /// 終端を書くときは書く前に確かめる（<c>WriteProjectionUnderOwnershipAsync</c>）。
+    /// </summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenOwnershipLost_ThrowsInsideTransactionBeforeAudit()
     {
@@ -7629,7 +7632,7 @@ public sealed class ExecutionServiceTests
                 WorkflowName = "wf",
                 ActiveStates = Array.Empty<string>(),
                 IsCompleted = false,
-                IsCancelled = true,
+                IsCancelled = false,
                 IsFailed = false
             },
             // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
@@ -7686,7 +7689,7 @@ public sealed class ExecutionServiceTests
         Assert.Empty(eventStore.Appended);
     }
 
-    /// <summary>物理 Join の完了で親の所有を失っていたら、親の実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げる。</summary>
+    /// <summary>物理 Join の完了で親が終端（Completed）に進んだとき、親の所有を失っていたら、終端を書く前に例外を投げ、状態も Checkpoint も書かない。</summary>
     [Fact]
     public async Task ResumeNodeAsync_ChildCompleted_WhenOwnershipLost_ThrowsInsideTransactionBeforeCheckpoint()
     {
@@ -7758,9 +7761,9 @@ public sealed class ExecutionServiceTests
             CancellationToken.None));
 
         // Assert
-        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
+        // 終端を書くときは、書く前に実行の行と所有の行をこの順でロックして確かめる。
         Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Single(executionRepo.Updates);
+        Assert.Empty(executionRepo.Updates);
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
     }
 
@@ -7806,6 +7809,72 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+    }
+
+    /// <summary>
+    /// 再開の記録の時点で、同じ所有の間に投影の更新が終端を書いて Checkpoint の行を消していても、所有の喪失とみなさず、EventPublished を残す。
+    /// </summary>
+    /// <remarks>実機（60 件の負荷）で、再開の記録が投影キューの終端の書き込みとやり直しになったときに、監査イベントを失った場面。</remarks>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenTerminalAndOwnershipRowRemoved_StillAppendsEventPublished()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Executions.RejectRunningUpdates = true;
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Missing;
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+    }
+
+    /// <summary>
+    /// 再開で Engine が終端まで進み、終端を書こうとした時点で、同じ所有の間に投影の更新が終端と Checkpoint の削除をコミットしていたら、
+    /// 状態は書き直さず、EventPublished を残す。
+    /// </summary>
+    /// <remarks>実機（60 件の負荷）で、やり直した再開の記録が Engine から作った終端を書き、所有の行が無いことで誤判定した場面。</remarks>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenEngineTerminalAndAlreadyReleased_KeepsEventWithoutRewriting()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        var resumeGraph = scenario.Engine.OnResumeWaitNode;
+        scenario.Engine.OnResumeWaitNode = () =>
+        {
+            resumeGraph?.Invoke();
+            scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;
+        };
+        scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Cancelled;
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Missing;
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>既に終端でも、所有の行が別の世代なら、再開の記録は所有を失ったものとして何も残さない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenTerminalAndOtherGeneration_ThrowsOwnershipLost()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Executions.RejectRunningUpdates = true;
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.OtherGeneration;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.RunAsync(sqlite));
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
     }
 
     /// <summary>上の確かめが空振りでないこと: 終端でなければ、同じ経路は状態と待機を書き、Checkpoint を保存する。</summary>
@@ -9464,7 +9533,6 @@ public sealed class ExecutionServiceTests
             GraphJsonToReturn = """{"nodes":[],"edges":[]}"""
         };
 
-    /// <summary>実行中の実行の行を返すフェイクのリポジトリを作る。</summary>
     /// <summary>
     /// 終端の前の確かめは、実行の状態と所有の行のロックの結果の組で判定する（設計の判定の表の 5 つの場合）。
     /// </summary>
@@ -9622,6 +9690,74 @@ public sealed class ExecutionServiceTests
         Assert.Single(scenario.Coordinator.ChildTerminalNotifications);
     }
 
+    /// <summary>
+    /// 所有を持つ実行の終端の投影は、同じ所有の間に別の経路が違う終端（Failed）を書いていたら、状態を書き換えず Checkpoint だけを消し、
+    /// 親へは DB の終端を、Engine の output なしで知らせる。
+    /// </summary>
+    [Fact]
+    public async Task UpdateProjectionFromEngineAsync_WhenOwnedAndOtherTerminalWritten_KeepsStatusAndDeletesCheckpoint()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Failed, owned: true);
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Held;
+
+        // Act
+        await scenario.Service.UpdateProjectionFromEngineAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+        Assert.Equal(1, scenario.Engine.UnloadCalls);
+        var notification = Assert.Single(scenario.Coordinator.ChildTerminalNotifications);
+        Assert.Equal(ExecutionProjectionStatuses.Failed, notification.Status);
+        Assert.Null(notification.OutputJson);
+    }
+
+    /// <summary>所有を持つ実行の終端の投影は、実行の行が無ければ（テナントの削除など）例外にせず、何も書かずに終える。</summary>
+    [Fact]
+    public async Task UpdateProjectionFromEngineAsync_WhenOwnedAndExecutionRowMissing_WritesNothingWithoutThrowing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Executions.ByIdResult = null;
+
+        // Act
+        await scenario.Service.UpdateProjectionFromEngineAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>Worker の Cancel が完了と行き違い、Engine が Completed になっていたら、Completed を書き、WorkflowCancelled は残さない。</summary>
+    [Fact]
+    public async Task CancelAsync_WhenEngineCompletedBeforeCancel_DoesNotAppendWorkflowCancelled()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Held;
+        scenario.Engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = "engine",
+            WorkflowName = "wf",
+            ActiveStates = [],
+            IsCompleted = true,
+            IsCancelled = false,
+            IsFailed = false
+        };
+
+        // Act
+        await scenario.CancelAsWorkerAsync();
+
+        // Assert
+        Assert.Equal(ExecutionProjectionStatuses.Completed, Assert.Single(scenario.Executions.Updates).Status);
+        Assert.DoesNotContain(scenario.EventStore.Appended, e => e.Type == EventStoreEventType.WorkflowCancelled);
+    }
+
     /// <summary>所有を失った後の終端の投影は、何も書かず、新しい持ち主の Checkpoint も消さずに例外になる（要件1.5）。</summary>
     [Fact]
     public async Task UpdateProjectionFromEngineAsync_WhenTerminalAndOwnershipLost_ThrowsWithoutWriting()
@@ -9709,6 +9845,7 @@ public sealed class ExecutionServiceTests
                 CancellationToken.None);
     }
 
+    /// <summary>実行中の実行の行を返すフェイクのリポジトリを作る。</summary>
     private static FakeExecutionRepository CreateRunningExecutionRepository(Guid executionId) =>
         new()
         {

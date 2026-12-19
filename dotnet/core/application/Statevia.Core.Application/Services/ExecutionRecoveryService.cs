@@ -76,8 +76,8 @@ internal sealed class ExecutionRecoveryService(
         await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
-                // 載せている間に終端がコミットされたら、何も書かない。
-                if (!await projection.WriteProjectionAsync(
+                // 載せている間に終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
+                if (!await projection.WriteProjectionUnderOwnershipAsync(
                             uow,
                             executionId,
                             tenantId,

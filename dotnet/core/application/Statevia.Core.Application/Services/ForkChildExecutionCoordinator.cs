@@ -626,9 +626,7 @@ public sealed class ForkChildExecutionCoordinator(
             request.TenantId);
 
         var now = DateTime.UtcNow;
-        long? ownerGeneration = ownership.TryGet(request.ParentExecutionId, out _, out var generation)
-            ? generation
-            : null;
+        var ownerGeneration = ownership.GetGenerationOrNull(request.ParentExecutionId);
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {

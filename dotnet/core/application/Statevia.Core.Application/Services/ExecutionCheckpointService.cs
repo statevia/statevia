@@ -503,8 +503,7 @@ internal sealed class ExecutionCheckpointService(
                         // false = 世代不一致。上の書き込みごとロールバックし、DB 所有は勝者側に残す。呼び出し側でローカル Clear/Unload する。
                         if (!upserted)
                         {
-                            throw new ExecutionOwnershipLostException(
-                                $"The worker lost ownership of execution '{request.ExecutionId:D}' (generation {generation}).");
+                            throw ExecutionOwnershipLostException.ForGeneration(request.ExecutionId, generation);
                         }
 
                         await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)

@@ -25,7 +25,9 @@ public readonly record struct ExecutionTerminalWriteCheck(ExecutionTerminalWrite
 /// Worker が実行の終端を書く前に、実行の行と所有の行をこの順でロックし、終端を書いてよいかを決める。
 /// </summary>
 /// <remarks>
-/// <para>Worker の Cancel と、Engine の投影の更新が終端を書くときに、書き込みのトランザクションの最初で呼ぶ。
+/// <para>Worker が終端を書くすべての経路で、書き込みのトランザクションの最初（終端を書く前）に呼ぶ。
+/// Worker の Cancel、Engine の投影の更新、キュー済みの開始と待機の再開の記録（<see cref="ExecutionProjectionOrchestrator.WriteProjectionUnderOwnershipAsync"/>）、
+/// 開始前の実行を <c>Cancelled</c> か <c>Failed</c> にするとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき（<see cref="TryLockForTerminalWriteAsync"/>）。
 /// ロックの順序は <c>executions</c> → 所有の行（Checkpoint の行）で、ほかの経路とそろえる。終端の実行の行もロックする。</para>
 /// <para>判定の表:</para>
 /// <list type="bullet">
@@ -58,10 +60,29 @@ public sealed class ExecutionTerminalWriteGuard(
         ICoreUnitOfWork uow,
         Guid executionId,
         long ownerGeneration,
+        CancellationToken ct) =>
+        await TryCheckAsync(uow, executionId, ownerGeneration, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"Execution '{executionId:D}' was not found.");
+
+    /// <summary>
+    /// <see cref="CheckAsync"/> と同じく確かめる。実行の行が無ければ例外にせず <see langword="null"/> を返す。
+    /// </summary>
+    /// <remarks>投影の更新で使う。テナントの削除などで実行の行が消えていても、再試行と退避に回さず、これまでどおり書かずに終えるため。</remarks>
+    /// <param name="uow">参加中のユニットオブワーク。トランザクションの最初で呼ぶ。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ownerGeneration">処理の入口で控えた所有の世代。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>判定と、ロックした実行の状態。実行の行が無ければ <see langword="null"/>。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
+    public async Task<ExecutionTerminalWriteCheck?> TryCheckAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        long ownerGeneration,
         CancellationToken ct)
     {
-        var status = await executions.LockAndGetStatusAsync(uow, executionId, ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Execution '{executionId:D}' was not found.");
+        if (await executions.LockAndGetStatusAsync(uow, executionId, ct).ConfigureAwait(false) is not { } status)
+            return null;
+
         var ownershipLock = await checkpointStore
             .TryLockOwnershipAsync(uow, executionId, ownerGeneration, ct)
             .ConfigureAwait(false);
@@ -71,8 +92,7 @@ public sealed class ExecutionTerminalWriteGuard(
             (false, ExecutionOwnershipLockResult.Held) => ExecutionTerminalWriteDecision.WriteTerminal,
             (true, ExecutionOwnershipLockResult.Held) => ExecutionTerminalWriteDecision.AlreadyTerminalOwned,
             (true, ExecutionOwnershipLockResult.Missing) => ExecutionTerminalWriteDecision.AlreadyTerminalReleased,
-            _ => throw new ExecutionOwnershipLostException(
-                $"The worker lost ownership of execution '{executionId:D}' (generation {ownerGeneration}).")
+            _ => throw ExecutionOwnershipLostException.ForGeneration(executionId, ownerGeneration)
         };
         return new ExecutionTerminalWriteCheck(decision, status);
     }

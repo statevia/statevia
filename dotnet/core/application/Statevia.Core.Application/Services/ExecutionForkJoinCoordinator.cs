@@ -288,9 +288,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 ct)
             .ConfigureAwait(false);
         var graphJson = snapshot?.GraphJson ?? """{"nodes":[],"edges":[]}""";
-        long? ownerGeneration = ownership.TryGet(parentExecutionId, out _, out var generation)
-            ? generation
-            : null;
+        var ownerGeneration = ownership.GetGenerationOrNull(parentExecutionId);
 
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
@@ -402,8 +400,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                     var writeStatus = freshStatus ?? status;
                     var writeGraph = freshGraph ?? graphJson;
 
-                    // 合流の間に親の終端がコミットされたら、何も書かない。
-                    if (!await projection.WriteProjectionAsync(
+                    // 合流の間に親の終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
+                    if (!await projection.WriteProjectionUnderOwnershipAsync(
                                 uow,
                                 parentExecutionId,
                                 execution.TenantId,

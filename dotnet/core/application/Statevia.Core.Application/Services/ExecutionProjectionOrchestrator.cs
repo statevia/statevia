@@ -192,8 +192,10 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <remarks>
     /// <para>書く状態が終端で、このプロセスが所有を持つときだけ、トランザクションの最初で終端の前の確かめ（<see cref="ExecutionTerminalWriteGuard"/>）をする。
     /// 所有を失っていれば <see cref="Contracts.ExecutionOwnershipLostException"/> になり、何も書かない（新しい持ち主の Checkpoint も消さない）。
-    /// 終端の後始末まで済んでいれば、何も書かずに Engine を降ろす。同じ所有の間に Cancel が先に終端を書いていれば、グラフを書いて Checkpoint を消す。</para>
-    /// <para>書く状態が終端なら、何も書かなかったときも、分岐の子の終端を親へ知らせる。再開の記録など、知らせない経路が先に終端と Checkpoint の削除をコミットしていることがあるため。
+    /// 終端の後始末まで済んでいれば、何も書かずに Engine を降ろす。同じ所有の間に Cancel が先に同じ終端を書いていれば、グラフを書いて Checkpoint を消す。
+    /// 違う終端が先に書かれていれば（合流の失敗の <c>Failed</c> など）、状態は書き換えず、Checkpoint だけを消す。</para>
+    /// <para>何も書かなかったときは、DB に書かれた終端を親へ知らせる。Engine の終端と違えば、Engine の output などは渡さない。</para>
+    /// <para>書く状態が終端なら、書かなかったときも、分岐の子の終端を親へ知らせる。再開の記録など、知らせない経路が先に終端と Checkpoint の削除をコミットしていることがあるため。
     /// 知らせるのが重なっても、合流は 1 回しか進まない。</para>
     /// <para>所有を持たないときと、終端でない状態を書くときは確かめない。</para>
     /// </remarks>
@@ -220,22 +222,30 @@ internal sealed class ExecutionProjectionOrchestrator(
 
         var engineExecutionId = executionId.ToString();
         // 終端を書くときは、所有の世代を控えて、トランザクションの最初で確かめる（所有が無ければ確かめずに現行どおり書く）。
-        long? ownerGeneration = ExecutionProjectionStatuses.IsTerminal(status)
-            && ownership.TryGet(executionId, out _, out var generation)
-                ? generation
-                : null;
-        var shouldUnloadAfterProjection = await executor.ExecuteReadCommittedAsync(
+        var ownerGeneration = ExecutionProjectionStatuses.IsTerminal(status)
+            ? ownership.GetGenerationOrNull(executionId)
+            : null;
+        var (shouldUnloadAfterProjection, terminalStatusToNotify) = await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
-                if (ownerGeneration is { } heldGeneration
-                    && (await terminalWriteGuard.CheckAsync(uow, executionId, heldGeneration, innerCt).ConfigureAwait(false))
-                        .Decision is ExecutionTerminalWriteDecision.AlreadyTerminalReleased)
+                var check = ownerGeneration is { } heldGeneration
+                    ? await terminalWriteGuard.TryCheckAsync(uow, executionId, heldGeneration, innerCt).ConfigureAwait(false)
+                    : null;
+                switch (check?.Decision)
                 {
-                    // 終端の後始末まで済んでいる。何も書かずに Engine を降ろす。
-                    return true;
+                    // 終端の後始末まで済んでいる。何も書かずに Engine を降ろし、親には DB に書かれた終端を知らせる。
+                    case ExecutionTerminalWriteDecision.AlreadyTerminalReleased:
+                        return (Unload: true, NotifyStatus: check.Value.Status);
+                    // 同じ所有の間に別の経路が違う終端を書いた。終端の書き込みは終端も上書きするので、状態は書かず、Checkpoint の後始末だけをする。
+                    // 同じ終端なら（Cancel が先に Cancelled を書いた）、下の書き込みでグラフを Engine に合わせて Checkpoint を消す。
+                    case ExecutionTerminalWriteDecision.AlreadyTerminalOwned
+                        when !string.Equals(check.Value.Status, status, StringComparison.Ordinal):
+                        await discardOrRefreshRuntimeCheckpointAsync(uow, executionId, check.Value.Status, innerCt)
+                            .ConfigureAwait(false);
+                        return (Unload: true, NotifyStatus: check.Value.Status);
                 }
 
-                return await WriteProjectionAndCheckpointAsync(
+                var unload = await WriteProjectionAndCheckpointAsync(
                         uow,
                         executionId,
                         status,
@@ -245,12 +255,16 @@ internal sealed class ExecutionProjectionOrchestrator(
                         upsertRuntimeCheckpointAsync,
                         innerCt)
                     .ConfigureAwait(false);
+                return (Unload: unload, NotifyStatus: ExecutionProjectionStatuses.IsTerminal(status) ? status : null);
             },
             ct).ConfigureAwait(false);
 
         // Unload の前に取る。降ろした後は Engine から読めない。
+        // Engine の終端と DB の終端が違うとき（別の経路が先に終端を書いた）は、Engine の文脈を親へ渡さない。
         var (childTerminalOutputJson, childTerminalStatesJson, childTerminalVarsJson) =
-            CaptureChildTerminalContextJson(engineExecutionId, status);
+            string.Equals(terminalStatusToNotify, status, StringComparison.Ordinal)
+                ? CaptureChildTerminalContextJson(engineExecutionId, status)
+                : (null, null, null);
 
         if (shouldUnloadAfterProjection)
         {
@@ -258,18 +272,59 @@ internal sealed class ExecutionProjectionOrchestrator(
             logger.CheckpointUnloadedAfterProjectionSync(executionId);
         }
 
-        if (ExecutionProjectionStatuses.IsTerminal(status) && forkChildCoordinator is not null)
+        if (terminalStatusToNotify is not null && forkChildCoordinator is not null)
         {
             await forkChildCoordinator
                 .NotifyChildTerminalAsync(
                     executionId,
-                    status,
+                    terminalStatusToNotify,
                     childTerminalOutputJson,
                     childTerminalStatesJson,
                     childTerminalVarsJson,
                     ct)
                 .ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// 実行の状態とグラフを書く。終端を書くときにこのプロセスが所有を持てば、先に終端の前の確かめをし、既に終端なら書かない。
+    /// </summary>
+    /// <remarks>
+    /// <para>Start と再開の記録は、Engine から作った投影を書く。Engine が先に終端まで進むと、終端の状態を書くことになる。
+    /// そのときに同じ Worker の投影の更新が先に終端と Checkpoint の削除をコミットしていると、書いた後に所有を確かめて「行が無い」になり、
+    /// 所有を失ったと誤判定して、監査イベントと冪等の記録ごと戻していた。</para>
+    /// <para>終端を書く前に <see cref="ExecutionTerminalWriteGuard.CheckAsync"/> で実行の行と所有の行をロックし、
+    /// 「終端でない・一致」なら書き、「既に終端」なら書かずに <see langword="false"/> を返す。所有を失っていれば例外にする。
+    /// 終端でない状態を書くときと、所有を持たないときは、<see cref="WriteProjectionAsync"/> と同じ。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="status">書く投影 status。</param>
+    /// <param name="graphJson">書く実行グラフ JSON。</param>
+    /// <param name="nodeIdToClear">消す待機のノード ID（無ければ null）。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>状態を書いたとき <see langword="true"/>。既に終端で書かなかったとき <see langword="false"/>。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">終端を書く前の確かめで、所有を失っていたとき。</exception>
+    public async Task<bool> WriteProjectionUnderOwnershipAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        Guid tenantId,
+        string status,
+        string graphJson,
+        string? nodeIdToClear,
+        CancellationToken ct)
+    {
+        if (ExecutionProjectionStatuses.IsTerminal(status)
+            && ownership.GetGenerationOrNull(executionId) is { } generation
+            && (await terminalWriteGuard.CheckAsync(uow, executionId, generation, ct).ConfigureAwait(false)).Decision
+                is not ExecutionTerminalWriteDecision.WriteTerminal)
+        {
+            return false;
+        }
+
+        return await WriteProjectionAsync(uow, executionId, tenantId, status, graphJson, nodeIdToClear, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
