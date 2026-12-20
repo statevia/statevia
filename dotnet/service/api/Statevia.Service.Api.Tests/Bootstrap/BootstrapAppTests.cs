@@ -375,7 +375,7 @@ public sealed class BootstrapAppTests : IDisposable
         Assert.Empty(await db.TenantLimitOverrides.ToListAsync());
     }
 
-    /// <summary>並列で動く別のテストのホストのログが Console に混ざるので、出力を行に分けて自分の行を探す。</summary>
+    /// <summary>出力を行に分け、1 行の全体が一致することを確かめられるようにする。</summary>
     private static string[] OutputLines(StringWriter writer) =>
         writer.ToString().ReplaceLineEndings("\n").Split('\n');
 }
