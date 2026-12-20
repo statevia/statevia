@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.17 |
-| 更新日 | 2026-12-14 |
+| Version | 1.18 |
+| 更新日 | 2026-12-20 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -98,6 +98,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 相関 ID | — | 1 つの外部要求から起きた監査イベントと監査記録をまとめる ID。HTTP の TraceId を使う | `correlation_id`、`CorrelationId` | 冪等キー（`X-Idempotency-Key`）とは別。本人の確認には使わない |
 | Read Model | — | UI と `GET /v1/executions*` が返す、表示用の正本 | `executions`、`execution_graph_snapshots` | Operational Projection とは別 |
 | Operational Projection | — | Worker の運用のための投影。Read API の正本ではない | `execution_cursors`、`execution_waits` | Read Model とは別 |
+| 保存の連番 | — | Checkpoint の中身を保存するたびに 1 増える番号。グラフがどの保存まで反映したかと比べる | `execution_runtime_checkpoints.checkpoint_seq`、`execution_graph_snapshots.projected_seq` | 所有の世代（`owner_generation`。所有を獲得するたびに増える）とは別 |
 | work item | — | 実行の開始・再開・キャンセルを Worker へ配送する永続のキューの 1 件。lease つきで取り、終わると Complete する | `execution_work_items`、kind は `Start` / `Resume` / `Cancel`（`ExecutionWorkItemKinds`）、`IExecutionWorkQueue` | Command そのものではない（受け付けた Command を非同期に運ぶ入れ物）。監査イベントとも別 |
 | 所有 | — | Worker が実行を動かしている間、その実行を排他に持つこと。lease を heartbeat で延長し、世代（`owner_generation`）の一致で書き込みを守る。lease が切れると recovery で別の Worker が引き継ぐ | `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation`、`BeginOwnedSessionAsync` | work item の lease とは別。ドレインの上限時間を過ぎた Worker は、自分から所有を手放す |
 | Worker | — | work item を取り、Engine で実行を動かすプロセスの役割。専用のプロセスのほか、既定の構成では Service API の中でも動く | `ExecutionWorkItemWorkerHostedService`、`Statevia.Service.Runtime.Worker`、設定は `Statevia:Runtime:Worker:*` | Scheduler（期限や時刻を見て work item を積む役割）と Action Host（Action の処理を動かすプロセス）とは別 |

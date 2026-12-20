@@ -367,6 +367,10 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("checkpoint_json");
 
+                    b.Property<long>("CheckpointSeq")
+                        .HasColumnType("bigint")
+                        .HasColumnName("checkpoint_seq");
+
                     b.Property<DateTime?>("LeaseUntil")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lease_until");
@@ -448,6 +452,14 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("graph_json");
+
+                    b.Property<long>("OwnerGeneration")
+                        .HasColumnType("bigint")
+                        .HasColumnName("owner_generation");
+
+                    b.Property<long>("ProjectedSeq")
+                        .HasColumnType("bigint")
+                        .HasColumnName("projected_seq");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")

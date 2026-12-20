@@ -35,4 +35,14 @@ public class ExecutionCheckpointDocument
 
     /// <summary>fencing token。所有獲得のたびに増加する。</summary>
     public long OwnerGeneration { get; set; }
+
+    /// <summary>
+    /// 保存の連番。Checkpoint の中身（<see cref="CheckpointJson"/>）を保存するたびに 1 増える。
+    /// </summary>
+    /// <remarks>
+    /// 投影がどこまで追いついたか（<c>execution_graph_snapshots.projected_seq</c>）と比べ、グラフが遅れた実行を見つけるために使う。
+    /// 所有の獲得・lease の延長・所有の解放では変わらない。所有の世代（<see cref="OwnerGeneration"/>）とは別の番号。
+    /// 所有の種の行は 0 から始まる。
+    /// </remarks>
+    public long CheckpointSeq { get; set; }
 }

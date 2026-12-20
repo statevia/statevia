@@ -21,7 +21,11 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// </remarks>
 public interface IExecutionCheckpointStore
 {
-    /// <summary>チェックポイント文書の runtime JSON を upsert する（既存行の所有メタは保持）。</summary>
+    /// <summary>チェックポイント文書の runtime JSON を upsert する（既存行の所有メタは保持）。保存の連番（<c>checkpoint_seq</c>）を 1 増やす。</summary>
+    /// <remarks>
+    /// 所有を持たない経路の保存で、世代は確かめない。行があれば、中身と連番の加算を 1 文の UPDATE ですぐ書く（SaveChanges を待たない）。
+    /// 行が無ければ連番 1 の行を追跡に足し、SaveChanges で INSERT する。どちらも参加中のトランザクションの中で確定する。
+    /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="document">書き込むチェックポイント文書。</param>
     /// <param name="ct">キャンセル トークン。</param>
@@ -103,7 +107,7 @@ public interface IExecutionCheckpointStore
         DateTime leaseUntilUtc,
         CancellationToken ct);
 
-    /// <summary>世代一致時のみ runtime JSON を更新し、任意で lease を延長する。</summary>
+    /// <summary>世代一致時のみ runtime JSON を更新し、任意で lease を延長する。更新したときは保存の連番（<c>checkpoint_seq</c>）を 1 増やす。</summary>
     /// <returns>更新できたとき true。</returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="upsert">更新内容と、一致を求める世代。</param>

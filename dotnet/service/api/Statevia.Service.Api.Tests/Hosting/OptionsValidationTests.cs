@@ -7,6 +7,7 @@ using Statevia.Runtime.Services;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Configuration;
 using Statevia.Service.Api.Hosting;
+using Statevia.Service.Api.Services;
 
 namespace Statevia.Service.Api.Tests.Hosting;
 
@@ -754,6 +755,31 @@ public sealed class OptionsValidationTests
         Assert.DoesNotContain(
             services,
             d => d.ImplementationType == typeof(ExecutionScheduleDispatcherHostedService));
+    }
+
+    /// <summary>
+    /// Worker ホストは、投影キュー → Engine の通知ハンドラの登録役 → Worker の順にホストサービスを登録する
+    /// （起動はこの順、停止は逆順。Worker が実行を始める前にハンドラがそろい、止めるときは Worker が先に止まる）。
+    /// </summary>
+    [Fact]
+    public void AddStateviaWorkerHost_RegistersEngineHandlerRegistrationBetweenProjectionQueueAndWorker()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+
+        // Act
+        services.AddStateviaWorkerHost(BuildValidConfiguration());
+
+        // Assert
+        var descriptors = services.ToList();
+        // 投影キューのホストサービスはファクトリで登録するので、型が分かるシングルトンの登録の位置で比べる（直後に並ぶ）。
+        var queueIndex = descriptors.FindIndex(d => d.ServiceType == typeof(ExecutionProjectionUpdateQueueService));
+        var registrarIndex = descriptors.FindIndex(d =>
+            d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(EngineHandlerRegistrationService));
+        var workerIndex = descriptors.FindIndex(d =>
+            d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(ExecutionWorkItemWorkerHostedService));
+        Assert.True(queueIndex >= 0 && registrarIndex > queueIndex && workerIndex > registrarIndex,
+            $"queue={queueIndex}, registrar={registrarIndex}, worker={workerIndex}");
     }
 
     /// <summary>Worker ホストは実行系のみで API 向けサービスを登録しない。</summary>

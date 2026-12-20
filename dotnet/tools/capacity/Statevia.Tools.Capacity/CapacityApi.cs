@@ -94,7 +94,8 @@ internal sealed class CapacityApi : IDisposable
     /// <summary>定義を登録し displayId を返す。</summary>
     public async Task<string> CreateDefinitionAsync(string name, string yaml, CancellationToken cancellationToken)
     {
-        var payload = new DefinitionCreateRequest(name, yaml);
+        var projectId = await GetDefaultProjectIdAsync(cancellationToken).ConfigureAwait(false);
+        var payload = new DefinitionCreateRequest(name, yaml, projectId);
         using var response = await SendJsonAsync(HttpMethod.Post, "v1/definitions", payload, withIdempotency: false, cancellationToken)
             .ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -111,6 +112,33 @@ internal sealed class CapacityApi : IDisposable
         }
 
         return parsed.DisplayId;
+    }
+
+    /// <summary>テナントの既定の Project の slug。テナントを作るときに必ず作られる（Service API の <c>ProjectRepository.DefaultProjectSlug</c>）。</summary>
+    private const string DefaultProjectSlug = "default";
+
+    /// <summary>取得済みの既定の Project の ID。ログイン中は変わらないので、初回だけ取る。</summary>
+    private string? _defaultProjectId;
+
+    /// <summary>テナントの既定の Project の ID を返す。定義の作成に必須。初回だけ <c>GET /v1/projects</c> を呼ぶ。</summary>
+    private async Task<string> GetDefaultProjectIdAsync(CancellationToken cancellationToken)
+    {
+        if (_defaultProjectId is not null)
+        {
+            return _defaultProjectId;
+        }
+
+        using var response = await _http.GetAsync(new Uri("v1/projects", UriKind.Relative), cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"GET /v1/projects returned {(int)response.StatusCode}.");
+        }
+
+        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var projects = JsonSerializer.Deserialize<List<ProjectSummary>>(body, JsonOptions) ?? [];
+        _defaultProjectId = projects.FirstOrDefault(project => project.Slug == DefaultProjectSlug)?.ProjectId
+            ?? throw new HttpRequestException("GET /v1/projects did not return the default project.");
+        return _defaultProjectId;
     }
 
     /// <summary>実行を開始する。</summary>
@@ -286,7 +314,9 @@ internal sealed class CapacityApi : IDisposable
 
     private sealed record LoginResponse(string AccessToken);
 
-    private sealed record DefinitionCreateRequest(string Name, string Yaml);
+    private sealed record DefinitionCreateRequest(string Name, string Yaml, string ProjectId);
+
+    private sealed record ProjectSummary(string ProjectId, string Slug);
 
     private sealed record DisplayIdResponse(string DisplayId);
 

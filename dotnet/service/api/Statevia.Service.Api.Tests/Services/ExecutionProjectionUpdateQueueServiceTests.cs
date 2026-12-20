@@ -11,6 +11,10 @@ using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Services;
 
+/// <summary>
+/// 投影キュー（<see cref="ExecutionProjectionUpdateQueueService"/>）と、Engine の通知ハンドラの登録役（<see cref="EngineHandlerRegistrationService"/>）の検証。
+/// 通知から投影の更新までを通すテストは、ホストと同じ順で両方を起動・停止する（<see cref="ProjectionPipeline"/>）。
+/// </summary>
 public sealed class ExecutionProjectionUpdateQueueServiceTests
 {
     private sealed class FakeExecutionEngine : IExecutionEngine
@@ -133,7 +137,14 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
         public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) => Task.CompletedTask;
+        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct)
+        {
+            LastKeepLoadedToken = ct;
+            return Task.CompletedTask;
+        }
+
+        /// <summary>ステップ完了のハンドラから最後に渡された停止トークン。</summary>
+        internal CancellationToken? LastKeepLoadedToken { get; private set; }
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
         public Task<bool> RenewOwnedSessionLeaseAsync(Guid executionId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult(true);
         public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct) => Task.CompletedTask;
@@ -389,7 +400,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             executionService,
             tenantContextAccessor,
             new PlatformDataAccess(database.Factory, new DefaultIdGenerator()));
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -397,14 +408,14 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
             // Act
             await executionEngine.EmitNodeCompletedAsync(executionId);
             using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await queue.DrainAsync(executionId, drainTimeout.Token);
+            await pipeline.DrainAsync(executionId, drainTimeout.Token);
 
             // Assert
             Assert.True(executionService.WasResolvedDuringUpdate);
@@ -413,7 +424,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -428,7 +439,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: int.MaxValue);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -436,14 +447,14 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
             // Act
             await executionEngine.EmitNodeCompletedAsync(executionId);
             using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await queue.DrainAsync(executionId, drainTimeout.Token);
+            await pipeline.DrainAsync(executionId, drainTimeout.Token);
 
             var callCountAfterDeadLetter = executionService.UpdateProjectionCallCount;
             await executionEngine.EmitNodeCompletedAsync(executionId);
@@ -455,7 +466,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -470,7 +481,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 1) { ThrowOwnershipLost = true };
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -478,17 +489,17 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
             // Act
             await executionEngine.EmitNodeCompletedAsync(executionId);
             using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await queue.DrainAsync(executionId, drainTimeout.Token);
+            await pipeline.DrainAsync(executionId, drainTimeout.Token);
             var callCountAfterLost = executionService.UpdateProjectionCallCount;
             await executionEngine.EmitNodeCompletedAsync(executionId);
-            await queue.DrainAsync(executionId, drainTimeout.Token);
+            await pipeline.DrainAsync(executionId, drainTimeout.Token);
 
             // Assert
             Assert.Equal(1, callCountAfterLost);
@@ -496,7 +507,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -511,7 +522,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 1);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -519,7 +530,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 120,
             RetryMaxDelayMs = 120
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -527,7 +538,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             var startedAt = DateTime.UtcNow;
             await executionEngine.EmitNodeCompletedAsync(executionId);
             using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await queue.DrainAsync(executionId, drainTimeout.Token);
+            await pipeline.DrainAsync(executionId, drainTimeout.Token);
             var elapsed = DateTime.UtcNow - startedAt;
 
             // Assert
@@ -536,7 +547,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -551,7 +562,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 1);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -559,26 +570,26 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
             // Act
             await executionEngine.EmitNodeCompletedAsync(executionId);
             using var firstDrainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await queue.DrainAsync(executionId, firstDrainTimeout.Token);
+            await pipeline.DrainAsync(executionId, firstDrainTimeout.Token);
 
             executionService.SetFailuresBeforeSuccess(1);
             await executionEngine.EmitNodeCompletedAsync(executionId);
             using var secondDrainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await queue.DrainAsync(executionId, secondDrainTimeout.Token);
+            await pipeline.DrainAsync(executionId, secondDrainTimeout.Token);
 
             // Assert
             Assert.Equal(4, executionService.UpdateProjectionCallCount);
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -593,7 +604,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 200,
@@ -601,13 +612,13 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
             // Act
             await executionEngine.EmitNodeCompletedAsync(executionId);
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
 
             // Assert
             Assert.Equal(1, executionService.UpdateProjectionCallCount);
@@ -615,22 +626,22 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         finally
         {
             // 既に Stop 済みでも二重停止は許容されるため、テスト終了時に安全側で呼ぶ。
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
     /// <summary>
-    /// StartAsync が返った時点で、エンジンの通知ハンドラ 3 つが登録済みであることを確認する。
-    /// .NET 10 では ExecuteAsync 全体がバックグラウンドで動くため、登録を ExecuteAsync に置くと起動直後の通知を取りこぼす。
+    /// 登録役の StartAsync が返った時点で、エンジンの通知ハンドラ 3 つが登録済みであることを確認する。
+    /// 登録を遅らせると、起動直後の Worker が始めた実行の通知を取りこぼす。
     /// </summary>
     [Fact]
-    public async Task StartAsync_WhenReturned_RegistersAllEngineHandlers()
+    public async Task EngineHandlerRegistration_StartAsync_WhenReturned_RegistersAllEngineHandlers()
     {
         // Arrange
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -640,7 +651,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         });
 
         // Act
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.Registrar.StartAsync(CancellationToken.None);
 
         try
         {
@@ -649,8 +660,107 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.Registrar.StopAsync(CancellationToken.None);
+            await pipeline.Registrar.StoppedAsync(CancellationToken.None);
         }
+    }
+
+    /// <summary>
+    /// 投影キューだけを起動しても、エンジンの通知ハンドラは登録されないことを確認する（投影が Engine の経路を決めない）。
+    /// </summary>
+    [Fact]
+    public async Task QueueStartAsync_WhenRegistrarNotStarted_RegistersNoEngineHandler()
+    {
+        // Arrange
+        var executionEngine = new FakeExecutionEngine();
+        var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
+        await using var serviceProvider = BuildServiceProvider(executionService);
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        {
+            MaxGlobalQueueSize = 10,
+            ProjectionFlushDebounceMs = 0,
+            MaxRetryAttempts = 3,
+            RetryBaseDelayMs = 0,
+            RetryMaxDelayMs = 0
+        });
+
+        // Act
+        await pipeline.Queue.StartAsync(CancellationToken.None);
+
+        try
+        {
+            // Assert
+            Assert.False(executionEngine.HasAnyHandler);
+        }
+        finally
+        {
+            await pipeline.Queue.StopAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// ハンドラに渡した停止トークンは、登録役と投影キューの StopAsync の後も取り消されず、登録役の StoppedAsync で初めて取り消されることを確認する
+    /// （動いている Checkpoint の保存を、投影キューのドレインより先に打ち切らないため）。
+    /// </summary>
+    [Fact]
+    public async Task EngineHandlerRegistration_HandlerToken_IsCancelledOnlyAfterStopped()
+    {
+        // Arrange
+        var executionEngine = new FakeExecutionEngine();
+        var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
+        await using var serviceProvider = BuildServiceProvider(executionService);
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        {
+            MaxGlobalQueueSize = 10,
+            ProjectionFlushDebounceMs = 0,
+            MaxRetryAttempts = 3,
+            RetryBaseDelayMs = 0,
+            RetryMaxDelayMs = 0
+        });
+        await pipeline.StartAsync(CancellationToken.None);
+        await executionEngine.EmitNodeCompletedAsync(Guid.NewGuid());
+        var handlerToken = Assert.NotNull(executionService.LastKeepLoadedToken);
+
+        // Act
+        await pipeline.Registrar.StopAsync(CancellationToken.None);
+        await pipeline.Queue.StopAsync(CancellationToken.None);
+        var cancelledBeforeStopped = handlerToken.IsCancellationRequested;
+        await pipeline.Registrar.StoppedAsync(CancellationToken.None);
+
+        // Assert
+        Assert.False(cancelledBeforeStopped);
+        Assert.True(handlerToken.IsCancellationRequested);
+    }
+
+    /// <summary>
+    /// 登録役の StopAsync でハンドラが外れ、その後の通知は投影の更新を積まないことを確認する。
+    /// </summary>
+    [Fact]
+    public async Task EngineHandlerRegistration_StopAsync_UnregistersEngineHandlers()
+    {
+        // Arrange
+        var executionEngine = new FakeExecutionEngine();
+        var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
+        await using var serviceProvider = BuildServiceProvider(executionService);
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        {
+            MaxGlobalQueueSize = 10,
+            ProjectionFlushDebounceMs = 0,
+            MaxRetryAttempts = 3,
+            RetryBaseDelayMs = 0,
+            RetryMaxDelayMs = 0
+        });
+        await pipeline.StartAsync(CancellationToken.None);
+
+        // Act
+        await pipeline.Registrar.StopAsync(CancellationToken.None);
+        await executionEngine.EmitNodeCompletedAsync(Guid.NewGuid());
+
+        // Assert
+        Assert.False(executionEngine.HasAnyHandler);
+        Assert.Equal(0, executionService.UpdateProjectionCallCount);
+        await pipeline.Queue.StopAsync(CancellationToken.None);
+        await pipeline.Registrar.StoppedAsync(CancellationToken.None);
     }
 
     /// <summary>
@@ -663,7 +773,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -671,11 +781,11 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
-        queue.Dispose();
+        await pipeline.StartAsync(CancellationToken.None);
+        pipeline.Dispose();
 
         // Act
-        var exception = await Record.ExceptionAsync(() => queue.StopAsync(CancellationToken.None));
+        var exception = await Record.ExceptionAsync(() => pipeline.StopAsync(CancellationToken.None));
 
         // Assert
         Assert.Null(exception);
@@ -695,7 +805,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new BlockFirstProjectionUpdateExecutionService();
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 1,
             ProjectionFlushDebounceMs = 0,
@@ -703,7 +813,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -723,9 +833,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             await thirdEnqueue;
 
             using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await queue.DrainAsync(executionIdFirst, drainTimeout.Token);
-            await queue.DrainAsync(executionIdSecond, drainTimeout.Token);
-            await queue.DrainAsync(executionIdThird, drainTimeout.Token);
+            await pipeline.DrainAsync(executionIdFirst, drainTimeout.Token);
+            await pipeline.DrainAsync(executionIdSecond, drainTimeout.Token);
+            await pipeline.DrainAsync(executionIdThird, drainTimeout.Token);
 
             // Assert
             Assert.True(executionService.UpdateProjectionCallCount >= 3);
@@ -733,7 +843,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         finally
         {
             executionService.ReleaseFirstUpdate();
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -747,7 +857,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -755,7 +865,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -767,7 +877,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -779,7 +889,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionEngine = new FakeExecutionEngine();
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         await using var serviceProvider = BuildServiceProvider(executionService);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -787,7 +897,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -799,7 +909,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -816,7 +926,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             executionService,
             new TenantContextAccessor(),
             platform);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -824,7 +934,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -836,7 +946,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -850,7 +960,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         var forkHandler = new RecordingForkExpansionHostHandler();
         await using var serviceProvider = BuildServiceProvider(executionService, forkHandler: forkHandler);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -858,7 +968,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -876,7 +986,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -889,7 +999,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
         var forkHandler = new RecordingForkExpansionHostHandler();
         await using var serviceProvider = BuildServiceProvider(executionService, forkHandler: forkHandler);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -897,7 +1007,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -915,7 +1025,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -934,7 +1044,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             new TenantContextAccessor(),
             platform,
             forkHandler);
-        var queue = BuildQueueService(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
+        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
         {
             MaxGlobalQueueSize = 10,
             ProjectionFlushDebounceMs = 0,
@@ -942,7 +1052,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             RetryBaseDelayMs = 0,
             RetryMaxDelayMs = 0
         });
-        await queue.StartAsync(CancellationToken.None);
+        await pipeline.StartAsync(CancellationToken.None);
 
         try
         {
@@ -960,7 +1070,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
         finally
         {
-            await queue.StopAsync(CancellationToken.None);
+            await pipeline.StopAsync(CancellationToken.None);
         }
     }
 
@@ -1062,15 +1172,55 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         return services.BuildServiceProvider();
     }
 
-    private static ExecutionProjectionUpdateQueueService BuildQueueService(
+    private static ProjectionPipeline BuildPipeline(
         IExecutionEngine executionEngine,
         ServiceProvider serviceProvider,
         ExecutionProjectionQueueOptions options)
     {
-        return new ExecutionProjectionUpdateQueueService(
-            serviceProvider.GetRequiredService<IServiceScopeFactory>(),
-            executionEngine,
+        var scopeFactory = serviceProvider.GetRequiredService<IServiceScopeFactory>();
+        var queue = new ExecutionProjectionUpdateQueueService(
+            scopeFactory,
             Options.Create(options),
             NullLogger<ExecutionProjectionUpdateQueueService>.Instance);
+        var registrar = new EngineHandlerRegistrationService(
+            scopeFactory,
+            executionEngine,
+            queue,
+            NullLogger<EngineHandlerRegistrationService>.Instance);
+        return new ProjectionPipeline(queue, registrar);
+    }
+
+    /// <summary>
+    /// 投影キューと登録役を、ホストと同じ順で起動・停止する組。
+    /// 起動は投影キュー → 登録役、停止は登録役 → 投影キュー → 登録役の停止後の処理（ハンドラの停止トークンの取り消し）。
+    /// </summary>
+    private sealed class ProjectionPipeline(
+        ExecutionProjectionUpdateQueueService projectionQueue,
+        EngineHandlerRegistrationService handlerRegistration) : IDisposable
+    {
+        public ExecutionProjectionUpdateQueueService Queue => projectionQueue;
+
+        public EngineHandlerRegistrationService Registrar => handlerRegistration;
+
+        public async Task StartAsync(CancellationToken ct)
+        {
+            await projectionQueue.StartAsync(ct);
+            await handlerRegistration.StartAsync(ct);
+        }
+
+        public async Task StopAsync(CancellationToken ct)
+        {
+            await handlerRegistration.StopAsync(ct);
+            await projectionQueue.StopAsync(ct);
+            await handlerRegistration.StoppedAsync(ct);
+        }
+
+        public Task DrainAsync(Guid executionId, CancellationToken ct) => projectionQueue.DrainAsync(executionId, ct);
+
+        public void Dispose()
+        {
+            handlerRegistration.Dispose();
+            projectionQueue.Dispose();
+        }
     }
 }
