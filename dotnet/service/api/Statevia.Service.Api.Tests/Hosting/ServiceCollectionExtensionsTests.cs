@@ -7,11 +7,13 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Statevia.Service.Api.Contracts;
 using Statevia.Service.Api.Hosting;
+using Statevia.Service.Api.Tests.Infrastructure;
 using System.Text.Json;
 
 namespace Statevia.Service.Api.Tests.Hosting;
 
 /// <summary><see cref="ServiceCollectionExtensions"/> の DI 登録テスト。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class ServiceCollectionExtensionsTests
 {
     /// <summary>Service API の主要サービスが登録される。</summary>

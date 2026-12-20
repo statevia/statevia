@@ -1,8 +1,10 @@
 using Microsoft.Extensions.Configuration;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Hosting;
 
 /// <summary><see cref="DatabaseConnection"/> の接続文字列解決テスト。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class DatabaseConnectionTests
 {
     /// <summary>設定の DefaultConnection を使う。</summary>

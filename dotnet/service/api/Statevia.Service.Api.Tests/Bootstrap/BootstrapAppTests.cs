@@ -6,6 +6,7 @@ using Statevia.Service.Api.Tests.Infrastructure;
 namespace Statevia.Service.Api.Tests.Bootstrap;
 
 /// <summary><see cref="BootstrapApp"/> の検証。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class BootstrapAppTests : IDisposable
 {
     private readonly TextWriter _originalOut;

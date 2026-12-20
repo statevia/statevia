@@ -1,8 +1,10 @@
 using Statevia.Infrastructure.Persistence;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Persistence;
 
 /// <summary><see cref="DesignTimeDbContextFactory"/> の検証。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class DesignTimeDbContextFactoryTests
 {
     /// <summary>EF CLI 用ファクトリが DbContext を生成する。</summary>
