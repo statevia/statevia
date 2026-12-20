@@ -1,9 +1,11 @@
 using Microsoft.Extensions.Options;
 using Statevia.Infrastructure.Notification.Configuration;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Infrastructure;
 
 /// <summary><see cref="EnvironmentSmtpConnectionSettingsProvider"/> の解決テスト。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class EnvironmentSmtpConnectionSettingsProviderTests
 {
     /// <summary>appsettings の Smtp セクションから接続設定を解決する。</summary>

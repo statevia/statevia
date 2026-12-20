@@ -1,8 +1,10 @@
 using Statevia.Service.Api.Bootstrap;
+using Statevia.Service.Api.Tests.Infrastructure;
 
 namespace Statevia.Service.Api.Tests.Bootstrap;
 
 /// <summary><see cref="BootstrapConfiguration"/> の検証。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class BootstrapConfigurationTests : IDisposable
 {
     private readonly string _tempDir;

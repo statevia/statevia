@@ -14,11 +14,13 @@ using Statevia.Infrastructure.Actions.Grpc.Contracts;
 using Statevia.Service.Api.Application.Actions.Catalog;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Application.Actions.Visibility;
+using Statevia.Service.Api.Tests.Infrastructure;
 using ActionHostOptions = ActionHost::Statevia.Service.ActionHost.ActionHostOptions;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 
 /// <summary>Service API と Action Host の OutOfProcess 統合テスト。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class OutOfProcessExecutionIntegrationTests : IAsyncLifetime
 {
     private readonly string _modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");

@@ -5,11 +5,13 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Hosting;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Service.Api.Application.Actions.Execution;
+using Statevia.Service.Api.Tests.Infrastructure;
 using ActionHostOptions = ActionHost::Statevia.Service.ActionHost.ActionHostOptions;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 
 /// <summary><see cref="GrpcEphemeralActionHostExecutor"/> の統合テスト（in-memory Action Host）。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
 {
     private readonly string _modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");

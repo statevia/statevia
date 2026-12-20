@@ -16,6 +16,7 @@ using Statevia.Service.Api.Tests.Infrastructure.Security;
 namespace Statevia.Service.Api.Tests.Services;
 
 /// <summary>テナント Action バインディングの保存、非返却、解決。</summary>
+[Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed partial class TenantActionBindingTests
 {
     private const string SecretValue = "binding-secret-value-9f3a";
