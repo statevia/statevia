@@ -7,7 +7,7 @@ namespace Statevia.Service.Api.Services;
 /// <para>待機の保存の後、投影の前にプロセスが止まった実行や、投影の書き込みに失敗した実行を拾う。投影の再試行の仕組みはこれだけにする。</para>
 /// <para>投影キューを持つすべてのプロセス（Service API と Worker）で動く。複数のプロセスが同じ実行を積んでも、
 /// グラフを書く条件（世代と保存の連番）で、書くのは 1 回になる。</para>
-/// <para>対象は、終端でなく、持ち主の Worker がいない実行だけ（<see cref="IExecutionGraphProjectionRepository.ListLaggingExecutionIdsAsync"/>）。</para>
+/// <para>対象は、持ち主の Worker がいない実行だけ（<see cref="IExecutionGraphProjectionRepository.ListLaggingExecutionIdsAsync"/>）。</para>
 /// </remarks>
 /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
 /// <param name="queue">積む先の投影キュー。</param>

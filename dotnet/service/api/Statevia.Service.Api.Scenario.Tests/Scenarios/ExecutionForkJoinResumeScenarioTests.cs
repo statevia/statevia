@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Statevia.Core.Application.Contracts.Services;
 using Statevia.Service.Api.Scenario.Tests.Infrastructure;
 using Xunit.Abstractions;
 
@@ -72,6 +73,45 @@ public sealed class ExecutionForkJoinResumeScenarioTests : ScenarioTestBase
             "status=COMPLETED");
         Assert.Contains(settled.Nodes, node => node.NodeName == JoinStateName && node.Fact == JoinedFact);
         Assert.Equal(0, await WaitForNoOutstandingWorkItemsAsync(started.ResourceId));
+    }
+
+    /// <summary>
+    /// 終端のグラフの投影が失敗し続けても、子の終端が親へ届いて合流し、親も終端になる。終端の Checkpoint は残り、
+    /// 投影が動けるようになったら最後のグラフを書いて消える。
+    /// </summary>
+    [SkippableFact]
+    public async Task TerminalRecording_WhenProjectionKeepsFailing_StillCompletesChildrenAndParent()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        using var arrangement = await ArrangeAsync(ForkTwoWaitsWorkflow);
+        var started = await StartAsync(arrangement);
+        await ExecutionSettleProbe.WaitUntilAsync(
+            arrangement.Client, started.DisplayId, snapshot => snapshot.Waits.Count == 2, "子の待機が 2 件");
+        Guid[] family = [started.ResourceId, .. await ReadChildExecutionIdsAsync(started.ResourceId)];
+        IReadOnlyList<(string Status, bool HasCheckpoint)> whileFailing;
+
+        // Act
+        await using (await FailTerminalGraphWritesAsync(family))
+        {
+            await PublishEventAsync(arrangement, started.DisplayId, "GoA");
+            await PublishEventAsync(arrangement, started.DisplayId, "GoB");
+            await ExecutionSettleProbe.WaitUntilAsync(
+                arrangement.Client, started.DisplayId, snapshot => snapshot.Status == CompletedStatus, "status=COMPLETED");
+            Assert.Equal(0, await WaitForNoOutstandingWorkItemsAsync(started.ResourceId));
+            whileFailing = await ReadTerminalStateAsync(family);
+        }
+
+        await ProjectAsync(family);
+
+        // Assert
+        Assert.Equal(3, family.Length);
+        Assert.All(whileFailing, state => Assert.Equal((ExecutionProjectionStatuses.Completed, true), state));
+        Assert.All(
+            await ReadTerminalStateAsync(family),
+            state => Assert.Equal((ExecutionProjectionStatuses.Completed, false), state));
+        var settled = await ExecutionSettleProbe.ObserveAsync(arrangement.Client, started.DisplayId);
+        Assert.Contains(settled.Nodes, node => node.NodeName == JoinStateName && node.Fact == JoinedFact);
     }
 
     /// <summary>
@@ -177,6 +217,75 @@ public sealed class ExecutionForkJoinResumeScenarioTests : ScenarioTestBase
               Completed:
                 end: true
         """;
+
+    /// <summary>破棄するまで、指定した実行の終端の後のグラフの書き込みを、DB のトリガーで失敗させる。</summary>
+    private async Task<IAsyncDisposable> FailTerminalGraphWritesAsync(IReadOnlyList<Guid> executionIds)
+    {
+        var name = $"fail_terminal_graph_{Guid.NewGuid():N}";
+        var ids = string.Join(", ", executionIds.Select(id => $"'{id:D}'"));
+        await ExecuteSqlAsync($"""
+            CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.execution_id IN ({ids}) AND EXISTS (
+                SELECT 1 FROM executions e WHERE e.execution_id = NEW.execution_id AND e.status <> 'Running') THEN
+                RAISE EXCEPTION 'injected projection failure';
+              END IF;
+              RETURN NEW;
+            END $$;
+            CREATE TRIGGER {name} BEFORE UPDATE ON execution_graph_snapshots FOR EACH ROW EXECUTE FUNCTION {name}();
+            """);
+        return new SqlCleanup(() => ExecuteSqlAsync($"DROP FUNCTION {name}() CASCADE"));
+    }
+
+    private async Task ExecuteSqlAsync(string sql)
+    {
+        await using var context = CreateDbContext();
+        await context.Database.ExecuteSqlRawAsync(sql);
+    }
+
+    private async Task<IReadOnlyList<Guid>> ReadChildExecutionIdsAsync(Guid parentExecutionId)
+    {
+        await using var context = CreateDbContext();
+        return await context.ExecutionBranches
+            .IgnoreQueryFilters()
+            .Where(row => row.ParentExecutionId == parentExecutionId)
+            .Select(row => row.ExecutionId)
+            .ToListAsync();
+    }
+
+    private async Task<IReadOnlyList<(string Status, bool HasCheckpoint)>> ReadTerminalStateAsync(IReadOnlyList<Guid> executionIds)
+    {
+        await using var context = CreateDbContext();
+        var states = await context.Executions
+            .IgnoreQueryFilters()
+            .Where(row => executionIds.Contains(row.ExecutionId))
+            .Select(row => new
+            {
+                row.Status,
+                HasCheckpoint = context.ExecutionCheckpoints.Any(c => c.ExecutionId == row.ExecutionId)
+            })
+            .ToListAsync();
+        return [.. states.Select(state => (state.Status, state.HasCheckpoint))];
+    }
+
+    /// <summary>失敗の後の待ち時間を待たずに、投影をもう一度動かす。</summary>
+    private async Task ProjectAsync(IReadOnlyList<Guid> executionIds)
+    {
+        using var scope = Fixture.Factory!.Services.CreateScope();
+        var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
+        foreach (var executionId in executionIds)
+            await executions.UpdateProjectionAsync(executionId, CancellationToken.None);
+    }
+
+    private CoreDbContext CreateDbContext() =>
+        new(new DbContextOptionsBuilder<CoreDbContext>().UseNpgsql(Fixture.ConnectionString).Options);
+
+    /// <summary>破棄のときに後始末の SQL を流す。</summary>
+    private sealed class SqlCleanup(Func<Task> cleanup) : IAsyncDisposable
+    {
+        /// <inheritdoc />
+        public ValueTask DisposeAsync() => new(cleanup());
+    }
 
     /// <summary>
     /// 親の投影のグラフに、分岐より後の時刻で Joined の Join ノードを足す。

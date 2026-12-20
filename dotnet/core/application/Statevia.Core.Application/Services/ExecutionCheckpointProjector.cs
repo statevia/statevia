@@ -7,7 +7,8 @@ namespace Statevia.Core.Application.Services;
 /// Engine に載っていない実行のグラフを、保存済みの Checkpoint から作って反映する投影。
 /// </summary>
 /// <remarks>
-/// <para>待機の保存の後の投影と、遅れた実行の追いつきが使う。グラフだけを書き、実行の状態・待機・Checkpoint・所有は変えない。</para>
+/// <para>待機の保存の後の投影と、遅れた実行の追いつきが使う。グラフだけを書き、実行の状態・待機・所有は変えない。
+/// 終端の実行なら、最後のグラフを書いた同じトランザクションで、要らなくなった Checkpoint の行を消す。</para>
 /// <para>持ち主がいる実行は扱わない。その Worker の Engine のほうが、保存済みの Checkpoint より新しいため。
 /// lease が切れていても同じ。止まった Worker の分は、所有の回復が持ち主を外してから対象になる。止まっていなければ、同じ世代のまま lease を延ばして続ける。
 /// 読んだ後に別の Worker が獲得しても、その Worker がグラフを書いていれば世代の条件で書かない。</para>
@@ -37,8 +38,11 @@ internal sealed class ExecutionCheckpointProjector(
 
                 var graphJson = BuildGraphJson(document);
                 var source = new ExecutionGraphSource(document.OwnerGeneration, document.CheckpointSeq);
-                if (await graphs.TryWriteGraphFromCheckpointAsync(uow, executionId, graphJson, source, innerCt).ConfigureAwait(false))
-                    logger.ProjectedGraphFromCheckpoint(executionId, document.CheckpointSeq);
+                if (!await graphs.TryWriteGraphFromCheckpointAsync(uow, executionId, graphJson, source, innerCt).ConfigureAwait(false))
+                    return;
+
+                await checkpointStore.TryDeleteProjectedTerminalAsync(uow, executionId, source, innerCt).ConfigureAwait(false);
+                logger.ProjectedGraphFromCheckpoint(executionId, document.CheckpointSeq);
             },
             ct);
 

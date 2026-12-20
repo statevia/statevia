@@ -72,6 +72,62 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         Assert.Equal(expected.GraphJson, actual.GraphJson);
     }
 
+    /// <summary>
+    /// 終端の記録の直後に止まって、終端の Checkpoint が残りグラフが古い実行を、追いつきが最後のグラフに仕上げ、Checkpoint の行を消す。
+    /// </summary>
+    [SkippableFact]
+    public async Task CatchUp_WhenTerminalRecordedWithoutProjection_WritesGraphAndDeletesCheckpoint()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await StartParkedExecutionAsync();
+        var expected = await WaitUntilProjectedAsync(executionId);
+        await RewindProjectionAsync(executionId);
+        await using (var db = CreateDbContext())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE executions SET status = 'Completed' WHERE execution_id = {executionId}");
+        }
+
+        // Act
+        await RunCatchUpAsync();
+        var queue = Fixture.Factory!.Services.GetRequiredService<ExecutionProjectionUpdateQueueService>();
+        using var timeout = new CancellationTokenSource(StepTimeout);
+        await queue.DrainAsync(executionId, timeout.Token);
+
+        // Assert
+        await using var verify = CreateDbContext();
+        Assert.Equal(expected.GraphJson, (await ReadSnapshotAsync(executionId)).GraphJson);
+        Assert.False(await verify.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId));
+    }
+
+    /// <summary>
+    /// 所有を手放すとき、終端の実行のグラフが保存に遅れていれば Checkpoint を残し、投影がグラフを書いてから消す。
+    /// </summary>
+    [SkippableFact]
+    public async Task ReleaseOwnership_WhenTerminalGraphLags_KeepsCheckpointUntilProjected()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await StartProjectedExecutionAsync();
+        await using var uow = await BeginAsync();
+        await SetCheckpointStateAsync(
+            uow.GetDb(), executionId, "Cancelled", TimeSpan.FromMinutes(5), TimeSpan.Zero, projectedSeq: 1);
+        var store = new PostgresExecutionCheckpointStore();
+        var projected = new ExecutionGraphSource(1, 2);
+
+        // Act
+        var deletedWhileOwned = await store.TryDeleteProjectedTerminalAsync(uow, executionId, projected, CancellationToken.None);
+        var released = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 1, CancellationToken.None);
+        var kept = await uow.GetDb().ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId);
+        var written = await NewGraphRepository().TryWriteGraphFromCheckpointAsync(
+            uow, executionId, StaleGraphJson, projected, CancellationToken.None);
+        var deleted = await store.TryDeleteProjectedTerminalAsync(uow, executionId, projected, CancellationToken.None);
+
+        // Assert
+        Assert.Equal((false, true, true, true, true), (deletedWhileOwned, released, kept, written, deleted));
+    }
+
     /// <summary>投影の進みは、投影が追いついた実行で真、反映済みの連番が遅れた実行で偽になる（SSE と <c>graphUpToDate</c> の判定）。</summary>
     [SkippableFact]
     public async Task Progress_ReportsWhetherGraphCaughtUpWithCheckpoint()
@@ -124,9 +180,9 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         Assert.Equal(StaleGraphJson, (await ReadSnapshotAsync(brokenId)).GraphJson);
     }
 
-    /// <summary>遅れの検索は、持ち主のいる実行（lease 切れを含む）・終端の実行・更新したばかりの実行・追いついた実行・グラフの世代のほうが新しい実行を返さず、持ち主の無い実行だけを返す。</summary>
+    /// <summary>遅れの検索は、持ち主の無い実行を、終端でも返す。持ち主のいる実行（lease 切れを含む）・更新したばかりの実行・追いついた実行・グラフの世代のほうが新しい実行は返さない。</summary>
     [SkippableFact]
-    public async Task ListLagging_ReturnsOnlyIdleNonTerminalLaggingExecutions()
+    public async Task ListLagging_ReturnsOnlyIdleLaggingExecutions()
     {
         // Arrange
         SkipIfDockerUnavailable();
@@ -163,7 +219,7 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
 
         // Assert
         Guid[] seeded = [unownedId, expiredId, ownedId, terminalId, recentId, caughtUpId, excludedId, newerGraphId];
-        Assert.Equal([unownedId], ids.Intersect(seeded));
+        Assert.Equal(new[] { unownedId, terminalId }.Order(), ids.Intersect(seeded).Order());
     }
 
     /// <summary>

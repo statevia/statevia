@@ -62,5 +62,22 @@ public sealed class ExecutionOwnershipTracker
     /// <param name="executionId">Execution ID。登録が無ければ何もしない。</param>
     public void Clear(Guid executionId) => _sessions.TryRemove(executionId, out _);
 
+    /// <summary>控えた世代の所有だけを消す。</summary>
+    /// <remarks>
+    /// DB の所有を手放してからここで消すまでの間に、同じ Worker の別の work item が所有を取り直すことがある。
+    /// 世代を見ずに消すと、その所有まで消え、以後の処理が所有なしの経路に入って Checkpoint を失う。
+    /// </remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ownerGeneration">手放した所有の世代。</param>
+    /// <returns>別の世代の所有が残っていれば <see langword="false"/>。消したか、もともと無ければ <see langword="true"/>。</returns>
+    public bool TryClear(Guid executionId, long ownerGeneration)
+    {
+        if (!_sessions.TryGetValue(executionId, out var session))
+            return true;
+
+        return session.OwnerGeneration == ownerGeneration
+            && _sessions.TryRemove(new KeyValuePair<Guid, OwnedSession>(executionId, session));
+    }
+
     private sealed record OwnedSession(string WorkerId, long OwnerGeneration, long CheckpointSeq);
 }

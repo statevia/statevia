@@ -1,8 +1,5 @@
 using Microsoft.Extensions.Logging;
-using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
-using Statevia.Core.Engine.Engine;
-using System.Text.Json;
 
 namespace Statevia.Core.Application.Services;
 
@@ -21,10 +18,9 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="ownership">Worker 所有トラッカー（投影後 Unload 判定）。</param>
-/// <param name="terminalWriteGuard">終端を書く前の確かめ。</param>
+/// <param name="terminalRecorder">Engine が終端に着いていたときの終端の記録。</param>
 /// <param name="checkpointProjector">Engine に載っていない実行のグラフを、保存済みの Checkpoint から作る投影。</param>
 /// <param name="projectionUpdateQueue">投影更新キュー。未注入時は no-op。</param>
-/// <param name="forkChildCoordinator">子終端通知（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -38,10 +34,9 @@ internal sealed class ExecutionProjectionOrchestrator(
     ICoreTransactionExecutor executor,
     ILogger<ExecutionProjectionOrchestrator> logger,
     ExecutionOwnershipTracker ownership,
-    ExecutionTerminalWriteGuard terminalWriteGuard,
+    ExecutionTerminalRecorder terminalRecorder,
     ExecutionCheckpointProjector checkpointProjector,
-    IExecutionProjectionUpdateQueue? projectionUpdateQueue = null,
-    IForkChildExecutionCoordinator? forkChildCoordinator = null)
+    IExecutionProjectionUpdateQueue? projectionUpdateQueue = null)
 {
     private readonly IExecutionProjectionUpdateQueue _projectionUpdateQueue =
         projectionUpdateQueue ?? NoopExecutionProjectionUpdateQueue.Instance;
@@ -224,33 +219,24 @@ internal sealed class ExecutionProjectionOrchestrator(
     }
 
     /// <summary>
-    /// Engine 状態を executions / operational へ投影し、必要なら Unload と子終端通知を行う。Engine に載っていなければ、保存済みの Checkpoint からグラフだけを作る。
+    /// 動いている Engine の途中の進みを投影する。Engine に載っていなければ、保存済みの Checkpoint からグラフだけを作る。
     /// </summary>
     /// <remarks>
-    /// <para>書く状態が終端で、このプロセスが所有を持つときだけ、トランザクションの最初で終端の前の確かめ（<see cref="ExecutionTerminalWriteGuard"/>）をする。
-    /// 所有を失っていれば <see cref="Contracts.ExecutionOwnershipLostException"/> になり、何も書かない（新しい持ち主の Checkpoint も消さない）。
-    /// 終端の後始末まで済んでいれば、何も書かずに Engine を降ろす。同じ所有の間に Cancel が先に同じ終端を書いていれば、グラフを書いて Checkpoint を消す。
-    /// 違う終端が先に書かれていれば（合流の失敗の <c>Failed</c> など）、状態は書き換えず、Checkpoint だけを消す。</para>
-    /// <para>何も書かなかったときは、DB に書かれた終端を親へ知らせる。Engine の終端と違えば、Engine の output などは渡さない。</para>
-    /// <para>書く状態が終端なら、書かなかったときも、分岐の子の終端を親へ知らせる。再開の記録など、知らせない経路が先に終端と Checkpoint の削除をコミットしていることがあるため。
-    /// 知らせるのが重なっても、合流は 1 回しか進まない。</para>
-    /// <para>所有を持たないときと、終端でない状態を書くときは確かめない。</para>
+    /// Engine が終端に着いていれば何もしない。終端は、所有を持つ Worker のセッションが記録し（<see cref="ExecutionTerminalRecorder"/>）、
+    /// Engine を降ろした後に、保存した終端の Checkpoint からの投影を積む。親への通知も終端の記録が行う。
     /// </remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="shouldDiscardRuntimeCheckpointAsync">checkpoint 破棄候補判定。</param>
-    /// <param name="discardOrRefreshRuntimeCheckpointAsync">破棄または所有中 refresh。書いた status を渡す。</param>
     /// <param name="upsertRuntimeCheckpointAsync">runtime checkpoint upsert。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
     public async Task UpdateProjectionAsync(
         Guid executionId,
         Func<Guid, string, string, CancellationToken, Task<bool>> shouldDiscardRuntimeCheckpointAsync,
-        Func<ICoreUnitOfWork, Guid, string, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
         Func<ICoreUnitOfWork, string, Guid, CancellationToken, Task<bool>> upsertRuntimeCheckpointAsync,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(shouldDiscardRuntimeCheckpointAsync);
-        ArgumentNullException.ThrowIfNull(discardOrRefreshRuntimeCheckpointAsync);
         ArgumentNullException.ThrowIfNull(upsertRuntimeCheckpointAsync);
 
         var graphSource = GetGraphSourceOrNull(executionId);
@@ -261,95 +247,49 @@ internal sealed class ExecutionProjectionOrchestrator(
             return;
         }
 
-        var engineExecutionId = executionId.ToString();
-        // 終端を書くときは、所有の世代を控えて、トランザクションの最初で確かめる（所有が無ければ確かめずに現行どおり書く）。
-        var ownerGeneration = ExecutionProjectionStatuses.IsTerminal(status)
-            ? ownership.GetGenerationOrNull(executionId)
-            : null;
-        var (shouldUnloadAfterProjection, terminalStatusToNotify) = await executor.ExecuteReadCommittedAsync(
-            async (uow, innerCt) =>
-            {
-                var check = ownerGeneration is { } heldGeneration
-                    ? await terminalWriteGuard.TryCheckAsync(uow, executionId, heldGeneration, innerCt).ConfigureAwait(false)
-                    : null;
-                switch (check?.Decision)
-                {
-                    // 終端の後始末まで済んでいる。何も書かずに Engine を降ろし、親には DB に書かれた終端を知らせる。
-                    case ExecutionTerminalWriteDecision.AlreadyTerminalReleased:
-                        return (Unload: true, NotifyStatus: check.Value.Status);
-                    // 同じ所有の間に別の経路が違う終端を書いた。終端の書き込みは終端も上書きするので、状態は書かず、Checkpoint の後始末だけをする。
-                    // 同じ終端なら（Cancel が先に Cancelled を書いた）、下の書き込みでグラフを Engine に合わせて Checkpoint を消す。
-                    case ExecutionTerminalWriteDecision.AlreadyTerminalOwned
-                        when !string.Equals(check.Value.Status, status, StringComparison.Ordinal):
-                        await discardOrRefreshRuntimeCheckpointAsync(uow, executionId, check.Value.Status, innerCt)
-                            .ConfigureAwait(false);
-                        return (Unload: true, NotifyStatus: check.Value.Status);
-                }
+        if (ExecutionProjectionStatuses.IsTerminal(status))
+            return;
 
-                var unload = await WriteProjectionAndCheckpointAsync(
-                        uow,
-                        executionId,
-                        status,
-                        graphJson,
-                        graphSource,
-                        shouldDiscardRuntimeCheckpointAsync,
-                        discardOrRefreshRuntimeCheckpointAsync,
-                        upsertRuntimeCheckpointAsync,
-                        innerCt)
-                    .ConfigureAwait(false);
-                return (Unload: unload, NotifyStatus: ExecutionProjectionStatuses.IsTerminal(status) ? status : null);
-            },
+        var shouldUnload = await executor.ExecuteReadCommittedAsync(
+            (uow, innerCt) => WriteProgressAndCheckpointAsync(
+                uow,
+                executionId,
+                status,
+                graphJson,
+                graphSource,
+                shouldDiscardRuntimeCheckpointAsync,
+                upsertRuntimeCheckpointAsync,
+                innerCt),
             ct).ConfigureAwait(false);
-
-        // Unload の前に取る。降ろした後は Engine から読めない。
-        // Engine の終端と DB の終端が違うとき（別の経路が先に終端を書いた）は、Engine の文脈を親へ渡さない。
-        var (childTerminalOutputJson, childTerminalStatesJson, childTerminalVarsJson) =
-            string.Equals(terminalStatusToNotify, status, StringComparison.Ordinal)
-                ? CaptureChildTerminalContextJson(engineExecutionId, status)
-                : (null, null, null);
-
-        if (shouldUnloadAfterProjection)
+        if (shouldUnload)
         {
-            engine.Unload(engineExecutionId);
+            engine.Unload(executionId.ToString());
             logger.CheckpointUnloadedAfterProjectionSync(executionId);
-        }
-
-        if (terminalStatusToNotify is not null && forkChildCoordinator is not null)
-        {
-            await forkChildCoordinator
-                .NotifyChildTerminalAsync(
-                    executionId,
-                    terminalStatusToNotify,
-                    childTerminalOutputJson,
-                    childTerminalStatesJson,
-                    childTerminalVarsJson,
-                    ct)
-                .ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// 実行の状態とグラフを書く。終端を書くときにこのプロセスが所有を持てば、先に終端の前の確かめをし、既に終端なら書かない。
+    /// 途中の進み（実行の状態とグラフ）を書く。Engine が先に終端へ着いていれば、代わりに終端を記録する。
     /// </summary>
     /// <remarks>
-    /// <para>Start と再開の記録は、Engine から作った投影を書く。Engine が先に終端まで進むと、終端の状態を書くことになる。
-    /// そのときに同じ Worker の投影の更新が先に終端と Checkpoint の削除をコミットしていると、書いた後に所有を確かめて「行が無い」になり、
-    /// 所有を失ったと誤判定して、監査イベントと冪等の記録ごと戻していた。</para>
-    /// <para>終端を書く前に <see cref="ExecutionTerminalWriteGuard.CheckAsync"/> で実行の行と所有の行をロックし、
-    /// 「終端でない・一致」なら書き、「既に終端」なら書かずに <see langword="false"/> を返す。所有を失っていれば例外にする。
-    /// 終端でない状態を書くときと、所有を持たないときは、<see cref="WriteProjectionAsync"/> と同じ。</para>
+    /// <para>開始・再開・recovery・合流の記録が使う。<paramref name="status"/> が終端なら、<see cref="ExecutionTerminalRecorder.RecordIfActiveAsync"/> で
+    /// 実行の状態と終端の Checkpoint を同じトランザクションに書き、グラフは書かない。古い Checkpoint を残したまま終端にすると、
+    /// 追いつきが最後のグラフを古い内容で上書きするため。既に終端なら何も書かない。</para>
+    /// <para>確かめる世代は、呼び出し元が処理の前に控えた <paramref name="source"/> のもの。途中で所有を手放しても、確かめずに終端を書かない。
+    /// 所有を持たずに始めた経路（<paramref name="source"/> が null）は、<see cref="WriteProjectionAsync"/> と同じくグラフごと書く。</para>
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="tenantId">テナント ID。</param>
     /// <param name="status">書く投影 status。</param>
     /// <param name="graphJson">書く実行グラフ JSON。</param>
-    /// <param name="source">グラフの出どころ（<see cref="GetGraphSourceOrNull"/>）。所有を持たない経路と、DB のグラフをそのまま書く終端の経路は null。</param>
+    /// <param name="source">グラフの出どころ（<see cref="GetGraphSourceOrNull"/>）。所有を持たずに始めた経路は null。</param>
     /// <param name="nodeIdToClear">消す待機のノード ID（無ければ null）。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>状態を書いたとき <see langword="true"/>。既に終端で書かなかったとき <see langword="false"/>。</returns>
+    /// <returns>途中の進みを書いたとき <see langword="true"/>。終端を記録したか、既に終端だったとき <see langword="false"/>。
+    /// <see langword="false"/> なら、呼び出し元は待機と Checkpoint に触れない。</returns>
     /// <exception cref="ExecutionOwnershipLostException">終端を書く前の確かめで、所有を失っていたとき。</exception>
-    public async Task<bool> WriteProjectionUnderOwnershipAsync(
+    public async Task<bool> WriteProgressOrTerminalAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         Guid tenantId,
@@ -359,11 +299,9 @@ internal sealed class ExecutionProjectionOrchestrator(
         string? nodeIdToClear,
         CancellationToken ct)
     {
-        if (ExecutionProjectionStatuses.IsTerminal(status)
-            && ownership.GetGenerationOrNull(executionId) is { } generation
-            && (await terminalWriteGuard.CheckAsync(uow, executionId, generation, ct).ConfigureAwait(false)).Decision
-                is not ExecutionTerminalWriteDecision.WriteTerminal)
+        if (source is not null && ExecutionProjectionStatuses.IsTerminal(status))
         {
+            await terminalRecorder.RecordIfActiveAsync(uow, executionId, source.OwnerGeneration, ct).ConfigureAwait(false);
             return false;
         }
 
@@ -372,26 +310,24 @@ internal sealed class ExecutionProjectionOrchestrator(
     }
 
     /// <summary>
-    /// 投影の更新のトランザクションで、実行の状態とグラフを書き、Checkpoint を消すか保存する。
+    /// 投影の更新のトランザクションで、途中の進みを書き、保持する理由があれば Checkpoint を保存する。
     /// </summary>
     /// <returns>投影の後に Engine を降ろしてよいとき <see langword="true"/>。</returns>
-    private async Task<bool> WriteProjectionAndCheckpointAsync(
+    private async Task<bool> WriteProgressAndCheckpointAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
         string graphJson,
         ExecutionGraphSource? graphSource,
         Func<Guid, string, string, CancellationToken, Task<bool>> shouldDiscardRuntimeCheckpointAsync,
-        Func<ICoreUnitOfWork, Guid, string, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
         Func<ICoreUnitOfWork, string, Guid, CancellationToken, Task<bool>> upsertRuntimeCheckpointAsync,
-        CancellationToken innerCt)
+        CancellationToken ct)
     {
-        var engineExecutionId = executionId.ToString();
-        var execution = await executions.GetByExecutionIdAsync(uow, executionId, innerCt).ConfigureAwait(false);
+        var execution = await executions.GetByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
         if (execution is null)
             return false;
 
-        // 既に終端なら、遅れた Running は何も書かない。Engine の後始末は、終端を書いた側と Worker に任せる。
+        // 既に終端なら、遅れた Running は何も書かない。Engine の後始末は Worker のセッションに任せる。
         if (!await WriteProjectionAsync(
                     uow,
                     executionId,
@@ -400,75 +336,20 @@ internal sealed class ExecutionProjectionOrchestrator(
                     graphJson,
                     graphSource,
                     nodeIdToClear: null,
-                    innerCt)
+                    ct)
                 .ConfigureAwait(false))
         {
             return false;
         }
 
-        // durable Wait / 物理 Join 待ちが無い／終端なら checkpoint を削除する。
-        // ただし Worker 所有中は lease / fencing 行を消さない（Heartbeat が世代不一致で落ちる）。
-        // Unload / 終端 Delete は「書いた投影 status」が終端のときだけ。live snapshot がこの tx 中に終端しても、
-        // Running の graph を書いたあとに Engine を落とすと AwaitLocal が最終投影できない。
-        if (await shouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, innerCt)
-                .ConfigureAwait(false))
-        {
-            if (!ExecutionProjectionStatuses.IsTerminal(status))
-                return false;
+        // 保持する理由（durable な待機・物理 Join 待ち）が無ければ保存しない。所有の行（lease / fencing）は残す。
+        if (await shouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, ct).ConfigureAwait(false))
+            return false;
 
-            return await discardOrRefreshRuntimeCheckpointAsync(
-                    uow,
-                    executionId,
-                    status,
-                    innerCt)
-                .ConfigureAwait(false);
-        }
-
-        var upserted = await upsertRuntimeCheckpointAsync(uow, engineExecutionId, executionId, innerCt)
+        var upserted = await upsertRuntimeCheckpointAsync(uow, executionId.ToString(), executionId, ct)
             .ConfigureAwait(false);
         // 所有セッション中の Unload 境界は Worker（Await / EndOwnedSession）。投影からは落とさない。
         return upserted && !ownership.TryGet(executionId, out _, out _);
-    }
-
-    /// <summary>書いた status が終端のときだけ、<see cref="TryGetChildTerminalContextJson"/> で子の終端の文脈を取る。終端でなければ各要素 null。</summary>
-    private (string? OutputJson, string? StatesJson, string? VarsJson) CaptureChildTerminalContextJson(
-        string engineExecutionId,
-        string status) =>
-        ExecutionProjectionStatuses.IsTerminal(status)
-            ? TryGetChildTerminalContextJson(engineExecutionId)
-            : (null, null, null);
-
-    /// <summary>
-    /// ロード中 Engine から、子の終端 output と、子が書いた states / vars を JSON 文字列として取り出す。
-    /// </summary>
-    /// <remarks>
-    /// Fork 到達時に親から引き継いだだけの値は含めない。含めると Join で他の枝が書いた値を古い値で上書きし得る。
-    /// vars は <c>[{ "path": [...], "value": ... }]</c> の配列にする。
-    /// </remarks>
-    private (string? OutputJson, string? StatesJson, string? VarsJson) TryGetChildTerminalContextJson(
-        string engineExecutionId)
-    {
-        var checkpoint = engine.ExportCheckpoint(engineExecutionId);
-        if (checkpoint is null)
-            return (null, null, null);
-
-        var output = checkpoint.Context.WorkflowOutput;
-        string? outputJson = null;
-        if (output is not null
-            && output.Value.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
-        {
-            outputJson = output.Value.GetRawText();
-        }
-
-        var writes = WorkflowExecutionContext.ExportBranchWrites(checkpoint.Context);
-        string? statesJson = writes.States is { Count: > 0 }
-            ? JsonSerializer.Serialize(writes.States, JsonSerializerProfiles.CamelCase)
-            : null;
-        string? varsJson = writes.VarWrites is { Count: > 0 }
-            ? JsonSerializer.Serialize(writes.VarWrites, JsonSerializerProfiles.CamelCase)
-            : null;
-
-        return (outputJson, statesJson, varsJson);
     }
 
     private sealed class NoopExecutionProjectionUpdateQueue : IExecutionProjectionUpdateQueue

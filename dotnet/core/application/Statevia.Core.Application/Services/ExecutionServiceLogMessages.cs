@@ -623,4 +623,39 @@ internal static partial class ExecutionServiceLogMessages
         Level = LogLevel.Information,
         Message = "Skipped unstarted cancel because the execution is no longer unstarted. ExecutionId={executionId} TenantId={tenantId}")]
     public static partial void UnstartedCancelNoLongerUnstarted(this ILogger logger, Guid executionId, Guid tenantId);
+
+    /// <summary>
+    /// 所有を手放した後に Engine が終端に着いていたので、終端を書かずに Engine から降ろしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 30034,
+        Level = LogLevel.Warning,
+        Message = "Unloaded a terminal engine without recording it because the worker no longer holds ownership. ExecutionId={executionId}")]
+    public static partial void UnloadedUnownedTerminalEngine(this ILogger logger, Guid executionId);
+
+    /// <summary>
+    /// 終端を記録するときに、取り消しに応じない Action のノードが残っていたので、未完了のまま記録することを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="elapsedMs">待った時間（ミリ秒）。</param>
+    [LoggerMessage(
+        EventId = 30035,
+        Level = LogLevel.Warning,
+        Message = "Recorded the terminal checkpoint while action nodes were still running. ExecutionId={executionId} ElapsedMs={elapsedMs}")]
+    public static partial void TerminalRecordedWithRunningNodes(this ILogger logger, string executionId, long elapsedMs);
+
+    /// <summary>
+    /// 保存の間に同じ Worker の別の work item が所有を取り直したので、所有と Engine に触らなかったことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">保存のきっかけになったノード ID。</param>
+    [LoggerMessage(
+        EventId = 30036,
+        Level = LogLevel.Information,
+        Message = "Kept the engine loaded because ownership was reacquired while the checkpoint was saved. ExecutionId={executionId} NodeId={nodeId}")]
+    public static partial void SkipUnloadOwnershipReacquired(this ILogger logger, Guid executionId, string nodeId);
 }

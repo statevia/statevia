@@ -117,11 +117,12 @@ public interface IExecutionCheckpointStore
         ExecutionCheckpointRuntimeUpsert upsert,
         CancellationToken ct);
 
-    /// <summary>世代一致時のみ所有を解放する（Unload 時）。実行が終端なら Checkpoint の行ごと消す。</summary>
+    /// <summary>世代一致時のみ所有を解放する（Unload 時）。実行が終端で、投影に使う中身が無ければ、Checkpoint の行ごと消す。</summary>
     /// <remarks>
     /// 終端の実行の work item（再開・Cancel）は、所有を取った後に終端を見て何もせずに手放すことがある。
     /// 持ち主を外すだけだと、所有を取ったときの種が空の Checkpoint として残るので、終端なら行を消す。
-    /// 終端でなければ、持ち主と lease だけを外して Checkpoint を残す。
+    /// 終端でないか、終端でも中身を保存していれば（<c>checkpoint_seq &gt; 0</c>。最後のグラフの投影がまだ）、持ち主と lease だけを外して Checkpoint を残す。
+    /// 終端の Checkpoint は、投影が最後のグラフを書いてから消す（<see cref="TryDeleteProjectedTerminalAsync"/>）。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
@@ -132,5 +133,18 @@ public interface IExecutionCheckpointStore
         ICoreUnitOfWork uow,
         Guid executionId,
         long ownerGeneration,
+        CancellationToken ct);
+
+    /// <summary>終端の実行の、グラフを書き終えた Checkpoint の行を消す。</summary>
+    /// <remarks>投影がグラフを書いたのと同じトランザクションで呼ぶ。終端でない、持ち主がいる、または読んだ後に保存し直されていれば、消さない。</remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="projected">グラフにした Checkpoint の世代と保存の連番。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>消したら <see langword="true"/>。</returns>
+    Task<bool> TryDeleteProjectedTerminalAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        ExecutionGraphSource projected,
         CancellationToken ct);
 }

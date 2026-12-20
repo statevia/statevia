@@ -79,6 +79,8 @@ internal sealed class ExecutionForkJoinCoordinator(
         if (ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(execution.Status))
             return;
 
+        // 載せ直しで所有を手放すことがあるので、グラフの出どころと所有は、Engine を載せる前に控える。
+        var graphSource = projection.GetGraphSourceOrNull(parentExecutionId);
         using var gate = await ChildCompletedJoinGate.EnterAsync(parentExecutionId, ct).ConfigureAwait(false);
         var current = await executor.ExecuteReadOnlyAsync(
                 (uow, innerCt) => executions.GetByIdAsync(uow, execution.TenantId, parentExecutionId, innerCt),
@@ -87,7 +89,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         if (current is null || ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(current.Status))
             return;
 
-        await HandleChildCompletedResumeUnderGateAsync(parentExecutionId, current, forkNodeId, forkChildCoordinator, ct)
+        await HandleChildCompletedResumeUnderGateAsync(parentExecutionId, current, forkNodeId, graphSource, forkChildCoordinator, ct)
             .ConfigureAwait(false);
     }
 
@@ -98,12 +100,14 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="execution">ゲートに入った後に読み直した親の投影行。</param>
     /// <param name="forkNodeId">Resume payload の nodeId（Fork 到達インスタンス）。</param>
+    /// <param name="graphSource">処理の入口で控えた所有の世代と保存の連番。所有を持たない経路は null。</param>
     /// <param name="forkChildCoordinator">Join 評価・展開協調。</param>
     /// <param name="ct">キャンセル。</param>
     private async Task HandleChildCompletedResumeUnderGateAsync(
         Guid parentExecutionId,
         ExecutionRow execution,
         string forkNodeId,
+        ExecutionGraphSource? graphSource,
         IForkChildExecutionCoordinator forkChildCoordinator,
         CancellationToken ct)
     {
@@ -147,6 +151,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                         execution,
                         forkNodeId,
                         evaluation,
+                        graphSource,
                         ct)
                     .ConfigureAwait(false);
                 return;
@@ -314,6 +319,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                             uow,
                             parentExecutionId,
                             failureStatus,
+                            source: null,
                             innerCt)
                         .ConfigureAwait(false);
 
@@ -340,6 +346,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         ExecutionRow execution,
         string forkNodeId,
         ForkJoinEvaluation evaluation,
+        ExecutionGraphSource? graphSource,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(evaluation.CandidateInputs);
@@ -356,8 +363,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 .ToList();
         }
 
-        // 合流の後に次の待機へ着くと所有を手放すので、グラフの出どころは合流の前に控える。
-        var graphSource = projection.GetGraphSourceOrNull(parentExecutionId);
+        lifecycle.EnsureSessionStillOwned(parentExecutionId, graphSource);
         engine.CompletePhysicalJoin(
             engineId,
             evaluation.JoinState,
@@ -400,7 +406,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                     var writeGraph = freshGraph ?? graphJson;
 
                     // 合流の間に親の終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
-                    if (!await projection.WriteProjectionUnderOwnershipAsync(
+                    if (!await projection.WriteProgressOrTerminalAsync(
                                 uow,
                                 parentExecutionId,
                                 execution.TenantId,
@@ -423,10 +429,13 @@ internal sealed class ExecutionForkJoinCoordinator(
                                 innerCt)
                             .ConfigureAwait(false))
                     {
+                        // 待機が残っていないのに所有を手放していたら、この後の終端を記録できない。
+                        lifecycle.EnsureSessionStillOwned(parentExecutionId, graphSource);
                         await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                                 uow,
                                 parentExecutionId,
                                 writeStatus,
+                                graphSource,
                                 innerCt)
                             .ConfigureAwait(false);
                     }

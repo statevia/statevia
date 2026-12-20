@@ -147,7 +147,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Empty(workQueue.Items);
     }
 
-    /// <summary>展開が上限まで失敗すると親を Failed にし子 Cancel を enqueue する。</summary>
+    /// <summary>展開が上限まで失敗すると、親を Failed にし、残っていた Checkpoint を消し、子 Cancel を enqueue する。</summary>
     /// <remarks>
     /// 親の Failed 更新は <c>ExecuteUpdate</c> のため InMemory では翻訳できない。SQLite で検証する。
     /// </remarks>
@@ -162,6 +162,18 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         var childA = Guid.NewGuid();
         var now = DateTime.UtcNow;
         await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, childA, now);
+        await using (var seed = new CoreDbContext(db.Options))
+        {
+            seed.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
+            {
+                ExecutionId = parentId,
+                CheckpointJson = "{}",
+                SchemaVersion = 1,
+                UpdatedAt = now,
+                CheckpointSeq = 1
+            });
+            await seed.SaveChangesAsync();
+        }
 
         var workQueue = new CapturingWorkQueue();
         var failingBranches = new ThrowingBranchRepository();
@@ -184,6 +196,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         var parent = await verify.Executions.SingleAsync(x => x.ExecutionId == parentId);
         Assert.Equal(ExecutionProjectionStatuses.Failed, parent.Status);
         Assert.False(parent.CancelRequested);
+        Assert.False(await verify.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == parentId));
 
         Assert.Single(workQueue.Items);
         Assert.Equal(ExecutionWorkItemKinds.Cancel, workQueue.Items[0].Kind);
@@ -378,6 +391,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             new StubDisplayIdWrites(),
             new EventStoreRepository(new GuidIdGenerator()),
             new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
+            new PostgresExecutionCheckpointStore(),
             ownership ?? new ExecutionOwnershipTracker(),
             Options.Create(options),
             NullLogger<ForkChildExecutionCoordinator>.Instance);

@@ -300,6 +300,9 @@ public sealed class ForkExpansionHostHandlerTests
         public Task<string?> LockAndGetStatusAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
 
+        public Task WriteTerminalStatusAsync(ICoreUnitOfWork uow, Guid executionId, string status, CancellationToken ct) =>
+            throw new NotImplementedException();
+
         public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
     }
@@ -424,15 +427,6 @@ public sealed class ForkExpansionHostHandlerTests
             LastRequest = request;
             return Task.FromResult(Result);
         }
-
-        public Task<bool> NotifyChildTerminalAsync(
-            Guid childExecutionId,
-            string status,
-            string? outputJson,
-            string? statesJson,
-            string? varsJson,
-            CancellationToken ct) =>
-            Task.FromResult(false);
 
         public Task<bool> NotifyChildTerminalAsync(
             ICoreUnitOfWork uow,

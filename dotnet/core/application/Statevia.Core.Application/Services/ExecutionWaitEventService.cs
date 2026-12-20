@@ -528,7 +528,7 @@ internal sealed class ExecutionWaitEventService(
                 var persist = await RefreshWaitResumePersistRequestAsync(uow, request, ctInner)
                     .ConfigureAwait(false);
                 // 既に終端なら false。待機と checkpoint には触れず、適用済みの再開の監査と冪等の記録だけを残す。
-                var projected = await projection.WriteProjectionUnderOwnershipAsync(
+                var projected = await projection.WriteProgressOrTerminalAsync(
                         uow,
                         persist.ExecutionId,
                         persist.TenantId,
@@ -539,8 +539,9 @@ internal sealed class ExecutionWaitEventService(
                         ctInner)
                     .ConfigureAwait(false);
 
-                await lifecycle.EnsureOwnershipAfterProjectionAsync(uow, persist.ExecutionId, projected, ctInner)
-                    .ConfigureAwait(false);
+                // 既に終端なら状態を書いていないので、所有の行が無くても世代が違っても、監査と冪等の記録は残す。
+                if (projected)
+                    await lifecycle.EnsureOwnershipHeldAsync(uow, persist.ExecutionId, ctInner).ConfigureAwait(false);
 
                 if (projected && persist.EngineStillLoaded)
                 {
@@ -555,6 +556,7 @@ internal sealed class ExecutionWaitEventService(
                                 uow,
                                 persist.ExecutionId,
                                 persist.PubStatus,
+                                persist.GraphSource,
                                 ctInner)
                             .ConfigureAwait(false);
                     }

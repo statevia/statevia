@@ -68,6 +68,19 @@ internal static class ExecutionWaitingQueries
     /// <returns>Wait があれば <see langword="true"/>。投影の値（<c>Running</c> か）は呼び出し側で確かめる。</returns>
     public static async Task<bool> HasAttentionWaitInTreeAsync(CoreDbContext db, Guid executionId, CancellationToken ct)
     {
+        Guid[] treeIds = [executionId, .. await LoadDescendantIdsAsync(db, executionId, ct).ConfigureAwait(false)];
+        return await db.ExecutionWaits.AsNoTracking()
+            .AnyAsync(wait => AttentionWaitKinds.Contains(wait.WaitKind) && treeIds.Contains(wait.ExecutionId), ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>1 つの実行の、子孫の物理子 Execution の ID を集める。分岐の深さの回数だけクエリを流す。</summary>
+    /// <param name="db">読み取りコンテキスト。</param>
+    /// <param name="executionId">対象の実行。結果には含めない。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>子孫の実行 ID（順不同）。子が無ければ空。</returns>
+    public static async Task<IReadOnlyList<Guid>> LoadDescendantIdsAsync(CoreDbContext db, Guid executionId, CancellationToken ct)
+    {
         var collected = new HashSet<Guid> { executionId };
         List<Guid> frontier = [executionId];
         while (frontier.Count > 0)
@@ -82,9 +95,7 @@ internal static class ExecutionWaitingQueries
             collected.UnionWith(frontier);
         }
 
-        var treeIds = collected.ToArray();
-        return await db.ExecutionWaits.AsNoTracking()
-            .AnyAsync(wait => AttentionWaitKinds.Contains(wait.WaitKind) && treeIds.Contains(wait.ExecutionId), ct)
-            .ConfigureAwait(false);
+        collected.Remove(executionId);
+        return [.. collected];
     }
 }

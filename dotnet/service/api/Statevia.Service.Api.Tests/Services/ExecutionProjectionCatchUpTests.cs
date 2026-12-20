@@ -60,12 +60,89 @@ public sealed class ExecutionProjectionCatchUpTests
         Assert.Equal(OldUtc, snapshot.UpdatedAt);
     }
 
+    /// <summary>終端の実行なら、最後のグラフを書いて Checkpoint の行を消す。動いている実行の行は残す。</summary>
+    /// <param name="status">実行の状態。</param>
+    /// <param name="keepsCheckpoint">Checkpoint の行が残るか。</param>
+    [Theory]
+    [InlineData("Completed", false)]
+    [InlineData("Cancelled", false)]
+    [InlineData("Running", true)]
+    public async Task ProjectAsync_WhenTerminal_WritesGraphAndDeletesCheckpoint(string status, bool keepsCheckpoint)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var graph = CreateGraph();
+        var executionId = await SeedAsync(db, new Seed { Status = status, CheckpointJson = SerializeCheckpoint(graph) });
+
+        // Act
+        await CreateProjector(db).ProjectAsync(executionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(graph.ExportJson(), (await ReadSnapshotAsync(db, executionId)).GraphJson);
+        Assert.Equal(keepsCheckpoint, await HasCheckpointAsync(db, executionId));
+    }
+
+    /// <summary>Checkpoint の行が作り直されて、世代か連番がグラフより小さくなっていても、終端なら追いつきの対象になり、最後のグラフを書く。</summary>
+    /// <param name="graphGeneration">グラフの世代。Checkpoint の世代は 2。</param>
+    /// <param name="projectedSeq">グラフに反映済みの連番。保存の連番は 5。</param>
+    [Theory]
+    [InlineData(3, 4)]
+    [InlineData(1, 9)]
+    public async Task ProjectAsync_WhenTerminalCheckpointIsBehindGraph_StillWritesFinalGraph(long graphGeneration, long projectedSeq)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var graph = CreateGraph();
+        var executionId = await SeedAsync(db, new Seed
+        {
+            Status = "Completed",
+            CheckpointJson = SerializeCheckpoint(graph),
+            GraphGeneration = graphGeneration,
+            ProjectedSeq = projectedSeq
+        });
+
+        // Act
+        var lagging = await new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory)).ExecuteReadOnlyAsync(
+            (uow, ct) => CreateGraphs().ListLaggingExecutionIdsAsync(
+                uow, new LaggingProjectionQuery(DateTime.UtcNow, [], Limit: 10), ct),
+            CancellationToken.None);
+        await CreateProjector(db).ProjectAsync(executionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal([executionId], lagging);
+        Assert.Equal(graph.ExportJson(), (await ReadSnapshotAsync(db, executionId)).GraphJson);
+        Assert.False(await HasCheckpointAsync(db, executionId));
+    }
+
+    /// <summary>終端の実行の所有を手放すとき、中身を保存していない行は消し、保存してあれば投影のために残す。</summary>
+    /// <param name="checkpointSeq">保存の連番。グラフに反映済みの連番は 4。</param>
+    /// <param name="keepsCheckpoint">Checkpoint の行が残るか。</param>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(5, true)]
+    public async Task TryClearOwnershipAsync_WhenTerminal_DeletesOnlyEmptyCheckpoint(long checkpointSeq, bool keepsCheckpoint)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = await SeedAsync(
+            db, new Seed { Status = "Completed", OwnerWorkerId = "worker-1", CheckpointSeq = checkpointSeq });
+
+        // Act
+        var cleared = await new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory)).ExecuteReadCommittedAsync(
+            (uow, ct) => new PostgresExecutionCheckpointStore().TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, ct),
+            CancellationToken.None);
+
+        // Assert
+        Assert.True(cleared);
+        Assert.Equal(keepsCheckpoint, await HasCheckpointAsync(db, executionId));
+    }
+
     /// <summary>書かない条件のどれかに当たれば、グラフを変えない。</summary>
     /// <param name="reason">書かない理由。</param>
     [Theory]
     [InlineData("持ち主がいる")]
     [InlineData("中身を保存していない")]
-    [InlineData("実行が終端")]
     [InlineData("グラフの世代が新しい")]
     [InlineData("反映済み")]
     public async Task ProjectAsync_WhenNotEligible_KeepsGraph(string reason)
@@ -108,7 +185,7 @@ public sealed class ExecutionProjectionCatchUpTests
         // Arrange
         using var db = new SqliteTestDatabase();
         var laggingId = await SeedAsync(db, new Seed());
-        string[] reasons = ["持ち主がいる", "実行が終端", "グラフの世代が新しい", "反映済み"];
+        string[] reasons = ["持ち主がいる", "グラフの世代が新しい", "反映済み"];
         var otherIds = new List<Guid> { await SeedAsync(db, new Seed { CheckpointUpdatedAt = DateTime.UtcNow }) };
         foreach (var reason in reasons)
             otherIds.Add(await SeedAsync(db, Ineligible(reason)));
@@ -132,15 +209,18 @@ public sealed class ExecutionProjectionCatchUpTests
         Assert.All(otherIds, id => Assert.True(queue.DrainAsync(id, CancellationToken.None).IsCompletedSuccessfully));
     }
 
-    /// <summary>投影の進みは、持ち主がいなくて保存の連番まで反映済みのときだけ、追いついたと答える。</summary>
+    /// <summary>投影の進みは、持ち主がいなくて保存の連番まで反映済みのときだけ、追いついたと答える。終端なら、中身のある Checkpoint が残っている間は、最後のグラフがまだなので追いついていない。</summary>
+    /// <param name="status">実行の状態。</param>
     /// <param name="ownerWorkerId">持ち主の Worker。</param>
     /// <param name="projectedSeq">反映済みの連番（保存の連番は 5）。</param>
     /// <param name="expected">追いついたと答えるか。</param>
     [Theory]
-    [InlineData(null, 5, true)]
-    [InlineData(null, 4, false)]
-    [InlineData("worker-1", 5, false)]
+    [InlineData("Running", null, 5, true)]
+    [InlineData("Running", null, 4, false)]
+    [InlineData("Running", "worker-1", 5, false)]
+    [InlineData("Completed", null, 5, false)]
     public async Task TryGetProgressAsync_IsUpToDateOnlyWhenUnownedAndProjected(
+        string status,
         string? ownerWorkerId,
         long projectedSeq,
         bool expected)
@@ -149,21 +229,72 @@ public sealed class ExecutionProjectionCatchUpTests
         using var db = new SqliteTestDatabase();
         var executionId = await SeedAsync(
             db,
-            new Seed { Status = "Completed", OwnerWorkerId = ownerWorkerId, ProjectedSeq = projectedSeq });
+            new Seed { Status = status, OwnerWorkerId = ownerWorkerId, ProjectedSeq = projectedSeq });
         await using var uow = await new TestCoreUnitOfWorkFactory(db.Factory).CreateAsync();
 
         // Act
         var progress = await CreateGraphs().TryGetProgressAsync(uow, executionId, CancellationToken.None);
 
         // Assert
-        Assert.Equal(("Completed", expected), (progress!.Status, progress.IsUpToDate));
+        Assert.Equal((status, expected), (progress!.Status, progress.IsUpToDate));
+    }
+
+    /// <summary>終端の親は、分岐の子孫がすべて終端になってグラフも追いつくまで、追いついたと答えない。</summary>
+    /// <param name="childStatus">孫の実行の状態。</param>
+    /// <param name="childProjectedSeq">孫のグラフに反映済みの連番。</param>
+    /// <param name="expected">追いついたと答えるか。</param>
+    /// <param name="checkpointSeq">孫の保存の連番。0 は中身の無い行。</param>
+    [Theory]
+    [InlineData("Completed", 4, false)]
+    [InlineData("Completed", 0, true, 0)]
+    [InlineData("Running", 0, false, 0)]
+    [InlineData("Running", 4, false)]
+    [InlineData("Running", 5, false)]
+    public async Task TryGetProgressAsync_WhenTerminalParent_WaitsForDescendants(string childStatus, long childProjectedSeq, bool expected, long checkpointSeq = 5)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = await SeedAsync(db, new Seed { Status = "Completed", CheckpointSeq = 0 });
+        var childId = await SeedAsync(db, new Seed { Status = "Completed", CheckpointSeq = 0 });
+        var grandchildId = await SeedAsync(db, new Seed { Status = childStatus, ProjectedSeq = childProjectedSeq, CheckpointSeq = checkpointSeq });
+        await using (var context = db.Factory.CreateDbContext())
+        {
+            context.ExecutionBranches.AddRange(NewBranch(parentId, childId), NewBranch(childId, grandchildId));
+            await context.SaveChangesAsync();
+        }
+
+        await using var uow = await new TestCoreUnitOfWorkFactory(db.Factory).CreateAsync();
+
+        // Act
+        var progress = await CreateGraphs().TryGetProgressAsync(uow, parentId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, progress!.IsUpToDate);
+    }
+
+    private static ExecutionBranchRow NewBranch(Guid parentId, Guid childId) =>
+        new()
+        {
+            ParentExecutionId = parentId,
+            ForkNodeId = "fork",
+            JoinState = "Join",
+            BranchState = "Branch",
+            ExecutionId = childId,
+            Status = ExecutionBranchStatuses.Running,
+            CreatedAt = OldUtc,
+            UpdatedAt = OldUtc
+        };
+
+    private static async Task<bool> HasCheckpointAsync(SqliteTestDatabase db, Guid executionId)
+    {
+        await using var context = db.Factory.CreateDbContext();
+        return await context.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId);
     }
 
     private static Seed Ineligible(string reason) => reason switch
     {
         "持ち主がいる" => new Seed { OwnerWorkerId = "worker-1" },
         "中身を保存していない" => new Seed { CheckpointSeq = 0 },
-        "実行が終端" => new Seed { Status = "Completed" },
         "グラフの世代が新しい" => new Seed { GraphGeneration = 3 },
         "反映済み" => new Seed { ProjectedSeq = 5 },
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "未定義の理由。")

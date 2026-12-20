@@ -24,6 +24,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="displayIdWrites">display ID 割当。</param>
 /// <param name="eventStore">イベントストア。</param>
 /// <param name="terminalWriteGuard">親を Failed にする前の確かめ。</param>
+/// <param name="checkpointStore">Failed にした親の Checkpoint の削除。</param>
 /// <param name="ownership">Worker 所有トラッカー（親の所有の世代を控える）。</param>
 /// <param name="options">展開リトライ設定。</param>
 /// <param name="logger">ログ。</param>
@@ -41,6 +42,7 @@ public sealed class ForkChildExecutionCoordinator(
     IDisplayIdWriteService displayIdWrites,
     IEventStoreRepository eventStore,
     ExecutionTerminalWriteGuard terminalWriteGuard,
+    IExecutionCheckpointStore checkpointStore,
     ExecutionOwnershipTracker ownership,
     IOptions<ForkChildExpansionOptions> options,
     ILogger<ForkChildExecutionCoordinator> logger) : IForkChildExecutionCoordinator
@@ -95,32 +97,6 @@ public sealed class ForkChildExecutionCoordinator(
 
         await FailParentAfterExhaustionAsync(request, joinState, lastError, ct).ConfigureAwait(false);
         return new ForkExpansionResult(Succeeded: false, Array.Empty<Guid>(), joinState);
-    }
-
-    /// <inheritdoc />
-    public async Task<bool> NotifyChildTerminalAsync(
-        Guid childExecutionId,
-        string status,
-        string? outputJson,
-        string? statesJson,
-        string? varsJson,
-        CancellationToken ct)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(status);
-        if (!ExecutionProjectionStatuses.IsTerminal(status))
-            throw new ArgumentException($"Status '{status}' is not terminal.", nameof(status));
-
-        return await executor.ExecuteReadCommittedAsync(
-                (uow, innerCt) => NotifyChildTerminalAsync(
-                    uow,
-                    childExecutionId,
-                    status,
-                    outputJson,
-                    statesJson,
-                    varsJson,
-                    innerCt),
-                ct)
-            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -662,6 +638,9 @@ public sealed class ForkChildExecutionCoordinator(
                             source: null,
                             innerCt)
                         .ConfigureAwait(false);
+
+                    // Engine の終端ではないので、残っている Checkpoint は古い断面。残すと、追いつきがこのグラフを上書きする。
+                    await checkpointStore.DeleteAsync(uow, request.ParentExecutionId, innerCt).ConfigureAwait(false);
 
                     await NotifyChildTerminalAsync(
                             uow,
