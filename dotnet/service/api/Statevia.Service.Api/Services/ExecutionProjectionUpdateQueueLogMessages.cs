@@ -42,18 +42,6 @@ internal static partial class ExecutionProjectionUpdateQueueLogMessages
     public static partial void ExecutionTenantNotFound(this ILogger logger, Guid executionId);
 
     [LoggerMessage(
-        EventId = 70406,
-        Level = LogLevel.Warning,
-        Message = "Skip suspend checkpoint because execution id '{ExecutionId}' is not a Guid.")]
-    public static partial void SkipSuspendCheckpointInvalidExecutionId(this ILogger logger, string executionId);
-
-    [LoggerMessage(
-        EventId = 70407,
-        Level = LogLevel.Warning,
-        Message = "Skip suspend checkpoint because tenant was not found for execution {ExecutionId}.")]
-    public static partial void SkipSuspendCheckpointTenantNotFound(this ILogger logger, Guid executionId);
-
-    [LoggerMessage(
         EventId = 70408,
         Level = LogLevel.Warning,
         Message = "Projection queue skipped update because the worker lost ownership ExecutionId={executionId}")]

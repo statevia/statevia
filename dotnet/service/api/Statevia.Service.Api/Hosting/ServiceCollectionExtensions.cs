@@ -205,6 +205,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ExecutionProjectionUpdateQueueService>();
         services.AddSingleton<IExecutionProjectionUpdateQueue>(sp => sp.GetRequiredService<ExecutionProjectionUpdateQueueService>());
         services.AddHostedService(sp => sp.GetRequiredService<ExecutionProjectionUpdateQueueService>());
+        // Engine の通知ハンドラの登録役。投影キューの後・Worker の前に起動し、逆順に止まるよう、この位置で登録する。
+        services.AddHostedService<EngineHandlerRegistrationService>();
         var runtimeOptions = configuration.GetSection(RuntimeOptions.SectionName).Get<RuntimeOptions>()
             ?? new RuntimeOptions();
         if (runtimeOptions.EnableInProcessWorker)

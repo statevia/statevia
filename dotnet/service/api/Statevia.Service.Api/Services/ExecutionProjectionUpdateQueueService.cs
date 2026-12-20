@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Security;
 using Statevia.Service.Api.Configuration;
 using System.Collections.Concurrent;
@@ -10,6 +9,10 @@ namespace Statevia.Service.Api.Services;
 /// <summary>
 /// ノード完了通知を受け、実行投影更新を逐次処理するキューサービス。
 /// </summary>
+/// <remarks>
+/// Engine の通知ハンドラは登録しない。ステップ完了・待機・Fork 展開の通知は <see cref="EngineHandlerRegistrationService"/> が受け、
+/// ステップ完了の後に <see cref="EnqueueAsync"/> を呼ぶ。
+/// </remarks>
 internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService, IExecutionProjectionUpdateQueue
 {
     /// <summary>
@@ -61,26 +64,18 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
     private readonly ConcurrentDictionary<Guid, ExecutionQueueState> _states = new();
     private readonly ConcurrentDictionary<Guid, DeadLetterEntry> _deadLetters = new();
     private readonly IServiceScopeFactory _scopeFactory;
-    private readonly IExecutionEngine _executionEngine;
     private readonly ILogger<ExecutionProjectionUpdateQueueService> _logger;
     private readonly int _debounceMs;
     private readonly int _maxRetryAttempts;
     private readonly int _retryBaseDelayMs;
     private readonly int _retryMaxDelayMs;
-    // エンジンの通知ハンドラに渡す停止トークン。ハンドラは StartAsync で登録するが、
-    // BackgroundService の stoppingToken は base.StartAsync の中で作られるため、自前で持つ。StopAsync で取り消す。
-    private readonly CancellationTokenSource _handlerStopping = new();
-    // Dispose 済みか。WebApplicationFactory などは Dispose の後に StopAsync を呼ぶことがあるため、破棄済みの CTS に触れないよう使う。
-    private bool _disposed;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
-    /// <param name="executionEngine">Execution を動かす Engine。</param>
     /// <param name="options">投影の更新キューの設定。</param>
     /// <param name="logger">ロガー。</param>
     public ExecutionProjectionUpdateQueueService(
         IServiceScopeFactory scopeFactory,
-        IExecutionEngine executionEngine,
         IOptions<ExecutionProjectionQueueOptions> options,
         ILogger<ExecutionProjectionUpdateQueueService> logger)
     {
@@ -99,7 +94,6 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
             throw new ArgumentException("ExecutionProjectionQueue:RetryMaxDelayMs must be >= RetryBaseDelayMs");
 
         _scopeFactory = scopeFactory;
-        _executionEngine = executionEngine;
         _logger = logger;
         _debounceMs = queueOptions.ProjectionFlushDebounceMs;
         _maxRetryAttempts = queueOptions.MaxRetryAttempts;
@@ -171,173 +165,15 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
         }
     }
 
-    /// <summary>
-    /// エンジンの通知ハンドラを登録してから、ワーカーループを開始する。
-    /// </summary>
-    /// <remarks>
-    /// .NET 10 以降、<see cref="BackgroundService"/> は <c>ExecuteAsync</c> 全体をバックグラウンドで実行する。
-    /// 登録を <c>ExecuteAsync</c> に置くと、StartAsync が返った時点で未登録のことがあり、
-    /// 起動直後のステップ完了通知（checkpoint と投影更新）を取りこぼす。そのため、ここで同期的に登録する。
-    /// </remarks>
-    /// <param name="cancellationToken">起動の取り消し。</param>
-    /// <returns>ハンドラを登録し、ワーカーループを始めると完了するタスク。</returns>
-    public override Task StartAsync(CancellationToken cancellationToken)
-    {
-        RegisterEngineHandlers(_handlerStopping.Token);
-        return base.StartAsync(cancellationToken);
-    }
-
     /// <inheritdoc />
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         RunWorkerLoopAsync(stoppingToken);
 
-    /// <summary>
-    /// エンジンのステップ完了・Suspend・Fork 展開の通知ハンドラを登録する。
-    /// </summary>
-    /// <param name="stoppingToken">ハンドラ内の処理に渡す停止トークン。</param>
-    private void RegisterEngineHandlers(CancellationToken stoppingToken)
-    {
-        // Engine からの通知は executionId(string) で届くので Guid へ変換して queue へ流す。
-        // ステップ完了ごとに checkpoint（Unload なし）を先に永続化し、続けて投影更新を enqueue する。
-        _executionEngine.SetNodeCompletedHandler(executionId =>
-            HandleNodeCompletedAsync(executionId, stoppingToken));
-
-        _executionEngine.SetSuspendHandler(async (executionId, nodeId) =>
-        {
-            if (!Guid.TryParse(executionId, out var parsedExecutionId))
-            {
-                _logger.SkipSuspendCheckpointInvalidExecutionId(executionId);
-                return;
-            }
-
-            using var scope = _scopeFactory.CreateScope();
-            var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
-            var tenantLookup = await platformData
-                .FindExecutionTenantAsync(parsedExecutionId, stoppingToken)
-                .ConfigureAwait(false);
-            if (tenantLookup is null)
-            {
-                _logger.SkipSuspendCheckpointTenantNotFound(parsedExecutionId);
-                return;
-            }
-
-            var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
-            var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
-            var tenantState = new TenantContextState(
-                tenantLookup.TenantId,
-                tenantLookup.TenantKey,
-                PrincipalId: null,
-                tenantLookup.Lifecycle);
-
-            // Guid 再フォーマットせず Engine 辞書キーをそのまま使う。テナント文脈は FK / filter 用。
-            await TenantExecutionScope
-                .RunAsync(
-                    accessor,
-                    tenantState,
-                    () => executions.PersistCheckpointAndUnloadByEngineIdAsync(
-                        executionId,
-                        nodeId,
-                        stoppingToken))
-                .ConfigureAwait(false);
-        });
-
-        _executionEngine.SetForkExpansionHandler(async evt =>
-        {
-            if (!Guid.TryParse(evt.ExecutionId, out var parsedExecutionId))
-            {
-                _logger.SkipSuspendCheckpointInvalidExecutionId(evt.ExecutionId);
-                return;
-            }
-
-            using var scope = _scopeFactory.CreateScope();
-            var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
-            var tenantLookup = await platformData
-                .FindExecutionTenantAsync(parsedExecutionId, stoppingToken)
-                .ConfigureAwait(false);
-            if (tenantLookup is null)
-            {
-                _logger.SkipSuspendCheckpointTenantNotFound(parsedExecutionId);
-                return;
-            }
-
-            var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
-            var handler = scope.ServiceProvider.GetRequiredService<IForkExpansionHostHandler>();
-            var tenantState = new TenantContextState(
-                tenantLookup.TenantId,
-                tenantLookup.TenantKey,
-                PrincipalId: null,
-                tenantLookup.Lifecycle);
-
-            await TenantExecutionScope
-                .RunAsync(
-                    accessor,
-                    tenantState,
-                    () => handler.HandleAsync(evt, stoppingToken))
-                .ConfigureAwait(false);
-        });
-    }
-
-    /// <summary>
-    /// ステップ完了: keep-loaded checkpoint ののち投影更新を enqueue する。
-    /// </summary>
-    private async Task HandleNodeCompletedAsync(string engineExecutionId, CancellationToken ct)
-    {
-        if (!Guid.TryParse(engineExecutionId, out var parsedExecutionId))
-            return;
-
-        using var scope = _scopeFactory.CreateScope();
-        var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
-        var tenantLookup = await platformData
-            .FindExecutionTenantAsync(parsedExecutionId, ct)
-            .ConfigureAwait(false);
-        if (tenantLookup is not null)
-        {
-            var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
-            var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
-            var tenantState = new TenantContextState(
-                tenantLookup.TenantId,
-                tenantLookup.TenantKey,
-                PrincipalId: null,
-                tenantLookup.Lifecycle);
-
-            await TenantExecutionScope
-                .RunAsync(
-                    accessor,
-                    tenantState,
-                    () => executions.PersistCheckpointKeepLoadedAsync(engineExecutionId, ct))
-                .ConfigureAwait(false);
-        }
-
-        await EnqueueAsync(parsedExecutionId, ct).ConfigureAwait(false);
-    }
-
     /// <inheritdoc />
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        _executionEngine.SetNodeCompletedHandler(null);
-        _executionEngine.SetSuspendHandler(null);
-        _executionEngine.SetForkExpansionHandler(null);
         await DrainPendingExecutionsOnShutdownAsync(cancellationToken).ConfigureAwait(false);
-        // ハンドラの停止トークンは、従来の stoppingToken と同じく base.StopAsync の直前に取り消す。
-        // Dispose 済みなら Dispose で取り消してある。
-        if (!_disposed)
-            await _handlerStopping.CancelAsync().ConfigureAwait(false);
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// ハンドラの停止トークンを取り消してから破棄する（<see cref="BackgroundService"/> が Dispose で stoppingToken を取り消すのに合わせる）。
-    /// </summary>
-    public override void Dispose()
-    {
-        if (!_disposed)
-        {
-            _disposed = true;
-            _handlerStopping.Cancel();
-            _handlerStopping.Dispose();
-        }
-
-        base.Dispose();
     }
 
     /// <summary>
