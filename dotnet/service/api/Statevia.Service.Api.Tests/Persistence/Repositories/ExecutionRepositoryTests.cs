@@ -635,7 +635,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", source: null, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -646,6 +646,47 @@ public sealed class ExecutionRepositoryTests
         Assert.Equal("Completed", w.Status);
         Assert.False(w.CancelRequested);
         Assert.Equal("{\"nodes\":[2]}", g.GraphJson);
+    }
+
+    /// <summary>
+    /// 世代 3・反映済みの連番 5 のグラフに対して、<c>Running</c> は古い世代か、より前の保存の後に作ったグラフなら書かず、終端は必ず書く。
+    /// </summary>
+    [Theory]
+    [InlineData("Running", 3, 5, ExecutionProjectionWriteResult.Written)]
+    [InlineData("Running", 4, 5, ExecutionProjectionWriteResult.Written)]
+    [InlineData("Running", 2, 5, ExecutionProjectionWriteResult.StatusOnly)]
+    [InlineData("Running", 3, 4, ExecutionProjectionWriteResult.StatusOnly)]
+    [InlineData("Completed", 3, 4, ExecutionProjectionWriteResult.Written)]
+    public async Task UpdateExecutionAndSnapshotAsync_WithSource_WritesGraphOnlyWhenNotStale(
+        string status,
+        long ownerGeneration,
+        long checkpointSeq,
+        ExecutionProjectionWriteResult expected)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+        var executionId = Guid.NewGuid();
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson: "{\"nodes\":[1]}", snapshotUpdatedAt: DateTime.UtcNow);
+        await using (var setup = new CoreDbContext(db.Options))
+        {
+            await setup.ExecutionGraphSnapshots.ExecuteUpdateAsync(
+                x => x.SetProperty(s => s.OwnerGeneration, 3).SetProperty(s => s.ProjectedSeq, 5));
+        }
+
+        // Act
+        await using var uow = await uowFactory.CreateAsync();
+        var result = await new ExecutionRepository().UpdateExecutionAndSnapshotAsync(
+            uow, executionId, status, "{\"nodes\":[2]}", new ExecutionGraphSource(ownerGeneration, checkpointSeq), CancellationToken.None);
+        await uow.SaveChangesAsync(CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var snapshot = await verify.ExecutionGraphSnapshots.SingleAsync(x => x.ExecutionId == executionId);
+        Assert.Equal(expected, result);
+        Assert.Equal(expected == ExecutionProjectionWriteResult.Written ? "{\"nodes\":[2]}" : "{\"nodes\":[1]}", snapshot.GraphJson);
+        Assert.Equal(Math.Max(3, ownerGeneration), snapshot.OwnerGeneration);
+        Assert.Equal(5, snapshot.ProjectedSeq);
     }
 
     /// <summary>graph JSON が未変化なら snapshot 行を UPDATE しない。</summary>
@@ -667,7 +708,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", originalGraph, default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", originalGraph, source: null, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -704,7 +745,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", source: null, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -729,7 +770,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", default);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Completed", "{\"nodes\":[2]}", source: null, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -760,12 +801,12 @@ public sealed class ExecutionRepositoryTests
         await repo.MarkCancelRequestedAsync(uow, executionId, CancellationToken.None);
 
         // Act
-        var written = await repo.UpdateExecutionAndSnapshotAsync(uow, executionId, status, "{}", CancellationToken.None);
+        var written = await repo.UpdateExecutionAndSnapshotAsync(uow, executionId, status, "{}", source: null, CancellationToken.None);
 
         // Assert
         await using var verify = new CoreDbContext(db.Options);
         var execution = await verify.Executions.FirstAsync(x => x.ExecutionId == executionId);
-        Assert.True(written);
+        Assert.Equal(ExecutionProjectionWriteResult.Written, written);
         Assert.Equal(status, execution.Status);
         Assert.True(execution.CancelRequested);
     }
@@ -783,7 +824,7 @@ public sealed class ExecutionRepositoryTests
         await using var uow = await uowFactory.CreateAsync();
 
         // Act
-        await repo.UpdateExecutionAndSnapshotAsync(uow, executionId, "Cancelled", "{}", CancellationToken.None);
+        await repo.UpdateExecutionAndSnapshotAsync(uow, executionId, "Cancelled", "{}", source: null, CancellationToken.None);
 
         // Assert
         await using var verify = new CoreDbContext(db.Options);
@@ -803,7 +844,7 @@ public sealed class ExecutionRepositoryTests
         await SeedExecutionForSnapshotUpdateAsync(db, wfId, graphJson: "{\"nodes\":[1]}");
         await using (var setup = await uowFactory.CreateAsync())
         {
-            await repo.UpdateExecutionAndSnapshotAsync(setup, wfId, "Completed", completedGraph, default);
+            await repo.UpdateExecutionAndSnapshotAsync(setup, wfId, "Completed", completedGraph, source: null, default);
             await setup.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -815,7 +856,7 @@ public sealed class ExecutionRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        var written = await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Running", "{\"nodes\":[\"wait\"]}", default);
+        var written = await repo.UpdateExecutionAndSnapshotAsync(uow, wfId, "Running", "{\"nodes\":[\"wait\"]}", source: null, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         await using var verify = new CoreDbContext(db.Options);
@@ -823,32 +864,32 @@ public sealed class ExecutionRepositoryTests
         var snapshot = await verify.ExecutionGraphSnapshots.FirstAsync(x => x.ExecutionId == wfId);
 
         // Assert
-        Assert.False(written);
+        Assert.Equal(ExecutionProjectionWriteResult.AlreadyTerminal, written);
         Assert.Equal("Completed", execution.Status);
         Assert.Equal(completedGraph, snapshot.GraphJson);
         Assert.Equal(snapshotAt, snapshot.UpdatedAt);
     }
 
-    /// <summary>行が無いとき UpdatedAt は null。</summary>
+    /// <summary>実行もグラフも無いとき、投影の進みは null。</summary>
     [Fact]
-    public async Task TryGetSnapshotUpdatedAtByExecutionIdAsync_ReturnsNull_WhenMissing()
+    public async Task TryGetProgressAsync_ReturnsNull_WhenMissing()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
         var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
-        var repo = new ExecutionRepository();
+        var repo = new ExecutionGraphProjectionRepository(new ExecutionRepository());
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        var updatedAt = await repo.TryGetSnapshotUpdatedAtByExecutionIdAsync(uow, Guid.NewGuid(), default);
+        var progress = await repo.TryGetProgressAsync(uow, Guid.NewGuid(), default);
 
         // Assert
-        Assert.Null(updatedAt);
+        Assert.Null(progress);
     }
 
-    /// <summary>行があるとき UpdatedAt だけを返し、graph_json 列は読まない。</summary>
+    /// <summary>投影の進みは、Checkpoint が無ければ追いついたとみなし、graph_json 列は読まない。</summary>
     [Fact]
-    public async Task TryGetSnapshotUpdatedAtByExecutionIdAsync_ReturnsUpdatedAt_WithoutReadingGraphJson()
+    public async Task TryGetProgressAsync_WithoutCheckpoint_IsUpToDateWithoutReadingGraphJson()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -861,17 +902,58 @@ public sealed class ExecutionRepositoryTests
             .LogTo(commands.Add, [RelationalEventId.CommandExecuted])
             .Options;
         var factory = new SqliteTestDbContextFactory(options, db.TenantAccessor);
-        var repo = new ExecutionRepository();
+        var repo = new ExecutionGraphProjectionRepository(new ExecutionRepository());
 
         // Act
         await using var uow = await new TestCoreUnitOfWorkFactory(factory).CreateAsync();
-        var updatedAt = await repo.TryGetSnapshotUpdatedAtByExecutionIdAsync(uow, executionId, CancellationToken.None);
+        var progress = await repo.TryGetProgressAsync(uow, executionId, CancellationToken.None);
 
         // Assert
-        Assert.Equal(expected, updatedAt);
+        Assert.Equal(new ExecutionGraphProgress("Running", expected, IsUpToDate: true), progress);
         var snapshotSql = Assert.Single(commands, sql => sql.Contains("execution_graph_snapshots", StringComparison.Ordinal));
         Assert.DoesNotContain("graph_json", snapshotSql, StringComparison.Ordinal);
-        Assert.Contains("updated_at", snapshotSql, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 保存の連番が反映済みの連番より進んでいれば追いついていない。同じでも、持ち主がいれば追いついていない
+    /// （動いている Action の取り消しの直後など、終端の後に最後のグラフを書くため）。
+    /// </summary>
+    [Theory]
+    [InlineData(2, 1, null, false)]
+    [InlineData(2, 2, null, true)]
+    [InlineData(0, 0, "worker-a", false)]
+    public async Task TryGetProgressAsync_IsUpToDateOnlyWhenUnownedAndProjected(
+        long checkpointSeq,
+        long projectedSeq,
+        string? ownerWorkerId,
+        bool expected)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedExecutionForSnapshotUpdateAsync(db, executionId, "{}");
+        await using (var seed = await db.Factory.CreateDbContextAsync())
+        {
+            (await seed.ExecutionGraphSnapshots.SingleAsync(x => x.ExecutionId == executionId)).ProjectedSeq = projectedSeq;
+            seed.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
+            {
+                ExecutionId = executionId,
+                CheckpointJson = "{}",
+                CheckpointSeq = checkpointSeq,
+                OwnerWorkerId = ownerWorkerId,
+                UpdatedAt = DateTime.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var repo = new ExecutionGraphProjectionRepository(new ExecutionRepository());
+
+        // Act
+        await using var uow = await new TestCoreUnitOfWorkFactory(db.Factory).CreateAsync();
+        var progress = await repo.TryGetProgressAsync(uow, executionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, progress!.IsUpToDate);
     }
 
     /// <summary>実行行があるとき status だけを返す。</summary>

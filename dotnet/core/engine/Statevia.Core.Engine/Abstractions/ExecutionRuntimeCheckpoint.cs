@@ -198,6 +198,10 @@ public sealed class CheckpointGraphNode
 
     /// <summary>実行キャンセル由来か。</summary>
     public bool CanceledByExecution { get; init; }
+
+    /// <summary>条件遷移の評価の記録（観測用）。条件遷移の無いノードと、この項目の前に保存した断面では null。</summary>
+    /// <remarks>遷移の判断には使わない。Engine から降ろした後や復元の後も、実行グラフに同じ記録を出すために保存する。</remarks>
+    public ConditionRoutingDiagnostics? ConditionRouting { get; init; }
 }
 
 /// <summary>Node の失敗理由の断面（<see cref="NodeFailure"/> と同じ内容）。</summary>

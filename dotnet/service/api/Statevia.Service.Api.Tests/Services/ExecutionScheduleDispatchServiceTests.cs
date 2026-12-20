@@ -798,7 +798,7 @@ public sealed partial class ExecutionScheduleDispatchServiceTests
             CancellationToken ct) =>
             throw new NotSupportedException();
 
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) =>
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
             throw new NotSupportedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>

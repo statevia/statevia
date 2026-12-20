@@ -347,6 +347,8 @@ internal sealed class ExecutionLifecycleCommandService(
         var compiled = RestoreCompiledDefinitionFromVersion(args.VersionRow);
         var resolvedExecutionId = args.ExecutionId ?? idGenerator.NewSequentialGuid();
         var engineId = resolvedExecutionId.ToString();
+        // 開始した直後に待機へ着いて所有を手放すことがあるので、グラフの出どころは開始の前に控える。
+        var graphSource = projection.GetGraphSourceOrNull(resolvedExecutionId);
         engine.Start(compiled, engineId, args.Request.Input, args.Request.InitialState, args.ForkBranch);
 
         var graphId = await displayIds.GetDisplayIdAsync(DisplayIdResourceTypes.Definition, args.DefinitionId.ToString("D"), ct).ConfigureAwait(false)
@@ -490,6 +492,7 @@ internal sealed class ExecutionLifecycleCommandService(
                                 args.TenantId,
                                 status,
                                 graphJson,
+                                graphSource,
                                 nodeIdToClear: null,
                                 innerCt)
                             .ConfigureAwait(false);
@@ -515,6 +518,7 @@ internal sealed class ExecutionLifecycleCommandService(
             {
                 engine.Unload(engineId);
                 logger.CheckpointUnloadedAfterStartSync(resolvedExecutionId, args.TenantId);
+                await projection.EnqueueAfterSaveAsync(resolvedExecutionId, ct).ConfigureAwait(false);
             }
 
             return startResult.Response;
@@ -947,6 +951,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 tenantId,
                 projStatus,
                 projGraphJson,
+                source: null,
                 nodeIdToClear: null,
                 ct)
             .ConfigureAwait(false);
@@ -1654,6 +1659,7 @@ internal sealed class ExecutionLifecycleCommandService(
                         execution.TenantId,
                         ExecutionProjectionStatuses.Cancelled,
                         graphJson,
+                        source: null,
                         nodeIdToClear: null,
                         innerCt)
                     .ConfigureAwait(false);
@@ -1858,6 +1864,7 @@ internal sealed class ExecutionLifecycleCommandService(
                 execution.TenantId,
                 ExecutionProjectionStatuses.Failed,
                 graphJson,
+                source: null,
                 nodeIdToClear: null,
                 innerCt)
             .ConfigureAwait(false);

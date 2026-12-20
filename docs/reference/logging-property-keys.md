@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.13 |
-| 更新日 | 2026-12-18 |
+| Version | 1.14 |
+| 更新日 | 2026-12-20 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.14（2026-12-20）**: 投影の再試行と退避をやめたので、ログ `70401`・`70403` を廃止し、`70404` を「投影の更新に失敗した」（Error）に変えた。追いつきのログ（`70411` 積んだ件数、Information / `70412` 失敗、Error）と、Engine から作った古いグラフを書かなかったログ（`30032`、Information）と、保存の後の投影を、取り消されたので積まなかったログ（`30033`、Information。グラフは追いつきが直す）を足した。`30017` は「保存済みの Checkpoint からグラフを反映した」（Debug）に変えた。
 
 **Version 1.13（2026-12-18）**: 投影キューの投影の更新が、所有を失っていたので書かずに終えたログ（`70408`、Warning）と、Worker が所有を取る前に例外になった work item を試行回数に数えずに戻したログ（`70019`、Warning）を足す。キーは既存の `ExecutionId` を使う。所有の喪失のログ（`70016`）は、Engine に載っている実行の Cancel で所有が無いときと、終端を書く前の確かめで所有を失っていたときにも出る。
 
@@ -113,7 +115,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | Delay 待機 | `70101`–`70199` | `DelayWaitSchedulerLogMessages` |
 | ownership recovery | `70201`–`70299` | `ExecutionOwnershipRecoveryLogMessages` |
 | スケジュールループ | `70301`–`70399` | `ExecutionScheduleDispatcherLogMessages` |
-| 実行投影キュー | `70401`–`70499` | `ExecutionProjectionUpdateQueueLogMessages` |
+| 実行投影キュー、Engine の通知ハンドラの登録役、投影の追いつき | `70401`–`70499` | `ExecutionProjectionUpdateQueueLogMessages`、`EngineHandlerRegistrationLogMessages`、`ExecutionProjectionCatchUpLogMessages` |
 | テナント上限のスナップショット | `70501`–`70599` | `TenantLimitSnapshotLogMessages` |
 
 ## 新規ログの重大度

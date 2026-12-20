@@ -119,6 +119,15 @@ public class ExecutionResponse
     /// </remarks>
     [JsonPropertyName("waiting")]
     public bool Waiting { get; set; }
+
+    /// <summary>グラフが、実行の記録に追いついているか。単体の取得（<c>GET /v1/executions/{id}</c>）だけが値を入れる。</summary>
+    /// <remarks>
+    /// 終端の実行で <see langword="true"/> なら、この応答の後に読むグラフは最終のもの。<see langword="false"/> なら、グラフはあとで変わる。
+    /// Worker が動かしている間は、グラフが新しくても <see langword="false"/>。一覧と開始の 201 では <see langword="null"/>。
+    /// 分岐の子のグラフが追いついているかは含まない。
+    /// </remarks>
+    [JsonPropertyName("graphUpToDate")]
+    public bool? GraphUpToDate { get; set; }
 }
 
 /// <summary><c>GET /v1/executions/counts</c> の応答。ルートの実行だけを数える。</summary>

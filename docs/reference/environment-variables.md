@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.21 |
-| 更新日 | 2026-12-19 |
+| Version | 1.22 |
+| 更新日 | 2026-12-20 |
 
 ---
+
+**Version 1.22（2026-12-20）**: `ExecutionProjectionQueue` から、投影の再試行の項目（`MaxRetryAttempts`・`RetryBaseDelayMs`・`RetryMaxDelayMs`）を消した。投影の失敗は、30 秒ごとの追いつきがやり直す。
 
 **Version 1.21（2026-12-19）**: `DrainTimeout` に足すプロセスの停止の猶予を 30 秒から 50 秒に直した。
 
@@ -90,7 +92,7 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `STATEVIA_SECRETS_KEY` | テナント秘密のマスター鍵（標準 Base64 の 32 バイト）。非空白なら `Statevia:Secrets:EncryptionKey` より優先する。Scheduler と Action Host はこの鍵を起動時に要求しない。Action Host では空白以外の値があると起動失敗する | **Service API** と **専用 Worker** の Production / Staging では未設定・開発用鍵・32 バイト以外 → **起動失敗**（メッセージに鍵値は出さない）。Development の未設定は起動する。Action Host は値があるだけで起動失敗する |
 | `Statevia:Secrets:EncryptionKey` | `STATEVIA_SECRETS_KEY` が無いときに使うマスター鍵 | 上と同じ。Service API の Production / Staging では起動必須 |
 | `Auth:Jwt:AccessTokenLifetimeMinutes` | トークン有効期間（分、≥1） | 範囲外 → **起動失敗** |
-| `ExecutionProjectionQueue:*` | Projection キュー（サイズ・リトライ遅延等） | 範囲外・矛盾 → **起動失敗** |
+| `ExecutionProjectionQueue:*` | 投影キュー。`MaxGlobalQueueSize`（待ち行列の上限、≥1。既定 16384）と `ProjectionFlushDebounceMs`（同じ実行をまとめる時間、0〜250 ms。既定 50） | 範囲外 → **起動失敗** |
 | `EventDelivery:Retry:*` | イベント配送リトライ | 範囲外・`MaxDelayMs < BaseDelayMs` → **起動失敗** |
 | `Statevia:Runtime:EnableInProcess*` | API 内 Worker / DelayWait Scheduler / OwnershipRecovery / ScheduleDispatcher の On/Off。専用 scheduler プロセスはフラグでは止まらない | 既定 On。分離 compose は API 側を false |
 | `Statevia:Runtime:Worker:MaxConcurrency` | Start / Resume のプロセス内同時件数（1〜64、コード既定 1。分離 compose 未設定時 16） | 範囲外 → **起動失敗** |

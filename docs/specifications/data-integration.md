@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.14 |
-| 更新日 | 2026-12-16 |
+| Version | 1.15 |
+| 更新日 | 2026-12-20 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
 
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.15（2026-12-20）**: 投影の元、古いグラフを書かない条件、投影の失敗と追いつきを書いた。SSE（§5.1）は、終端でもグラフが追いつくまで閉じない。終端になったことと追いついたことも知らせる。実行の Read Model に `waiting` と `graphUpToDate` を書いた。
 
 **Version 1.14（2026-12-16）**: `cancelRequested` は一度 `true` になったら戻らないことと、キャンセルの要求と完了が行き違うと `COMPLETED` かつ `cancelRequested: true` になることを書いた。要求を受けた後の投影の更新が `false` に戻す不具合を直した。
 
@@ -61,7 +63,7 @@
 
 - HTTP API 契約（[api-http.md](api-http.md)）
 - 永続化（EF Core）・Read API（`/v1/executions`、`/v1/definitions`）
-- **UI Push（SSE）**: `GET /v1/executions/{id}/stream` を実装済み（`Content-Type: text/event-stream`）。snapshot の `UpdatedAt` が変わったときだけ `GraphJson` を読み、`GraphUpdated` を `data:` 行で 1 件送出する（詳細は §5）。**WebSocket は未実装**。
+- **UI Push（SSE）**: `GET /v1/executions/{id}/stream` を実装済み（`Content-Type: text/event-stream`）。グラフか、終端・追いつきの状態が変わったときだけ `GraphJson` を読み、`GraphUpdated` を `data:` 行で 1 件送出する（詳細は §5）。**WebSocket は未実装**。
 
 ### UI（Presentation）
 
@@ -108,7 +110,9 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
   "startedAt": "2026-02-28T00:00:00Z",
   "updatedAt": "2026-02-28T00:00:00Z|null",
   "cancelRequested": false,
-  "restartLost": false
+  "restartLost": false,
+  "waiting": false,
+  "graphUpToDate": true
 }
 ```
 
@@ -223,8 +227,11 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 - **Read Model の正本**: `executions` + `execution_graph_snapshots`。UI・SSE の正本は Read API / 投影済み JSON（§5.1）。終端後の GET graph は完了ノードを含む（HTTP 受理直後の空グラフは Worker 投影までの現行ギャップ）。
 - **`execution_cursors` / `execution_waits`**: 実装済み。cursor は operational projection（GET read-model の正本ではない）。durable wait は初版 EventWait のみ。durable Wait が無い Running では cursor を INSERT しない。`Start` / `Cancel` / `Publish` / 投影キューと **同一 tx** で `executions` + `execution_graph_snapshots` と同期する。cursor 行は投影キューと checkpoint 永続化が重なっても PK 単位の原子 upsert で 1 行に収束する。
 - 投影キューは HTTP 外のバックグラウンド処理のため、投影更新前に `executions.tenant_id` でテナント境界を設定してから repository を呼ぶ。execution 行が無い場合は投影をスキップする。
+- **投影の元**: 実行が Engine に載っていれば Engine から、載っていなければ保存済みの Checkpoint から、グラフを作る。Checkpoint から作るときはグラフだけを書き、実行の状態・待機・Checkpoint・所有は変えない。終端の実行と、ほかの Worker が持ち主の実行は、Checkpoint から作らない。待機の保存の後は、Checkpoint からの投影を必ずキューに積む。
+- **古いグラフを書かない条件**: 所有を持つ Worker が書く `Running` のグラフは、新しい所有の世代のグラフがあるか、その所有を獲得した時点より新しい保存が反映済み（`projected_seq`）なら書かない（ログ `30032`）。待機も、古いグラフからは同期しない。実行の状態は書く。終端のグラフは、所有の確かめの後に必ず書く。
+- **投影の失敗と追いつき**: 投影に失敗したら、その場では再試行せずログに残す（`70404`）。30 秒ごとの追いつきが、保存の連番（`checkpoint_seq`）が反映済みの連番より進んでいて、Checkpoint の更新から 10 秒以上たち、持ち主の Worker がいない実行を、古い順に 100 件までキューに積む（ログ `70411`）。失敗した実行は、次の試行を 30 秒から倍々に、最長 10 分まで遅らせる。追いつきは Service API と Worker の両方のプロセスで動く。
 
-SSE（`GET /v1/executions/{id}/stream`）のサーバ挙動（約 2 秒間隔の snapshot `UpdatedAt` 比較）は §5.1。
+SSE（`GET /v1/executions/{id}/stream`）のサーバ挙動（約 2 秒間隔の確かめと、閉じる条件）は §5.1。
 
 ### event_store 対応表（現行）
 
@@ -284,7 +291,12 @@ SSE でサーバから UI へ「再取得のきっかけ」を送ると、ポー
 
 - **`GET /v1/executions/{id}/stream`**（`{id}` は **display_id または resource_id（UUID）**。`X-Tenant-Id` は他 Read API と同様。UI からは `EventSource` 等でプロキシ URL に接続し、テナントは [ui-auth-tenant-config.md](../guides/ui-auth-tenant-config.md) に従う）
 - 応答ヘッダ: `Content-Type: text/event-stream`、`Cache-Control: no-cache, no-transform` 等
-- **サーバ側挙動**: 約 **2 秒**間隔で snapshot の `UpdatedAt` を読む。前回送った時刻と同じなら `GraphJson` は読まず、`data:` も書かない。変わったときだけ `GraphJson` を 1 回読み、**1 行の `data:`**（`GraphUpdated`）を書く。接続を閉じるのは実行が終端（HTTP の `COMPLETED` / `CANCELED` / `FAILED`。投影の `Completed` / `Cancelled` / `Failed`）のときと、Service API が停止するときである。接続が閉じただけでは終端と判断せず、つなぎ直すか `GET /v1/executions/{id}` の `status` で確かめる。ノードが完了しているだけでは閉じない。
+- **サーバ側挙動**: 約 **2 秒**間隔で、グラフの更新時刻、実行の状態、グラフが実行の記録に追いついているかを読む。前回送ったときと同じなら `GraphJson` は読まず、`data:` も書かない。次のどれかのときに `GraphJson` を 1 回読み、**1 行の `data:`**（`GraphUpdated`）を書く。
+  - グラフの内容が変わった
+  - 実行が終端（HTTP の `COMPLETED` / `CANCELED` / `FAILED`）になった。グラフの内容が同じでも書く
+  - 終端の実行のグラフが追いついた（Checkpoint の行が消えたか、持ち主の Worker がいなくて `projected_seq` が `checkpoint_seq` に届いた）。グラフの内容が同じでも書く
+- **接続を閉じるとき**: 実行が終端で、グラフが追いつき、最後の `GraphUpdated` を書いた後に閉じる。追いつかなくても、その接続で終端を見てから **2 分**で閉じる。Service API が停止するときと、実行が無くなったときも閉じる。ノードが完了しているだけでは閉じない。
+- **接続が閉じたとき**: 閉じただけでは終端と判断しない。つなぎ直すか、`GET /v1/executions/{id}` の `status` と `graphUpToDate`（[api-http.md](api-http.md) §3.3）で確かめる。終端で `graphUpToDate` が `true` なら、購読も読み直しもやめてよい。
 
 #### 5.1.1 `data:` 行の JSON 形（`GraphUpdated`）
 
@@ -315,7 +327,7 @@ Service API は Execution Read Model 全体ではなく、グラフスナップ�
 
 - Command 送信（`201` / `204`）
 - UI は短い間隔で `GET /v1/executions/{id}` をポーリング（例: 0.5s→1s→2s などバックオフ）
-- 状態が終端または一定時間で停止
+- 状態が終端でかつ `graphUpToDate` が `true` になるか、一定時間で停止
 
 ### 6.2 SSE 併用（現行で利用可能）
 

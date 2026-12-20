@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6 |
-| 更新日 | 2026-12-16 |
+| Version | 1.7 |
+| 更新日 | 2026-12-20 |
 | 関連 | [api-http.md](../api-http.md), [concepts/execution-model.md](../../concepts/execution-model.md), [fork-join.md](fork-join.md) |
 
 ---
+
+**Version 1.7（2026-12-20）**: `conditionRouting` を checkpoint にも保存するようにした。これまでは、待機から再開した後のグラフで、再開より前のノードの `conditionRouting` が `null` になっていた。
 
 **Version 1.6（2026-12-16）**: `attempt` の説明を、実装に合わせて State ごとの通算の回数に直した。値は変わらない。
 

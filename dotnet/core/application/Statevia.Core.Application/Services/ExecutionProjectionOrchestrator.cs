@@ -7,10 +7,10 @@ using System.Text.Json;
 namespace Statevia.Core.Application.Services;
 
 /// <summary>
-/// 実行投影の更新窓口（Engine → executions / operational / queue）。
+/// 実行投影の更新窓口（Engine か保存済みの Checkpoint → executions / operational / queue）。
 /// </summary>
 /// <remarks>
-/// <para><see cref="IExecutionService.UpdateProjectionFromEngineAsync"/> と operational sync・queue Drain/Enqueue を集約する。</para>
+/// <para><see cref="IExecutionService.UpdateProjectionAsync"/> と operational sync・queue Drain/Enqueue を集約する。</para>
 /// <para>checkpoint 寿命の破棄判定自体は呼び出し側（Facade）に残し、投影 tx 内でフックとして受け取る。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
@@ -22,6 +22,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="logger">構造化ログ。</param>
 /// <param name="ownership">Worker 所有トラッカー（投影後 Unload 判定）。</param>
 /// <param name="terminalWriteGuard">終端を書く前の確かめ。</param>
+/// <param name="checkpointProjector">Engine に載っていない実行のグラフを、保存済みの Checkpoint から作る投影。</param>
 /// <param name="projectionUpdateQueue">投影更新キュー。未注入時は no-op。</param>
 /// <param name="forkChildCoordinator">子終端通知（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
@@ -38,6 +39,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     ILogger<ExecutionProjectionOrchestrator> logger,
     ExecutionOwnershipTracker ownership,
     ExecutionTerminalWriteGuard terminalWriteGuard,
+    ExecutionCheckpointProjector checkpointProjector,
     IExecutionProjectionUpdateQueue? projectionUpdateQueue = null,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
@@ -57,6 +59,31 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <returns>enqueue が終わると完了するタスク。</returns>
     public Task EnqueueAsync(Guid executionId, CancellationToken ct) =>
         _projectionUpdateQueue.EnqueueAsync(executionId, ct);
+
+    /// <summary>Checkpoint を保存して Engine を降ろした後に、保存した Checkpoint からの投影をキューへ積む。</summary>
+    /// <remarks>
+    /// 取り消されて積めなくても例外にせず、ログに残す。保存と Unload は済んでいるので、ここで例外にすると、
+    /// Worker が終わった処理を中断とみなす。積めなかった分は、30 秒ごとの追いつきが拾う。
+    /// </remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>積むか、積むのをやめると完了するタスク。</returns>
+    public async Task EnqueueAfterSaveAsync(Guid executionId, CancellationToken ct)
+    {
+        try
+        {
+            await _projectionUpdateQueue.EnqueueAsync(executionId, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            logger.ProjectionEnqueueAfterSaveCanceled(executionId);
+        }
+    }
+
+    /// <summary>これから Engine から作るグラフの出どころを返す。グラフを作る前に控えて、書くときに渡す。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <returns>グラフの出どころ。このプロセスが所有を持たなければ null。</returns>
+    public ExecutionGraphSource? GetGraphSourceOrNull(Guid executionId) => ownership.GetGraphSourceOrNull(executionId);
 
     /// <summary>
     /// Engine スナップショットから status を写像する。
@@ -155,6 +182,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <remarks>
     /// 既に終端の実行へ遅れた <c>Running</c> を書こうとしたときは、何も書かずに <see langword="false"/> を返す。
     /// 呼び出し側は Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。
+    /// 新しい持ち主か、より新しい保存のグラフが既にあるときは、グラフを書かずにログに残し、待機も古いグラフからは同期しない（戻り値は <see langword="true"/>。状態は書く）。
     /// 終端の status を書くときは <see langword="false"/> にならない。終端を固定で書く経路（合流の失敗、展開の上限）はリポジトリを直接呼ぶ。
     /// </remarks>
     /// <param name="uow">同一 tx の UoW。</param>
@@ -162,6 +190,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <param name="tenantId">テナント ID。</param>
     /// <param name="status">投影 status。</param>
     /// <param name="graphJson">グラフ JSON。</param>
+    /// <param name="source">グラフの出どころ（<see cref="GetGraphSourceOrNull"/>）。所有を持たない経路と、DB のグラフをそのまま書く終端の経路は null。</param>
     /// <param name="nodeIdToClear">クリア対象 Wait nodeId。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>書いたら <see langword="true"/>。既に終端で何も書かなかったら <see langword="false"/>。</returns>
@@ -171,14 +200,22 @@ internal sealed class ExecutionProjectionOrchestrator(
         Guid tenantId,
         string status,
         string graphJson,
+        ExecutionGraphSource? source,
         string? nodeIdToClear,
         CancellationToken ct)
     {
-        if (!await executions
-                .UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, ct)
-                .ConfigureAwait(false))
+        switch (await executions
+            .UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, source, ct)
+            .ConfigureAwait(false))
         {
-            return false;
+            case ExecutionProjectionWriteResult.AlreadyTerminal:
+                return false;
+            case ExecutionProjectionWriteResult.StatusOnly when source is not null:
+                logger.SkippedStaleEngineGraph(executionId, source.OwnerGeneration, source.CheckpointSeq);
+                // 待機も古いグラフからは作らない。新しい保存が書いた待機を消さないように、解決した待機だけを消す。
+                if (!string.IsNullOrWhiteSpace(nodeIdToClear))
+                    await executionWaits.DeleteByNodeIdAsync(uow, executionId, nodeIdToClear, ct).ConfigureAwait(false);
+                return true;
         }
 
         await SyncOperationalProjectionAsync(uow, executionId, tenantId, status, graphJson, nodeIdToClear, ct)
@@ -187,7 +224,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     }
 
     /// <summary>
-    /// Engine 状態を executions / operational へ投影し、必要なら Unload と子終端通知を行う。
+    /// Engine 状態を executions / operational へ投影し、必要なら Unload と子終端通知を行う。Engine に載っていなければ、保存済みの Checkpoint からグラフだけを作る。
     /// </summary>
     /// <remarks>
     /// <para>書く状態が終端で、このプロセスが所有を持つときだけ、トランザクションの最初で終端の前の確かめ（<see cref="ExecutionTerminalWriteGuard"/>）をする。
@@ -205,7 +242,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <param name="upsertRuntimeCheckpointAsync">runtime checkpoint upsert。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
-    public async Task UpdateProjectionFromEngineAsync(
+    public async Task UpdateProjectionAsync(
         Guid executionId,
         Func<Guid, string, string, CancellationToken, Task<bool>> shouldDiscardRuntimeCheckpointAsync,
         Func<ICoreUnitOfWork, Guid, string, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
@@ -216,9 +253,13 @@ internal sealed class ExecutionProjectionOrchestrator(
         ArgumentNullException.ThrowIfNull(discardOrRefreshRuntimeCheckpointAsync);
         ArgumentNullException.ThrowIfNull(upsertRuntimeCheckpointAsync);
 
+        var graphSource = GetGraphSourceOrNull(executionId);
         var (status, graphJson) = BuildProjectionFromEngineForQueue(executionId);
         if (status is null || graphJson is null)
+        {
+            await checkpointProjector.ProjectAsync(executionId, ct).ConfigureAwait(false);
             return;
+        }
 
         var engineExecutionId = executionId.ToString();
         // 終端を書くときは、所有の世代を控えて、トランザクションの最初で確かめる（所有が無ければ確かめずに現行どおり書く）。
@@ -250,6 +291,7 @@ internal sealed class ExecutionProjectionOrchestrator(
                         executionId,
                         status,
                         graphJson,
+                        graphSource,
                         shouldDiscardRuntimeCheckpointAsync,
                         discardOrRefreshRuntimeCheckpointAsync,
                         upsertRuntimeCheckpointAsync,
@@ -302,6 +344,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <param name="tenantId">テナント ID。</param>
     /// <param name="status">書く投影 status。</param>
     /// <param name="graphJson">書く実行グラフ JSON。</param>
+    /// <param name="source">グラフの出どころ（<see cref="GetGraphSourceOrNull"/>）。所有を持たない経路と、DB のグラフをそのまま書く終端の経路は null。</param>
     /// <param name="nodeIdToClear">消す待機のノード ID（無ければ null）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>状態を書いたとき <see langword="true"/>。既に終端で書かなかったとき <see langword="false"/>。</returns>
@@ -312,6 +355,7 @@ internal sealed class ExecutionProjectionOrchestrator(
         Guid tenantId,
         string status,
         string graphJson,
+        ExecutionGraphSource? source,
         string? nodeIdToClear,
         CancellationToken ct)
     {
@@ -323,7 +367,7 @@ internal sealed class ExecutionProjectionOrchestrator(
             return false;
         }
 
-        return await WriteProjectionAsync(uow, executionId, tenantId, status, graphJson, nodeIdToClear, ct)
+        return await WriteProjectionAsync(uow, executionId, tenantId, status, graphJson, source, nodeIdToClear, ct)
             .ConfigureAwait(false);
     }
 
@@ -336,6 +380,7 @@ internal sealed class ExecutionProjectionOrchestrator(
         Guid executionId,
         string status,
         string graphJson,
+        ExecutionGraphSource? graphSource,
         Func<Guid, string, string, CancellationToken, Task<bool>> shouldDiscardRuntimeCheckpointAsync,
         Func<ICoreUnitOfWork, Guid, string, CancellationToken, Task<bool>> discardOrRefreshRuntimeCheckpointAsync,
         Func<ICoreUnitOfWork, string, Guid, CancellationToken, Task<bool>> upsertRuntimeCheckpointAsync,
@@ -353,6 +398,7 @@ internal sealed class ExecutionProjectionOrchestrator(
                     execution.TenantId,
                     status,
                     graphJson,
+                    graphSource,
                     nodeIdToClear: null,
                     innerCt)
                 .ConfigureAwait(false))

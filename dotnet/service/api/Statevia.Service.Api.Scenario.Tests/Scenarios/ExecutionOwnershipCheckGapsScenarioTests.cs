@@ -286,7 +286,7 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
         public async Task UpdateProjectionAsync()
         {
             using var context = EnterTenant();
-            await Executions.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+            await Executions.UpdateProjectionAsync(executionId, CancellationToken.None);
         }
 
         public void Unload() => Services.GetRequiredService<IExecutionEngine>().Unload(executionId.ToString());

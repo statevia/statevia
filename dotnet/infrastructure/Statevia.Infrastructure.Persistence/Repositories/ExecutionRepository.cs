@@ -106,13 +106,6 @@ internal sealed class ExecutionRepository : IExecutionRepository
             .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct);
 
     /// <inheritdoc />
-    public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
-        uow.GetDb().ExecutionGraphSnapshots.AsNoTracking()
-            .Where(x => x.ExecutionId == executionId)
-            .Select(x => (DateTime?)x.UpdatedAt)
-            .FirstOrDefaultAsync(ct);
-
-    /// <inheritdoc />
     public Task<string?> TryGetExecutionStatusByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
         uow.GetDb().Executions.AsNoTracking()
             .Where(x => x.ExecutionId == executionId)
@@ -128,13 +121,15 @@ internal sealed class ExecutionRepository : IExecutionRepository
     /// 条件つき UPDATE なら並行しても終端を戻さない。</para>
     /// <para>条件に合わず status を更新しなかったときは graph も書かない。status と graph の組を逆行させない。</para>
     /// <para>status の UPDATE で executions の行ロックを取ってから snapshot を読むので、同じ実行への投影の書き込みはこの行ロックで直列になる。</para>
+    /// <para>グラフの世代と反映済みの連番も、この行ロックの後に読むので、ロックを待つ間にコミットされた投影を見て判定できる。</para>
     /// <para>snapshot は Ordinal 比較で未変化なら UPDATE しない（TOAST 回避）。変化した graph は終端時も含めて必ず書く。</para>
     /// </remarks>
-    public async Task<bool> UpdateExecutionAndSnapshotAsync(
+    public async Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
         string graphJson,
+        ExecutionGraphSource? source,
         CancellationToken ct)
     {
         var db = uow.GetDb();
@@ -157,19 +152,33 @@ internal sealed class ExecutionRepository : IExecutionRepository
                 ct)
             .ConfigureAwait(false);
         if (guardsTerminal && updatedRows == 0)
-            return false;
+            return ExecutionProjectionWriteResult.AlreadyTerminal;
 
         var snapshot = await db.ExecutionGraphSnapshots
             .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
             .ConfigureAwait(false);
-        if (snapshot is not null
-            && !string.Equals(snapshot.GraphJson, graphJson, StringComparison.Ordinal))
+        if (snapshot is null)
+            return ExecutionProjectionWriteResult.Written;
+
+        if (source is not null)
+        {
+            if (guardsTerminal
+                && (snapshot.OwnerGeneration > source.OwnerGeneration || snapshot.ProjectedSeq > source.CheckpointSeq))
+            {
+                return ExecutionProjectionWriteResult.StatusOnly;
+            }
+
+            // グラフが同じでも世代は進める。前の持ち主の遅れた書き込みを、次から退けるため。
+            snapshot.OwnerGeneration = Math.Max(snapshot.OwnerGeneration, source.OwnerGeneration);
+        }
+
+        if (!string.Equals(snapshot.GraphJson, graphJson, StringComparison.Ordinal))
         {
             snapshot.GraphJson = graphJson;
             snapshot.UpdatedAt = now;
         }
 
-        return true;
+        return ExecutionProjectionWriteResult.Written;
     }
 
     /// <inheritdoc />

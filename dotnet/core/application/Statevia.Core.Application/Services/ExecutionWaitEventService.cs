@@ -285,6 +285,8 @@ internal sealed class ExecutionWaitEventService(
         var engineId = uuid.Value.ToString();
         // ここまでに届いた取り消しは、Engine に適用せずに打ち切る。適用した後は下の上限つきのトークンで記録する。
         ct.ThrowIfCancellationRequested();
+        // 再開した後に次の待機へ着くと所有を手放すので、グラフの出どころは再開の前に控える。
+        var graphSource = projection.GetGraphSourceOrNull(uuid.Value);
         InvokeEngineWaitMutation(() => engine.ResumeWaitNode(engineId, nodeId, eventName));
 
         // Engine に適用した後の記録は、ローカルの Cancel の割り込みやドレインで打ち切らない（打ち切ると Engine と監査イベントが食い違ったまま戻らない）。
@@ -321,6 +323,7 @@ internal sealed class ExecutionWaitEventService(
                         engineStillLoaded,
                         pubStatus,
                         pubGraphJson,
+                        graphSource,
                         publishedPayload,
                         auditOrigin),
                     appliedToken)
@@ -466,6 +469,7 @@ internal sealed class ExecutionWaitEventService(
         bool EngineStillLoaded,
         string PubStatus,
         string PubGraphJson,
+        ExecutionGraphSource? GraphSource,
         string PublishedPayload,
         AuditOrigin AuditOrigin);
 
@@ -530,6 +534,7 @@ internal sealed class ExecutionWaitEventService(
                         persist.TenantId,
                         persist.PubStatus,
                         persist.PubGraphJson,
+                        persist.GraphSource,
                         nodeIdToClear: persist.NodeId,
                         ctInner)
                     .ConfigureAwait(false);

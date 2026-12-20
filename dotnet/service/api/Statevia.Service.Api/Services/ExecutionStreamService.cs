@@ -4,28 +4,31 @@ using System.Text.Json;
 namespace Statevia.Service.Api.Services;
 
 /// <summary>
-/// GET …/stream 用の SSE。snapshot の <c>UpdatedAt</c> が変わったときだけグラフ JSON を読み、<c>GraphUpdated</c> を 1 件書く。接続を閉じるのは、実行 status が終端のときと、Service API が停止するときだけ。
+/// GET …/stream 用の SSE。グラフの更新時刻か、終端・追いつきの状態が変わったときだけグラフ JSON を読み、<c>GraphUpdated</c> を 1 件書く。
 /// </summary>
-public sealed class ExecutionStreamService
+/// <remarks>
+/// <para>接続を閉じるのは、次のとき。実行が終端で、グラフが実行の記録に追いついた（最後のグラフを送ってから閉じる）。
+/// 終端を見てから <see cref="TerminalGraceMilliseconds"/> たっても追いつかない。実行かグラフの行が無い。Service API が停止する。</para>
+/// <para>終端になったことと追いついたことは、グラフの内容が変わらなくても知らせる。受け手は <c>GraphUpdated</c> を合図に実行を読み直すため。</para>
+/// </remarks>
+/// <param name="executions">実行サービス。</param>
+/// <param name="displayIds">表示 ID 解決。</param>
+/// <param name="timeProvider">ポーリングの待ちと、終端からの経過の計測に使う時計。</param>
+public sealed class ExecutionStreamService(
+    IExecutionService executions,
+    IDisplayIdService displayIds,
+    TimeProvider timeProvider)
 {
     /// <summary>
     /// 投影グラフ取得のポーリング間隔（ミリ秒）。
     /// </summary>
     internal const int GraphPollingIntervalMilliseconds = 2000;
 
-    private readonly IExecutionService _executions;
-    private readonly IDisplayIdService _displayIds;
-
     /// <summary>
-    /// <see cref="ExecutionStreamService"/> を生成する。
+    /// この接続で終端を見てから、グラフが追いつかなくても閉じるまでの時間（ミリ秒）。
     /// </summary>
-    /// <param name="executions">実行サービス。</param>
-    /// <param name="displayIds">表示 ID 解決。</param>
-    public ExecutionStreamService(IExecutionService executions, IDisplayIdService displayIds)
-    {
-        _executions = executions;
-        _displayIds = displayIds;
-    }
+    /// <remarks>投影が直らないときに、接続を持ち続けないため。遅れた投影はふつう 1 分以内に追いつくので、その 2 倍にした。</remarks>
+    internal const int TerminalGraceMilliseconds = 120_000;
 
     /// <summary>
     /// Server-Sent Events としてグラフ JSON の変化を書き込む。
@@ -41,7 +44,7 @@ public sealed class ExecutionStreamService
         if (ct.IsCancellationRequested)
             return;
 
-        var uuid = await _displayIds.ResolveAsync("execution", idOrUuid, ct).ConfigureAwait(false);
+        var uuid = await displayIds.ResolveAsync("execution", idOrUuid, ct).ConfigureAwait(false);
         if (uuid is null)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -49,193 +52,115 @@ public sealed class ExecutionStreamService
         }
 
         // 接続開始時に tenant + execution の存在を一度だけ確認する。
-        await _executions.EnsureExecutionExistsAsync(uuid.Value, ct).ConfigureAwait(false);
+        await executions.EnsureExecutionExistsAsync(uuid.Value, ct).ConfigureAwait(false);
 
-        var displayId = await _displayIds.GetDisplayIdAsync(DisplayIdResourceTypes.Execution, idOrUuid, ct).ConfigureAwait(false) ?? idOrUuid;
+        var displayId = await displayIds.GetDisplayIdAsync(DisplayIdResourceTypes.Execution, idOrUuid, ct).ConfigureAwait(false) ?? idOrUuid;
 
         response.Headers.ContentType = "text/event-stream";
         response.Headers.CacheControl = "no-cache, no-transform";
         response.Headers.Connection = "keep-alive";
         response.Headers["X-Accel-Buffering"] = "no";
 
-        var jsonOpts = JsonSerializerProfiles.CamelCase;
-        DateTime? lastSentUpdatedAt = null;
-
-        while (!ct.IsCancellationRequested)
-        {
-            var step = await PollStreamOnceAsync(response, uuid.Value, displayId, jsonOpts, lastSentUpdatedAt, ct).ConfigureAwait(false);
-            if (step.Stop)
-                return;
-
-            lastSentUpdatedAt = step.LastSentUpdatedAt;
-            if (step.Delay && !await DelayNextPollAsync(response, ct).ConfigureAwait(false))
-                return;
-        }
+        await PollUntilClosedAsync(response, uuid.Value, displayId, ct).ConfigureAwait(false);
     }
 
+    /// <summary>1 周で観測した状態。前に送ったときと同じなら送らない。</summary>
+    /// <param name="GraphUpdatedAt">グラフの内容が最後に変わった時刻。</param>
+    /// <param name="IsTerminal">実行が終端か。</param>
+    /// <param name="IsFinal">終端で、グラフが実行の記録に追いついているか。これより後にグラフは変わらない。</param>
+    private readonly record struct StreamState(DateTime GraphUpdatedAt, bool IsTerminal, bool IsFinal);
 
-    /// <summary>
-    /// 1 周のポーリング結果。読み取り失敗で既に待った周は <see cref="Delay"/> を使わない。
-    /// </summary>
-    /// <param name="Stop">接続を終える。</param>
-    /// <param name="Delay">次の周までポーリング間隔を待つ。</param>
-    /// <param name="LastSentUpdatedAt">送信に成功したスナップショットの更新時刻。失敗周は前回のまま。</param>
-    private readonly record struct StreamPollStep(bool Stop, bool Delay, DateTime? LastSentUpdatedAt)
+    /// <summary>1 周の読み取り結果。</summary>
+    /// <param name="State">観測した状態。</param>
+    /// <param name="GraphJson">送るグラフ。前に送ったときから変わっていなければ <see langword="null"/>。</param>
+    private sealed record StreamRead(StreamState State, string? GraphJson);
+
+    /// <summary>閉じる条件を満たすまで、ポーリング間隔ごとに読み、変わっていれば送る。</summary>
+    private async Task PollUntilClosedAsync(HttpResponse response, Guid executionId, string displayId, CancellationToken ct)
     {
-        /// <summary>接続を終える。</summary>
-        public static StreamPollStep End(DateTime? lastSentUpdatedAt) => new(true, false, lastSentUpdatedAt);
+        StreamState? lastSent = null;
+        long? terminalSince = null;
 
-        /// <summary>待たずに次の周へ進む。読み取り側で既に待っている。</summary>
-        public static StreamPollStep Again(DateTime? lastSentUpdatedAt) => new(false, false, lastSentUpdatedAt);
+        do
+        {
+            StreamRead? read;
+            try
+            {
+                read = await ReadAsync(executionId, lastSent, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (IsStreamCancellation(response, ct))
+            {
+                return;
+            }
+#pragma warning disable CA1031 // SSE ポーリング: 読み取りの失敗では接続を切らない。送信済みの状態も変えず、次の周で読み直す
+            catch (Exception)
+            {
+                continue;
+            }
+#pragma warning restore CA1031
 
-        /// <summary>ポーリング間隔を待ってから次の周へ進む。</summary>
-        public static StreamPollStep Wait(DateTime? lastSentUpdatedAt) => new(false, true, lastSentUpdatedAt);
+            if (read is null)
+                return;
+
+            if (read.GraphJson is not null)
+            {
+                if (!await WriteGraphUpdatedAsync(response, read.GraphJson, displayId, JsonSerializerProfiles.CamelCase, ct).ConfigureAwait(false))
+                    return;
+                lastSent = read.State;
+            }
+
+            if (ShouldClose(read.State, ref terminalSince))
+                return;
+        }
+        while (await DelayNextPollAsync(response, ct).ConfigureAwait(false));
     }
 
-    /// <summary>
-    /// スナップショットの更新時刻と実行 status を読み、変わったときだけグラフを送る。
-    /// </summary>
-    /// <param name="response">SSE 応答。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="displayId">クライアントへ書く表示 ID。</param>
-    /// <param name="jsonOpts">JSON シリアライズ設定。</param>
-    /// <param name="lastSentUpdatedAt">直前に送信したスナップショットの更新時刻。未送信なら null。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>次の周の動き。</returns>
-    private async Task<StreamPollStep> PollStreamOnceAsync(
-        HttpResponse response,
-        Guid executionId,
-        string displayId,
-        JsonSerializerOptions jsonOpts,
-        DateTime? lastSentUpdatedAt,
-        CancellationToken ct)
+    /// <summary>最後のグラフまで送ったか、終端を見てから待つ時間を過ぎたか。</summary>
+    /// <param name="state">この周で観測した状態。</param>
+    /// <param name="terminalSince">この接続で最初に終端を見た時点。初めて見たときにここで控える。</param>
+    private bool ShouldClose(StreamState state, ref long? terminalSince)
     {
-        var updatedAtResult = await TryGetSnapshotUpdatedAtAsync(response, executionId, ct).ConfigureAwait(false);
-        if (!updatedAtResult.ShouldContinue)
-            return StreamPollStep.End(lastSentUpdatedAt);
-        if (updatedAtResult.UpdatedAt is null)
-            return StreamPollStep.Again(lastSentUpdatedAt);
+        if (state.IsFinal)
+            return true;
+        if (!state.IsTerminal)
+            return false;
 
-        var statusResult = await TryGetExecutionStatusAsync(response, executionId, ct).ConfigureAwait(false);
-        if (!statusResult.ShouldContinue)
-            return StreamPollStep.End(lastSentUpdatedAt);
-        if (statusResult.Status is null)
-            return StreamPollStep.Again(lastSentUpdatedAt);
+        terminalSince ??= timeProvider.GetTimestamp();
+        return timeProvider.GetElapsedTime(terminalSince.Value).TotalMilliseconds >= TerminalGraceMilliseconds;
+    }
 
-        var observedUpdatedAt = updatedAtResult.UpdatedAt.Value;
-        var executionTerminal = ExecutionProjectionStatuses.IsTerminal(statusResult.Status);
-        if (lastSentUpdatedAt == observedUpdatedAt)
-        {
-            return executionTerminal
-                ? StreamPollStep.End(lastSentUpdatedAt)
-                : StreamPollStep.Wait(lastSentUpdatedAt);
-        }
+    /// <summary>投影の進みを読み、前に送ったときから変わっていればグラフも読む。</summary>
+    /// <remarks>進みを先に読む。追いついたと分かった後に読むグラフは、最終のグラフになるため。</remarks>
+    /// <returns>読み取り結果。実行かグラフの行が無ければ <see langword="null"/>。</returns>
+    private async Task<StreamRead?> ReadAsync(Guid executionId, StreamState? lastSent, CancellationToken ct)
+    {
+        var progress = await executions.TryGetGraphProgressByExecutionIdAsync(executionId, ct).ConfigureAwait(false);
+        if (progress is null)
+            return null;
 
-        var snapshotResult = await TryGetSnapshotGraphJsonAsync(response, executionId, ct).ConfigureAwait(false);
-        if (!snapshotResult.ShouldContinue)
-            return StreamPollStep.End(lastSentUpdatedAt);
-        if (snapshotResult.GraphJson is null)
-            return StreamPollStep.Again(lastSentUpdatedAt);
+        var isTerminal = ExecutionProjectionStatuses.IsTerminal(progress.Status);
+        var state = new StreamState(progress.GraphUpdatedAt, isTerminal, isTerminal && progress.IsUpToDate);
+        if (state == lastSent)
+            return new StreamRead(state, GraphJson: null);
 
-        if (!await ProcessGraphUpdateAsync(response, snapshotResult.GraphJson, displayId, jsonOpts, ct).ConfigureAwait(false))
-            return StreamPollStep.End(lastSentUpdatedAt);
-
-        return executionTerminal
-            ? StreamPollStep.End(observedUpdatedAt)
-            : StreamPollStep.Wait(observedUpdatedAt);
+        var graphJson = await executions.TryGetSnapshotGraphJsonByExecutionIdAsync(executionId, ct).ConfigureAwait(false);
+        return graphJson is null ? null : new StreamRead(state, graphJson);
     }
 
     private static bool IsStreamCancellation(HttpResponse response, CancellationToken ct) =>
         ct.IsCancellationRequested || response.HttpContext.RequestAborted.IsCancellationRequested;
 
-    private static async Task<bool> DelayNextPollAsync(HttpResponse response, CancellationToken ct)
+    private async Task<bool> DelayNextPollAsync(HttpResponse response, CancellationToken ct)
     {
         try
         {
-            await Task.Delay(GraphPollingIntervalMilliseconds, ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(GraphPollingIntervalMilliseconds), timeProvider, ct).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException) when (IsStreamCancellation(response, ct))
         {
             return false;
         }
-    }
-
-    private async Task<(bool ShouldContinue, DateTime? UpdatedAt)> TryGetSnapshotUpdatedAtAsync(
-        HttpResponse response,
-        Guid executionId,
-        CancellationToken ct)
-    {
-        try
-        {
-            var updatedAt = await _executions.TryGetSnapshotUpdatedAtByExecutionIdAsync(executionId, ct).ConfigureAwait(false);
-            if (updatedAt is null)
-                return (false, null);
-
-            return (true, updatedAt);
-        }
-        catch (OperationCanceledException) when (IsStreamCancellation(response, ct))
-        {
-            return (false, null);
-        }
-#pragma warning disable CA1031 // SSE ポーリング: 時刻読み取りの失敗では接続を切らず、観測済みも更新しない
-        catch (Exception)
-        {
-            var canContinue = await DelayNextPollAsync(response, ct).ConfigureAwait(false);
-            return (canContinue, null);
-        }
-#pragma warning restore CA1031
-    }
-
-    private async Task<(bool ShouldContinue, string? Status)> TryGetExecutionStatusAsync(
-        HttpResponse response,
-        Guid executionId,
-        CancellationToken ct)
-    {
-        try
-        {
-            var status = await _executions.TryGetExecutionStatusByExecutionIdAsync(executionId, ct).ConfigureAwait(false);
-            if (status is null)
-                return (false, null);
-
-            return (true, status);
-        }
-        catch (OperationCanceledException) when (IsStreamCancellation(response, ct))
-        {
-            return (false, null);
-        }
-#pragma warning disable CA1031 // SSE ポーリング: status 読み取りの失敗では接続を切らず、観測済みも更新しない
-        catch (Exception)
-        {
-            var canContinue = await DelayNextPollAsync(response, ct).ConfigureAwait(false);
-            return (canContinue, null);
-        }
-#pragma warning restore CA1031
-    }
-
-    private async Task<(bool ShouldContinue, string? GraphJson)> TryGetSnapshotGraphJsonAsync(HttpResponse response, Guid executionId, CancellationToken ct)
-    {
-        try
-        {
-            var snapshotGraphJson = await _executions.TryGetSnapshotGraphJsonByExecutionIdAsync(executionId, ct).ConfigureAwait(false);
-            if (snapshotGraphJson is null)
-            {
-                // スナップショット行が消えた場合はストリームを終了する。
-                return (false, null);
-            }
-            return (true, snapshotGraphJson);
-        }
-        catch (OperationCanceledException) when (IsStreamCancellation(response, ct))
-        {
-            return (false, null);
-        }
-#pragma warning disable CA1031 // SSE ポーリング: DB／実行時の未取得例外でも接続維持のためポーリングを継続する
-        catch (Exception)
-        {
-            var canContinue = await DelayNextPollAsync(response, ct).ConfigureAwait(false);
-            return (canContinue, null);
-        }
-#pragma warning restore CA1031
     }
 
     private static async Task<bool> TryWriteAsync(HttpResponse response, string payload, CancellationToken ct)
@@ -256,7 +181,7 @@ public sealed class ExecutionStreamService
         }
     }
 
-    private static async Task<bool> ProcessGraphUpdateAsync(
+    private static async Task<bool> WriteGraphUpdatedAsync(
         HttpResponse response,
         string graphJson,
         string displayId,

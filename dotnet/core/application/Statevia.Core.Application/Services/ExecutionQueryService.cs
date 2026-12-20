@@ -10,6 +10,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="displayIds">表示 ID 解決。</param>
 /// <param name="executions">executions / snapshot 永続化。</param>
 /// <param name="executionSummaries">件数と待機中の判定の読み取り。</param>
+/// <param name="graphs">グラフが実行の記録に追いついているかの読み取り。</param>
 /// <param name="authorization">横断認可（read）。</param>
 /// <param name="tenantContext">テナント文脈。</param>
 /// <param name="eventStore">event_store 読み取り。</param>
@@ -23,6 +24,7 @@ internal sealed class ExecutionQueryService(
     IDisplayIdService displayIds,
     IExecutionRepository executions,
     IExecutionSummaryRepository executionSummaries,
+    IExecutionGraphProjectionRepository graphs,
     ExecutionAuthorizationGuard authorization,
     ITenantContextAccessor tenantContext,
     IEventStoreRepository eventStore,
@@ -99,6 +101,7 @@ internal sealed class ExecutionQueryService(
                     .GetDisplayIdAsync(DisplayIdResourceTypes.Definition, execution.DefinitionId.ToString("D"), innerCt)
                     .ConfigureAwait(false) ?? execution.DefinitionId.ToString("D");
                 var waiting = await executionSummaries.IsWaitingAsync(uow, execution, innerCt).ConfigureAwait(false);
+                var progress = await graphs.TryGetProgressAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
 
                 return new ExecutionResponse
                 {
@@ -110,7 +113,8 @@ internal sealed class ExecutionQueryService(
                     UpdatedAt = execution.UpdatedAt,
                     CancelRequested = execution.CancelRequested,
                     RestartLost = execution.RestartLost,
-                    Waiting = waiting
+                    Waiting = waiting,
+                    GraphUpToDate = progress?.IsUpToDate ?? false
                 };
             },
             ct).ConfigureAwait(false);
@@ -219,9 +223,9 @@ internal sealed class ExecutionQueryService(
             ct);
 
     /// <inheritdoc />
-    public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
+    public Task<ExecutionGraphProgress?> TryGetGraphProgressByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
         executor.ExecuteReadOnlyAsync(
-            (uow, innerCt) => executions.TryGetSnapshotUpdatedAtByExecutionIdAsync(uow, executionId, innerCt),
+            (uow, innerCt) => graphs.TryGetProgressAsync(uow, executionId, innerCt),
             ct);
 
     /// <inheritdoc />

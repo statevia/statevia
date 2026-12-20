@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
 using System.Text.Json;
 
@@ -306,6 +305,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                             tenantId,
                             failureStatus,
                             graphJson,
+                            source: null,
                             nodeIdToClear: null,
                             innerCt)
                         .ConfigureAwait(false);
@@ -356,6 +356,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                 .ToList();
         }
 
+        // 合流の後に次の待機へ着くと所有を手放すので、グラフの出どころは合流の前に控える。
+        var graphSource = projection.GetGraphSourceOrNull(parentExecutionId);
         engine.CompletePhysicalJoin(
             engineId,
             evaluation.JoinState,
@@ -380,10 +382,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                     $"Physical join for execution '{parentExecutionId:D}' unloaded before Join advanced; will retry.");
             }
 
-            // SuspendHandler が checkpoint だけ進めて snapshot が遅れている場合の補正。
-            await TrySyncGraphSnapshotFromRuntimeCheckpointAsync(parentExecutionId, execution, ct)
-                .ConfigureAwait(false);
-
+            // グラフは、待機の保存が積む Checkpoint からの投影が追いつかせる。
             logger.ForkJoinProjectionSkippedAfterUnload(
                 parentExecutionId,
                 forkNodeId,
@@ -407,6 +406,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                                 execution.TenantId,
                                 writeStatus,
                                 writeGraph,
+                                graphSource,
                                 nodeIdToClear: null,
                                 innerCt)
                             .ConfigureAwait(false))
@@ -490,114 +490,4 @@ internal sealed class ExecutionForkJoinCoordinator(
 
         logger.WaitResumeQuiesceTimedOut(engineExecutionId);
     }
-
-    /// <summary>
-    /// Unload 後に runtime checkpoint が Wait 断面まで進んでいるとき、graph snapshot を追いつかせる。
-    /// </summary>
-    private async Task TrySyncGraphSnapshotFromRuntimeCheckpointAsync(
-        Guid executionId,
-        ExecutionRow execution,
-        CancellationToken ct)
-    {
-        await executor.ExecuteReadCommittedAsync(
-                async (uow, innerCt) =>
-                {
-                    var runtime = await checkpointStore
-                        .GetByExecutionIdAsync(uow, executionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (runtime is null
-                        || !ExecutionEngineSession.TryParseRuntimeCheckpoint(runtime.CheckpointJson, out var checkpoint, out _)
-                        || checkpoint.PendingWaits.Count == 0)
-                    {
-                        return;
-                    }
-
-                    var graphJson = engine.ExportExecutionGraph(executionId.ToString());
-                    if (graphJson is "{}" || string.IsNullOrWhiteSpace(graphJson))
-                    {
-                        // Engine Unload 済みなら checkpoint 内グラフを投影 JSON へ写す。
-                        graphJson = JsonSerializer.Serialize(
-                            new
-                            {
-                                nodes = checkpoint.Graph.Nodes,
-                                edges = checkpoint.Graph.Edges
-                            },
-                            JsonSerializerProfiles.CamelCase);
-                    }
-
-                    var existingSnapshot = await executions
-                        .GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (existingSnapshot?.GraphJson is not null
-                        && !IsGraphSnapshotBehindCheckpoint(existingSnapshot.GraphJson, checkpoint))
-                    {
-                        return;
-                    }
-
-                    var status = execution.Status;
-                    if (string.IsNullOrWhiteSpace(status))
-                        status = "Running";
-
-                    if (!await projection.WriteProjectionAsync(
-                                uow,
-                                executionId,
-                                execution.TenantId,
-                                status,
-                                graphJson,
-                                nodeIdToClear: null,
-                                innerCt)
-                            .ConfigureAwait(false))
-                    {
-                        return;
-                    }
-
-                    logger.SyncedGraphSnapshotFromRuntimeCheckpoint(
-                        executionId,
-                        checkpoint.PendingWaits.Count,
-                        checkpoint.Graph.Nodes.Count);
-                },
-                ct)
-            .ConfigureAwait(false);
-    }
-
-    /// <summary>永続 graph snapshot が runtime checkpoint より遅れているか。</summary>
-    private static bool IsGraphSnapshotBehindCheckpoint(
-        string snapshotGraphJson,
-        ExecutionRuntimeCheckpoint checkpoint)
-    {
-        if (!TryCountGraphNodes(snapshotGraphJson, out var snapshotNodeCount))
-            return true;
-
-        if (snapshotNodeCount < checkpoint.Graph.Nodes.Count)
-            return true;
-
-        return checkpoint.PendingWaits.Count > 0
-            && !ExecutionOperationalProjectionSync.HasDurableWaits(snapshotGraphJson);
-    }
-
-    /// <summary>グラフ JSON のノード数を数える。</summary>
-    private static bool TryCountGraphNodes(string graphJson, out int count)
-    {
-        count = 0;
-        if (string.IsNullOrWhiteSpace(graphJson))
-            return false;
-
-        try
-        {
-            using var document = JsonDocument.Parse(graphJson);
-            if (!document.RootElement.TryGetProperty(ExecutionGraphJsonProperties.Nodes, out var nodes)
-                || nodes.ValueKind != JsonValueKind.Array)
-            {
-                return false;
-            }
-
-            count = nodes.GetArrayLength();
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
-
 }

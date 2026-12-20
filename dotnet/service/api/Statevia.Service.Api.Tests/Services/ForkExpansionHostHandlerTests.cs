@@ -276,23 +276,18 @@ public sealed class ForkExpansionHostHandlerTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(
-            ICoreUnitOfWork uow,
-            Guid executionId,
-            CancellationToken ct) =>
-            throw new NotImplementedException();
-
         public Task<string?> TryGetExecutionStatusByExecutionIdAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task<bool> UpdateExecutionAndSnapshotAsync(
+        public Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             string status,
             string graphJson,
+            ExecutionGraphSource? source,
             CancellationToken ct) =>
             throw new NotImplementedException();
 
@@ -533,7 +528,7 @@ public sealed class ForkExpansionHostHandlerTests
         public Task PublishEventAsync(
             string idOrUuid, string eventName, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) =>
             throw new NotImplementedException();
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) =>
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>
             throw new NotImplementedException();

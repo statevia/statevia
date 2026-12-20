@@ -164,7 +164,7 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
         await using var db = CreateDbContext(interceptor);
         await using var uow = new CoreUnitOfWork(db);
         await uow.BeginTransactionAsync(IsolationLevel.ReadCommitted, CancellationToken.None);
-        await repository.UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, CancellationToken.None);
+        await repository.UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, source: null, CancellationToken.None);
         await uow.SaveChangesAsync(CancellationToken.None);
         await uow.CommitAsync(CancellationToken.None);
     }

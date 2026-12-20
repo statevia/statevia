@@ -190,7 +190,7 @@ public sealed class ExecutionsControllerTests
             if (ExceptionToThrow is { } ex) throw ex;
         }
 
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) =>
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
             throw new NotSupportedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
@@ -236,7 +236,7 @@ public sealed class ExecutionsControllerTests
             StartResult = new ExecutionResponse { DisplayId = "WF-DISP-1", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow, UpdatedAt = null, CancelRequested = false, RestartLost = false }
         };
 
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var request = new StartExecutionRequest { DefinitionId = "def-1", Input = null };
@@ -297,7 +297,7 @@ public sealed class ExecutionsControllerTests
             }
         };
 
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -333,7 +333,7 @@ public sealed class ExecutionsControllerTests
             }
         };
 
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -423,7 +423,7 @@ public sealed class ExecutionsControllerTests
         // Arrange
         var http = new DefaultHttpContext();
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Act
@@ -445,7 +445,7 @@ public sealed class ExecutionsControllerTests
         // Arrange
         var http = new DefaultHttpContext();
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Act
@@ -466,7 +466,7 @@ public sealed class ExecutionsControllerTests
         {
             CountResult = new ExecutionCountsResponse { Total = 3, Waiting = 1, NeedsAttention = 2, ByStatus = new ExecutionStatusCountsResponse { Active = 2, Failed = 1 } }
         };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
         var projectId = Guid.NewGuid();
 
@@ -489,7 +489,7 @@ public sealed class ExecutionsControllerTests
         // Arrange
         var http = new DefaultHttpContext();
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Act
@@ -556,7 +556,7 @@ public sealed class ExecutionsControllerTests
             GetResult = new ExecutionResponse { DisplayId = "D1", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow }
         };
 
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -578,7 +578,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService { GraphJsonResult = "{\"nodes\":[]}" };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -612,7 +612,7 @@ public sealed class ExecutionsControllerTests
                 ]
             }
         };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Act
@@ -674,7 +674,7 @@ public sealed class ExecutionsControllerTests
             }
         };
 
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -712,7 +712,7 @@ public sealed class ExecutionsControllerTests
             }
         };
 
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -736,7 +736,7 @@ public sealed class ExecutionsControllerTests
         // Act
         var executions = new FakeExecutionService();
         var display = new FakeDisplayIdService { ResolveResult = null };
-        var stream = new ExecutionStreamService(executions, display);
+        var stream = new ExecutionStreamService(executions, display, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await controller.GetStream("X", NewLifetime(), ct: CancellationToken.None);
@@ -760,7 +760,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.Cancel("X", idempotencyKey: "idem", ct: CancellationToken.None);
@@ -785,7 +785,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.Cancel("X", ct: CancellationToken.None);
@@ -811,7 +811,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.ResumeNode("X", "node-1", new ResumeNodeRequest { ResumeKey = "Approve" }, idempotencyKey: "idem", ct: CancellationToken.None);
@@ -838,7 +838,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.ResumeNode("X", "node-1", new ResumeNodeRequest { ResumeKey = "Approve" }, ct: CancellationToken.None);
@@ -865,7 +865,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.ResumeNode("X", "node-1", new ResumeNodeRequest { ResumeKey = "Approve" }, idempotencyKey: "idem", ct: CancellationToken.None);
@@ -889,7 +889,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Path = "/v1/executions/X/nodes/node-1/resume";
 
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Act & Assert
@@ -930,7 +930,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Path = "/v1/executions/X/nodes/node-1/resume";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no node") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
@@ -953,7 +953,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.ResumeNode(
@@ -985,7 +985,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var result = await controller.PublishEvent("X", new PublishEventRequest { Name = "Approve" }, idempotencyKey: "idem", ct: CancellationToken.None);
@@ -1013,7 +1013,7 @@ public sealed class ExecutionsControllerTests
         {
             ExceptionToThrow = new NotFoundException("no def")
         };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var request = new StartExecutionRequest { DefinitionId = "def-1", Input = null };
@@ -1035,7 +1035,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Headers["X-Idempotency-Key"] = "idem";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.Cancel("X", ct: CancellationToken.None));
@@ -1052,7 +1052,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Headers["X-Tenant-Id"] = "t1";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.Get("X", ct: CancellationToken.None));
@@ -1069,7 +1069,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Headers["X-Tenant-Id"] = "t1";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.GetGraph("X", ct: CancellationToken.None));
@@ -1085,7 +1085,7 @@ public sealed class ExecutionsControllerTests
         var http = new DefaultHttpContext();
         http.Request.Headers["X-Tenant-Id"] = "t1";
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Act / Assert
@@ -1103,7 +1103,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Headers["X-Tenant-Id"] = "t1";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.GetState("X", new ExecutionStateQuery { AtSeq = 1 }, ct: CancellationToken.None));
@@ -1120,7 +1120,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Headers["X-Tenant-Id"] = "t1";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.GetEvents("X", new ExecutionEventsQuery { AfterSeq = 0, Limit = 10 }, ct: CancellationToken.None));
@@ -1139,7 +1139,7 @@ public sealed class ExecutionsControllerTests
 
         var executions = new FakeExecutionService();
         var display = new ThrowingDisplayIdService(new NotFoundException("no wf"));
-        var stream = new ExecutionStreamService(executions, display);
+        var stream = new ExecutionStreamService(executions, display, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.GetStream("X", NewLifetime(), ct: CancellationToken.None));
@@ -1159,7 +1159,7 @@ public sealed class ExecutionsControllerTests
         http.Request.Path = "/v1/executions/X/events";
 
         var executions = new FakeExecutionService { ExceptionToThrow = new NotFoundException("no wf") };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await Assert.ThrowsAsync<NotFoundException>(() => controller.PublishEvent("X", new PublishEventRequest { Name = "Approve" }, ct: CancellationToken.None));
@@ -1183,7 +1183,7 @@ public sealed class ExecutionsControllerTests
         {
             StartResult = new ExecutionResponse { DisplayId = "WF-DISP-1", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow }
         };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         var request = new StartExecutionRequest { DefinitionId = "def-1", Input = null };
@@ -1211,7 +1211,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -1233,7 +1233,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService { GetResult = new ExecutionResponse { DisplayId = "D1", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow } };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -1256,7 +1256,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService { GraphJsonResult = "{\"nodes\":[]}" };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -1281,7 +1281,7 @@ public sealed class ExecutionsControllerTests
         {
             ViewResult = new ExecutionViewDto { DisplayId = "E1", ResourceId = Guid.NewGuid().ToString("D"), GraphId = "G1", Status = "ACTIVE", StartedAt = DateTime.UtcNow, UpdatedAt = null, CancelRequested = false, RestartLost = false, Nodes = [] }
         };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -1306,7 +1306,7 @@ public sealed class ExecutionsControllerTests
         {
             EventsResult = new ExecutionEventsResponseDto { Events = [], HasMore = false }
         };
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert
@@ -1330,7 +1330,7 @@ public sealed class ExecutionsControllerTests
         // Act
         var executions = new FakeExecutionService();
         var display = new FakeDisplayIdService { ResolveResult = null };
-        var stream = new ExecutionStreamService(executions, display);
+        var stream = new ExecutionStreamService(executions, display, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         await controller.GetStream("X", NewLifetime(), ct: CancellationToken.None);
@@ -1353,7 +1353,7 @@ public sealed class ExecutionsControllerTests
 
         // Act
         var executions = new FakeExecutionService();
-        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null });
+        var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);
 
         // Assert

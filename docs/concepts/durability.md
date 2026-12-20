@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.12.0 |
-| 更新日 | 2026-12-19 |
+| Version | 1.13.0 |
+| 更新日 | 2026-12-20 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.13.0（2026-12-20）**: 投影の途中でプロセスが止まっても、保存済みの checkpoint からグラフを追いつかせるようにした。投影の再試行と、失敗した実行の退避はやめた。
 
 **Version 1.12.0（2026-12-19）**: 終端の実行の所有を手放すときも checkpoint の行を消すようにした。これまでは、Cancel で終端になった実行などに、所有の外れた空の行が残っていた。待機の再開を Engine に適用した後の記録（監査イベント `EventPublished` と状態）は、同じ実行へのキャンセルで打ち切らないようにした。打ち切ると、Engine だけが進み、再開の記録が抜けた `Completed` が残りえた。
 
@@ -117,7 +119,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - 待機の再開を Engine に適用した後の記録は、同じ Worker に届いた同じ実行への Cancel では打ち切りません。記録を終えてから Cancel を適用し直します。記録には上限時間（ドレインの上限時間で打ち切るときの後片付けと同じ 10 秒）があり、超えたら試行回数に数えて work item を戻します。
 - 終端で Engine に載っていない実行の Cancel は、Engine に載せずに終えます。所有の獲得が作った空の checkpoint も消します。
 - 投影の更新は、同じ所有の間に別の経路が違う終端（合流の失敗の `Failed` など）を書いていたら、状態を書き換えず、checkpoint だけを消します。親へは DB に書かれた終端を知らせます。
-- 投影キューからの投影の更新が所有を失っていたときは、再試行も退避もせずに終えます（ログ `70408`）。Engine と所有の後始末は、その実行の処理枠に任せます。
+- 投影キューからの投影の更新が所有を失っていたときは、失敗に数えずに終えます（ログ `70408`）。Engine と所有の後始末は、その実行の処理枠に任せます。
 
 開始前の Cancel では、同じトランザクションで、実行が終端でないことと、正当な runtime checkpoint が無いことも確かめ直します。開始前でなくなっていれば何も書かず、終端ならその扱いに、動いていれば Engine に載せてから行う Cancel に進みます（ログ `30030`）。
 

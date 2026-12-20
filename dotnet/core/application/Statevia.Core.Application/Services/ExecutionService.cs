@@ -80,8 +80,8 @@ internal sealed class ExecutionService(
         queryService.TryGetSnapshotGraphJsonByExecutionIdAsync(executionId, ct);
 
     /// <inheritdoc />
-    public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
-        queryService.TryGetSnapshotUpdatedAtByExecutionIdAsync(executionId, ct);
+    public Task<ExecutionGraphProgress?> TryGetGraphProgressByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
+        queryService.TryGetGraphProgressByExecutionIdAsync(executionId, ct);
 
     /// <inheritdoc />
     public Task<string?> TryGetExecutionStatusByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
@@ -193,8 +193,8 @@ internal sealed class ExecutionService(
         checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineExecutionId, nodeId, ct);
 
     /// <inheritdoc />
-    public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) =>
-        projection.UpdateProjectionFromEngineAsync(
+    public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
+        projection.UpdateProjectionAsync(
             executionId,
             checkpoints.ShouldDiscardRuntimeCheckpointAsync,
             checkpoints.DiscardOrRefreshRuntimeCheckpointAsync,

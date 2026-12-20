@@ -4860,7 +4860,8 @@
         "tags": [
           "Executions"
         ],
-        "summary": "POST /v1/executions/{executionId}/events — body: { \"name\": \"Approve\" }。Engine.PublishEvent(executionId, eventName)。X-Idempotency-Key で冪等。X-Tenant-Id でスコープ。",
+        "summary": "POST /v1/executions/{executionId}/events — body: { \"name\": \"Approve\" }。唯一の待機への再開として受け付け、Worker が適用する。X-Idempotency-Key で冪等。X-Tenant-Id でスコープ。",
+        "description": "204 は「受け付けた」。互換の条件の外（待機が複数、許可イベントが複数、名前の不一致）は 422。終端済みの実行には 204。",
         "parameters": [
           {
             "name": "executionId",
@@ -4971,6 +4972,7 @@
           "Executions"
         ],
         "summary": "GET /v1/executions/{executionId}/stream — SSE（グラフ JSON の変化を GraphUpdated として送出）。",
+        "description": "ホストの停止の合図でも接続を閉じる。Web サーバーは処理中の要求が終わるまで停止を待つので、閉じないと、\r\n画面が開いているだけで Service API の停止が停止の猶予いっぱいまで延びる。",
         "parameters": [
           {
             "name": "executionId",
@@ -5123,7 +5125,8 @@
         "tags": [
           "Executions"
         ],
-        "summary": "POST /v1/executions/{executionId}/nodes/{nodeId}/resume — body: { \"resumeKey\": \"...\" }。PublishEvent と同様。X-Idempotency-Key で冪等。",
+        "summary": "POST /v1/executions/{executionId}/nodes/{nodeId}/resume — body: { \"resumeKey\": \"...\" }。再開を受け付け、Worker が適用する。X-Idempotency-Key で冪等。",
+        "description": "204 は「受け付けた」で、応答の直後には待機がまだ残って見えることがある。待機と照合できなければ 422。",
         "parameters": [
           {
             "name": "executionId",
@@ -7914,6 +7917,10 @@
           },
           "waiting": {
             "type": "boolean"
+          },
+          "graphUpToDate": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false

@@ -289,6 +289,70 @@ describe("useExecution", () => {
       vi.useRealTimers();
     });
 
+    it("終端でもグラフが追いついていなければ購読を続け、追いついたら閉じる", async () => {
+      // Arrange
+      mockApiGetForExecutionAndGraph(executionDto({ status: "COMPLETED", graphUpToDate: false }), defaultGraph);
+      const { result } = renderHook(() => useExecution("ex-1", { streamRefreshDebounceMs: 10 }));
+      await act(async () => {
+        await result.current.loadExecution();
+      });
+      await waitFor(() => expect(streamInstances).toHaveLength(1));
+      const stream = streamInstances[0];
+      const closedWhileLagging = vi.mocked(stream.close).mock.calls.length;
+
+      // Act
+      const finalGraph = graphDto([{ nodeId: "n-2", nodeName: "END", completedAt: "2026-01-01T00:00:05Z" }]);
+      mockApiGetForExecutionAndGraph(executionDto({ status: "COMPLETED", graphUpToDate: true }), finalGraph);
+      act(() => {
+        stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "GraphUpdated", executionId: "ex-1", patch: { nodes: [] } }) }));
+      });
+
+      // Assert
+      await waitFor(() => expect(stream.close).toHaveBeenCalled());
+      expect(closedWhileLagging).toBe(0);
+      expect(result.current.execution?.nodes.map((node) => node.nodeId)).toEqual(["n-2"]);
+      expect(streamInstances).toHaveLength(1);
+    });
+
+    it("終端でグラフが追いついていれば EventSource を開かない", async () => {
+      // Arrange
+      mockApiGetForExecutionAndGraph(executionDto({ status: "COMPLETED", graphUpToDate: true }), defaultGraph);
+      const { result } = renderHook(() => useExecution("ex-1"));
+
+      // Act
+      await act(async () => {
+        await result.current.loadExecution();
+      });
+
+      // Assert
+      expect(result.current.terminal).toBe(true);
+      expect(streamInstances).toHaveLength(0);
+    });
+
+    it("streamEnabled false のとき、終端でもグラフが追いつくまでポーリングを続ける", async () => {
+      // Arrange
+      vi.useFakeTimers();
+      mockApiGetForExecutionAndGraph(executionDto({ status: "FAILED", graphUpToDate: false }), defaultGraph);
+      const { result } = renderHook(() => useExecution("ex-1", { streamEnabled: false }));
+      await act(async () => {
+        await result.current.loadExecution();
+      });
+      mockApiGetForExecutionAndGraph(executionDto({ status: "FAILED", graphUpToDate: true }), defaultGraph);
+
+      // Act
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      const callsWhenSettled = vi.mocked(api.apiGet).mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      // Assert
+      expect(result.current.execution?.graphUpToDate).toBe(true);
+      expect(vi.mocked(api.apiGet).mock.calls.length).toBe(callsWhenSettled);
+    });
+
     it("ストリーム onmessage 後にデバウンス経過で GET が走る", async () => {
       const { result } = renderHook(() => useExecution("ex-1", { streamRefreshDebounceMs: 50 }));
 

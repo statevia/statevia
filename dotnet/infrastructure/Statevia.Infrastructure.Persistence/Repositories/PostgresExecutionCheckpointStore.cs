@@ -84,9 +84,9 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     /// <paramref name="seed"/> から使うのは <c>CheckpointJson</c> と <c>SchemaVersion</c> だけで、更新日時は現在時刻にする。</para>
     /// <para>行があるときは、未所有・同じ Worker・lease 切れを条件にした 1 文の UPDATE で世代を +1 する。
     /// 同時の獲得では後の文が先のコミットを待って条件を評価し直すので（PostgreSQL の READ COMMITTED）、
-    /// 他の Worker が先に獲得していれば 0 行になる。世代は同じトランザクションで読み直す（行ロックを持っているので変わらない）。</para>
+    /// 他の Worker が先に獲得していれば 0 行になる。世代と保存の連番は同じトランザクションで読み直す（行ロックを持っているので変わらない）。</para>
     /// </remarks>
-    public async Task<long?> TryAcquireOwnershipAsync(
+    public async Task<ExecutionOwnershipAcquisition?> TryAcquireOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string workerId,
@@ -125,7 +125,7 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
                     ct)
                 .ConfigureAwait(false);
             if (inserted == 1)
-                return InitialOwnerGeneration;
+                return new ExecutionOwnershipAcquisition(InitialOwnerGeneration, InitialCheckpointSeq);
         }
 
         var acquired = await db.ExecutionCheckpoints
@@ -147,7 +147,7 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
 
         return await db.ExecutionCheckpoints.AsNoTracking()
             .Where(x => x.ExecutionId == executionId)
-            .Select(x => x.OwnerGeneration)
+            .Select(x => new ExecutionOwnershipAcquisition(x.OwnerGeneration, x.CheckpointSeq))
             .SingleAsync(ct)
             .ConfigureAwait(false);
     }
