@@ -202,7 +202,7 @@ public sealed class ChildWorkflowRunnerTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) =>
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
             Task.CompletedTask;
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;

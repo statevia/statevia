@@ -205,6 +205,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ExecutionProjectionUpdateQueueService>();
         services.AddSingleton<IExecutionProjectionUpdateQueue>(sp => sp.GetRequiredService<ExecutionProjectionUpdateQueueService>());
         services.AddHostedService(sp => sp.GetRequiredService<ExecutionProjectionUpdateQueueService>());
+        services.AddHostedService<ExecutionProjectionCatchUpHostedService>();
         // Engine の通知ハンドラの登録役。投影キューの後・Worker の前に起動し、逆順に止まるよう、この位置で登録する。
         services.AddHostedService<EngineHandlerRegistrationService>();
         var runtimeOptions = configuration.GetSection(RuntimeOptions.SectionName).Get<RuntimeOptions>()
@@ -314,10 +315,6 @@ public static class ServiceCollectionExtensions
             .Bind(configuration.GetSection("ExecutionProjectionQueue"))
             .Validate(o => o.MaxGlobalQueueSize >= 1, "ExecutionProjectionQueue:MaxGlobalQueueSize must be >= 1.")
             .Validate(o => o.ProjectionFlushDebounceMs is >= 0 and <= 250, "ExecutionProjectionQueue:ProjectionFlushDebounceMs must be between 0 and 250.")
-            .Validate(o => o.MaxRetryAttempts is >= 1 and <= 100, "ExecutionProjectionQueue:MaxRetryAttempts must be between 1 and 100.")
-            .Validate(o => o.RetryBaseDelayMs is >= 0 and <= 60_000, "ExecutionProjectionQueue:RetryBaseDelayMs must be between 0 and 60000.")
-            .Validate(o => o.RetryMaxDelayMs is >= 0 and <= 600_000, "ExecutionProjectionQueue:RetryMaxDelayMs must be between 0 and 600000.")
-            .Validate(o => o.RetryMaxDelayMs >= o.RetryBaseDelayMs, "ExecutionProjectionQueue:RetryMaxDelayMs must be >= RetryBaseDelayMs.")
             .ValidateOnStart();
     }
     /// <summary>Execution Policy / Docker サンドボックス Options のバインドと起動時検証（分類 A）。</summary>

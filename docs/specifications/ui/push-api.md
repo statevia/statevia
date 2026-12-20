@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.4 |
-| 更新日 | 2026-09-30 |
+| Version | 1.5 |
+| 更新日 | 2026-12-20 |
 | 関連 | [data-integration.md](../data-integration.md), [api-http.md](../api-http.md), [../guides/ui-auth-tenant-config.md](../../guides/ui-auth-tenant-config.md) |
 
 ---
@@ -18,6 +18,8 @@
 - **SHOULD**: UI は同一オリジン `/api/core/*` プロキシ経由で Service API に接続する。
 
 ---
+
+**Version 1.5（2026-12-20）**: Studio は、終端でもグラフが追いつくまで購読を続ける（§4）。
 
 **Version 1.4（2026-09-30）**: 集合配送は実行一覧のページ操作から `POST /v1/events`。候補は `GET /v1/event-subscriptions`。ノード Resume は詳細の副経路。
 
@@ -63,7 +65,9 @@ X-Tenant-Id: <tenant_key>
   "startedAt": "2026-02-18T01:20:00Z",
   "updatedAt": "2026-02-18T01:20:05Z",
   "cancelRequested": false,
-  "restartLost": false
+  "restartLost": false,
+  "waiting": false,
+  "graphUpToDate": false
 }
 ```
 
@@ -77,7 +81,8 @@ GET /v1/executions/{id}/stream
 
 - **Server-Sent Events (SSE)** のみ（`Content-Type: text/event-stream`）。**WebSocket は未実装**。
 - Principal 必須。未認証は **401**。
-- サーバは約 2 秒周期で snapshot の `UpdatedAt` を比較し、変わったときだけ `GraphJson` を読んで `data:` 行を 1 件書く（長接続）。Studio はその受信を再取得のきっかけにし、パッチを描画へマージしない。
+- サーバは約 2 秒周期で確かめ、グラフか、終端・追いつきの状態が変わったときだけ `data:` 行を 1 件書く（長接続）。閉じる条件は [data-integration.md](../data-integration.md) §5.1。Studio はその受信を再取得のきっかけにし、パッチを描画へマージしない。
+- Studio は、実行が終端で `graphUpToDate` が `true` のときに購読をやめる。`false` の間は購読を続け、接続が閉じたらつなぎ直す。SSE を使わない定期の読み直しも、同じ条件で止める。
 - **テナント**: `X-Tenant-Id`（`EventSource` では [ui-auth-tenant-config.md](../../guides/ui-auth-tenant-config.md) の `?tenantId=` 経由）。
 - ペイロード形式は §5 および [data-integration.md](../data-integration.md) §5.1.1 を参照。
 

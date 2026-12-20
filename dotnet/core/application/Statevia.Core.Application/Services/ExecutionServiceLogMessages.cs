@@ -384,21 +384,47 @@ internal static partial class ExecutionServiceLogMessages
         int pendingWaits);
 
     /// <summary>
-    /// Join の後に Unload した実行の checkpoint から、実行グラフのスナップショットと運用の投影を同期したことを記録する。
+    /// 保存済みの Checkpoint からグラフを作って反映したことを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="pendingWaits">checkpoint の解消されていない待機の数。</param>
-    /// <param name="checkpointNodes">checkpoint のノードの数。</param>
+    /// <param name="checkpointSeq">反映した保存の連番。</param>
     [LoggerMessage(
         EventId = 30017,
-        Level = LogLevel.Information,
-        Message = "Synced graph snapshot from runtime checkpoint after Join unload. ExecutionId={executionId} PendingWaits={pendingWaits} CheckpointNodes={checkpointNodes}")]
-    public static partial void SyncedGraphSnapshotFromRuntimeCheckpoint(
+        Level = LogLevel.Debug,
+        Message = "Projected execution graph from runtime checkpoint. ExecutionId={executionId} CheckpointSeq={checkpointSeq}")]
+    public static partial void ProjectedGraphFromCheckpoint(
         this ILogger logger,
         Guid executionId,
-        int pendingWaits,
-        int checkpointNodes);
+        long checkpointSeq);
+
+    /// <summary>
+    /// 新しい持ち主か、より新しい保存のグラフが既にあるので、Engine から作った古いグラフを書かなかったことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ownerGeneration">グラフを作った所有の世代。</param>
+    /// <param name="checkpointSeq">グラフを作った所有を獲得した時点の保存の連番。</param>
+    [LoggerMessage(
+        EventId = 30032,
+        Level = LogLevel.Information,
+        Message = "Skipped stale execution graph built from engine. ExecutionId={executionId} OwnerGeneration={ownerGeneration} CheckpointSeq={checkpointSeq}")]
+    public static partial void SkippedStaleEngineGraph(
+        this ILogger logger,
+        Guid executionId,
+        long ownerGeneration,
+        long checkpointSeq);
+
+    /// <summary>保存の後の投影を、取り消されたので積まなかったことを記録する。グラフは追いつきが直す。</summary>
+    /// <param name="logger">出力先のロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 30033,
+        Level = LogLevel.Information,
+        Message = "Projection enqueue after checkpoint save was canceled; catch-up will project it. ExecutionId={executionId}")]
+    public static partial void ProjectionEnqueueAfterSaveCanceled(
+        this ILogger logger,
+        Guid executionId);
 
     /// <summary>
     /// 待機に達した後、または Fork の展開の後の checkpoint の保存で所有の世代の不一致（fencing の喪失）が起き、checkpoint を保存せずに（投影は書いたうえで）Engine から外したことを記録する。

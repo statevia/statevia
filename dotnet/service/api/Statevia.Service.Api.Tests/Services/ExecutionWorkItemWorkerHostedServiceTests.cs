@@ -2880,7 +2880,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) =>
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
 
         public Task<ExecutionViewDto> GetExecutionViewAsync(string idOrUuid, CancellationToken ct) =>

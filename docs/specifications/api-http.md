@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.54 |
-| 更新日 | 2026-12-10 |
+| Version | 1.55 |
+| 更新日 | 2026-12-20 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.55（2026-12-20）**: 追加。`GET /v1/executions/{executionId}` に、グラフが実行の記録に追いついているかを表す `graphUpToDate` を返す（§3.3）。SSE（§3.7）は、終端でもグラフが追いつくまで閉じない。
 
 **Version 1.54（2026-12-10）**: §3.9 イベント送信と §3.10 ノード再開の 204 を「受け付け」に変えた。永続化した待機と照合して Worker へ積み、Engine での適用は Worker が行う。終端済みの実行へのイベント送信は 422 から 204 に変わった。Engine 未ロードかつ checkpoint 無しの 422 は HTTP では返らない。
 
@@ -493,6 +495,11 @@ HTTP の実行ステータスは次の契約の値だけを使う。DB の `exec
 **GET /v1/executions/{executionId}**
 
 - Response: 200 OK、**一覧と同一形の `ExecutionResponse`**（UI の ExecutionDTO と整合。`waiting` を含む）。404 は未存在または Project 未所属。実行リソース許可の外は **403**（`RESOURCE_GRANT_DENIED`）。
+- **`graphUpToDate`**（真偽値）: グラフ（§3.4）が、実行の記録に追いついているか。
+  - 終端の実行で `true` なら、この応答の後に読むグラフは最終のもの。`false` なら、グラフはあとで変わるので、読み直す。
+  - Worker が動かしている間は、グラフが新しくても `false`。終端になった直後も、Worker が最後のグラフを書き終えるまで `false`。
+  - 対象は指定した実行のグラフだけで、合成して返す並列分岐の子のグラフは含まない。
+  - 一覧と `POST /v1/executions` の 201 では `null`。
 
 ### 3.4 実行グラフ取得
 
@@ -562,7 +569,7 @@ Response: 200 OK、Content-Type: application/json。`execution_graph_snapshots` 
 
 **GET /v1/executions/{executionId}/stream**
 
-- Response: **`200`**、`Content-Type: text/event-stream`。本文は SSE の **`data:`** 行に JSON（`type: GraphUpdated`）。接続維持型。サーバは約 2 秒周期で snapshot の `UpdatedAt` を比較し、変わったときだけ `GraphJson` を読んで `data:` を 1 件書く。
+- Response: **`200`**、`Content-Type: text/event-stream`。本文は SSE の **`data:`** 行に JSON（`type: GraphUpdated`）。接続維持型。サーバは約 2 秒周期で確かめ、グラフが変わったとき、実行が終端になったとき、終端でグラフが追いついたときに `data:` を 1 件書く。終端でグラフが追いついたら閉じ、追いつかなくても、その接続で終端を見てから 2 分で閉じる。
 - **必須**: Principal（JWT または `X-Api-Key`）と `X-Tenant-Id`。未認証は **401**。SSE も `/v1/executions` 配下のため Middleware の Principal 必須と同一。
 - テナントは **`X-Tenant-Id`**（UI から `EventSource` でヘッダが付けられない場合は [ui-auth-tenant-config.md](../guides/ui-auth-tenant-config.md) のクエリ経由とプロキシ Cookie）。
 - 詳細ペイロードは [data-integration.md](data-integration.md) §5.1 を正とする。

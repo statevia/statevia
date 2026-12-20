@@ -65,6 +65,9 @@ internal sealed class ExecutionRecoveryService(
         if (ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(execution.Status))
             return;
 
+        // Engine を動かす前に控える。動かした後だと、待機の保存で所有を手放した後の値（null）になり得る。
+        var graphSource = projection.GetGraphSourceOrNull(executionId);
+
         // Worker が BeginOwnedSession 済み前提。hydrate 後、完了フロンティア／PendingWaits から継続する。
         await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
 
@@ -83,6 +86,7 @@ internal sealed class ExecutionRecoveryService(
                             tenantId,
                             status,
                             graphJson,
+                            graphSource,
                             nodeIdToClear: null,
                             innerCt)
                         .ConfigureAwait(false))

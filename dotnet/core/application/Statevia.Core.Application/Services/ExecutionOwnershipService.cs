@@ -54,7 +54,7 @@ internal sealed class ExecutionOwnershipService(
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaseDuration, TimeSpan.Zero);
 
         var leaseUntil = DateTime.UtcNow.Add(leaseDuration);
-        var generation = await executor.ExecuteReadCommittedAsync(
+        var acquired = await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
                 var seed = new ExecutionCheckpointDocument
@@ -75,10 +75,11 @@ internal sealed class ExecutionOwnershipService(
             },
             ct).ConfigureAwait(false);
 
-        if (generation is long gen)
-            ownership.Set(executionId, workerId, gen);
+        if (acquired is null)
+            return null;
 
-        return generation;
+        ownership.Set(executionId, workerId, acquired.OwnerGeneration, acquired.CheckpointSeq);
+        return acquired.OwnerGeneration;
     }
 
     /// <summary>
@@ -189,7 +190,7 @@ internal sealed class ExecutionOwnershipService(
                 // 終端後に Unload すると投影キューが engine 不在でスキップし、
                 // Start 直後の不完全 graph のまま Completed だけ残る。最終投影を先に確定する。
                 await projection.DrainAsync(executionId, ct).ConfigureAwait(false);
-                await projection.UpdateProjectionFromEngineAsync(
+                await projection.UpdateProjectionAsync(
                         executionId,
                         checkpoints.ShouldDiscardRuntimeCheckpointAsync,
                         checkpoints.DiscardOrRefreshRuntimeCheckpointAsync,
@@ -226,6 +227,7 @@ internal sealed class ExecutionOwnershipService(
                 await checkpoints.PersistCheckpointKeepLoadedAsync(engineId, ct).ConfigureAwait(false);
                 engine.Unload(engineId);
                 logger.NoProgressWatchdogUnloaded(executionId, idleWatch.ElapsedMilliseconds);
+                await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
                 return;
             }
 

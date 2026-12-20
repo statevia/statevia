@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.34 |
+| Version | 1.35 |
 | 更新日 | 2026-12-20 |
+
+**Version 1.35（2026-12-20）**: `execution_graph_snapshots.projected_seq`・`owner_generation` を書くようにした。列は変えていない。
 
 **Version 1.34（2026-12-20）**: 投影の遅れと、グラフを書いた持ち主を見分ける列を足した。`execution_runtime_checkpoints.checkpoint_seq`（保存の連番）と、`execution_graph_snapshots.projected_seq`・`owner_generation`（マイグレーション `AddProjectionSequenceColumns`）。保存の連番は Checkpoint の中身を保存するたびに 1 増える。グラフの 2 列はまだ書かない（既定値 0 のまま）。
 
@@ -298,8 +300,8 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | execution_id | uuid | PK, NOT NULL | 実行 ID |
 | graph_json | text | NOT NULL | ExecutionGraph の JSON |
 | updated_at | timestamptz | NOT NULL | 更新日時 |
-| projected_seq | bigint | NOT NULL, 既定 0 | このグラフに反映済みの保存の連番（`execution_runtime_checkpoints.checkpoint_seq`）。保存済みの Checkpoint からグラフを作ったときだけ進め、小さくはしない。現行の実装はまだ書かない |
-| owner_generation | bigint | NOT NULL, 既定 0 | このグラフを書いた持ち主の所有の世代。古い世代の持ち主が新しいグラフを上書きしないために使う。現行の実装はまだ書かない |
+| projected_seq | bigint | NOT NULL, 既定 0 | このグラフに反映済みの保存の連番（`execution_runtime_checkpoints.checkpoint_seq`）。保存済みの Checkpoint からグラフを作ったときだけ進め、小さくはしない |
+| owner_generation | bigint | NOT NULL, 既定 0 | このグラフを書いた持ち主の所有の世代。古い世代の持ち主が新しいグラフを上書きしないために使う。所有を持たない経路の書き込みでは変えない |
 
 ### 2.10.1 execution_cursors
 

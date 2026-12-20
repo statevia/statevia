@@ -53,7 +53,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         await second.CommitAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(ReleasedGeneration + 1, firstGeneration);
+        Assert.Equal(ReleasedGeneration + 1, firstGeneration?.OwnerGeneration);
         Assert.Null(secondGeneration);
         var row = await ReadCheckpointAsync(executionId);
         Assert.Equal(ReleasedGeneration + 1, row.OwnerGeneration);
@@ -81,7 +81,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         await second.CommitAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(1, firstGeneration);
+        Assert.Equal(1, firstGeneration?.OwnerGeneration);
         Assert.Null(secondGeneration);
         var row = await ReadCheckpointAsync(executionId);
         Assert.Equal(1, row.OwnerGeneration);
@@ -400,8 +400,8 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
     }
 
     private async Task<long?> AcquireAndCommitAsync(Guid executionId, string workerId) =>
-        await WithCommittedUnitOfWorkAsync(uow => _store.TryAcquireOwnershipAsync(
-            uow, executionId, workerId, DateTime.UtcNow.AddMinutes(5), seed: null, CancellationToken.None));
+        (await WithCommittedUnitOfWorkAsync(uow => _store.TryAcquireOwnershipAsync(
+            uow, executionId, workerId, DateTime.UtcNow.AddMinutes(5), seed: null, CancellationToken.None)))?.OwnerGeneration;
 
     private async Task<T> WithCommittedUnitOfWorkAsync<T>(Func<ICoreUnitOfWork, Task<T>> operation)
     {
@@ -474,7 +474,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         using var scope = Fixture.Factory!.Services.CreateScope();
         var services = scope.ServiceProvider;
         var tracker = services.GetRequiredService<ExecutionOwnershipTracker>();
-        tracker.Set(executionId, workerId, generation);
+        tracker.Set(executionId, workerId, generation, checkpointSeq: 0);
         try
         {
             using var context = services.GetRequiredService<ITenantContextAccessor>().SetContext(new TenantContextState(

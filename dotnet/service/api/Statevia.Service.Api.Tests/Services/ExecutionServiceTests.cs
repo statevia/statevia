@@ -301,11 +301,15 @@ public sealed class ExecutionServiceTests
         public Guid? LastEnqueueExecutionId { get; private set; }
         public Exception? DrainException { get; set; }
 
+        /// <summary>積むときに呼ぶ。積む途中の取り消しに使う。</summary>
+        public Action? OnEnqueue { get; init; }
+
         public Task EnqueueAsync(Guid executionId, CancellationToken ct)
         {
             EnqueueCalls += 1;
             LastEnqueueExecutionId = executionId;
-            return Task.CompletedTask;
+            OnEnqueue?.Invoke();
+            return ct.IsCancellationRequested ? Task.FromCanceled(ct) : Task.CompletedTask;
         }
 
         public Task DrainAsync(Guid executionId, CancellationToken ct)
@@ -509,6 +513,9 @@ public sealed class ExecutionServiceTests
 
         /// <summary>設定時、Running の書き込みは「既に終端」として何も書かずに false を返す。</summary>
         public bool RejectRunningUpdates { get; set; }
+
+        /// <summary>新しいグラフが既にあるときと同じく、状態だけを書いたことにする。</summary>
+        public bool WriteStatusOnly { get; init; }
         public (int TotalCount, List<(ExecutionRow Execution, string? DisplayId, bool Waiting)> Items) ListWithDisplayIdsPageResult { get; set; } = (0, []);
 
         /// <summary><see cref="IExecutionRepository.ListWithDisplayIdsPageAsync"/> の呼び出し回数。</summary>
@@ -562,26 +569,24 @@ public sealed class ExecutionServiceTests
             return SnapshotByExecutionId;
         }
 
-        public DateTime? SnapshotUpdatedAt { get; set; }
 
         public string? ExecutionStatus { get; set; }
 
-        public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
-            Task.FromResult(SnapshotUpdatedAt);
 
         public Task<string?> TryGetExecutionStatusByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             Task.FromResult(ExecutionStatus);
 
-        public async Task<bool> UpdateExecutionAndSnapshotAsync(
+        public async Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             string status,
             string graphJson,
+            ExecutionGraphSource? source,
             CancellationToken ct)
         {
             _ = uow;
             if (RejectRunningUpdates && status == ExecutionProjectionStatuses.Running)
-                return false;
+                return ExecutionProjectionWriteResult.AlreadyTerminal;
 
             Updates.Add((executionId, status, graphJson));
             if (ByIdResult is not null && ByIdResult.ExecutionId == executionId)
@@ -591,7 +596,7 @@ public sealed class ExecutionServiceTests
             }
 
             await Task.Yield(); // async boundary for coverage
-            return true;
+            return WriteStatusOnly ? ExecutionProjectionWriteResult.StatusOnly : ExecutionProjectionWriteResult.Written;
         }
 
         public int MarkRestartLostCalls { get; private set; }
@@ -742,7 +747,7 @@ public sealed class ExecutionServiceTests
             return Task.CompletedTask;
         }
 
-        public Task<long?> TryAcquireOwnershipAsync(
+        public Task<ExecutionOwnershipAcquisition?> TryAcquireOwnershipAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             string workerId,
@@ -756,7 +761,8 @@ public sealed class ExecutionServiceTests
             _ = leaseUntilUtc;
             _ = seed;
             AcquireCalls += 1;
-            return Task.FromResult(AcquireGenerationToReturn);
+            return Task.FromResult(
+                AcquireGenerationToReturn is { } generation ? new ExecutionOwnershipAcquisition(generation, CheckpointSeq: 0) : null);
         }
 
         public Task<ExecutionOwnershipLockResult> TryLockOwnershipAsync(
@@ -2673,7 +2679,7 @@ public sealed class ExecutionServiceTests
     /// 終端した子の投影では、子が書いた vars のパスと値・完了した状態・終端 output を Fork の子コーディネータへ渡す。引き継いだだけの値は含めない。
     /// </summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenTerminal_NotifiesForkChildWithBranchWritesOnly()
+    public async Task UpdateProjectionAsync_WhenTerminal_NotifiesForkChildWithBranchWritesOnly()
     {
         // Arrange
         var executionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeef2");
@@ -2724,7 +2730,7 @@ public sealed class ExecutionServiceTests
         var sut = BuildTerminalProjectionService(sqlite, engine, coordinator, executionId);
 
         // Act
-        await sut.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+        await sut.UpdateProjectionAsync(executionId, CancellationToken.None);
 
         // Assert
         var notified = Assert.Single(coordinator.ChildTerminalNotifications);
@@ -2743,7 +2749,7 @@ public sealed class ExecutionServiceTests
     /// 何も書かずに終端した子の投影では、states / vars / output を null で Fork の子コーディネータへ渡す。
     /// </summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenTerminalWithoutWrites_NotifiesForkChildWithNulls()
+    public async Task UpdateProjectionAsync_WhenTerminalWithoutWrites_NotifiesForkChildWithNulls()
     {
         // Arrange
         var executionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeef3");
@@ -2767,7 +2773,7 @@ public sealed class ExecutionServiceTests
         var sut = BuildTerminalProjectionService(sqlite, engine, coordinator, executionId);
 
         // Act
-        await sut.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+        await sut.UpdateProjectionAsync(executionId, CancellationToken.None);
 
         // Assert
         var notified = Assert.Single(coordinator.ChildTerminalNotifications);
@@ -2814,7 +2820,7 @@ public sealed class ExecutionServiceTests
 
     /// <summary>非公開投影更新処理が実行行とスナップショットを更新する。</summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_PrivateMethod_UpdatesExecutionAndSnapshot()
+    public async Task UpdateProjectionAsync_PrivateMethod_UpdatesExecutionAndSnapshot()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -2869,7 +2875,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+        await sut.UpdateProjectionAsync(executionId, CancellationToken.None);
 
         // Assert
         Assert.Single(executionRepo.Updates);
@@ -2879,12 +2885,12 @@ public sealed class ExecutionServiceTests
 
     /// <summary>所有中の終端投影は checkpoint 行を Delete する。</summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenOwnedAndTerminal_DeletesCheckpoint()
+    public async Task UpdateProjectionAsync_WhenOwnedAndTerminal_DeletesCheckpoint()
     {
         // Arrange
         var executionId = Guid.Parse("99999999-9999-9999-9999-999999999999");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 1);
+        ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore
         {
             DocumentById = new ExecutionCheckpointDocument
@@ -2942,7 +2948,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+        await sut.UpdateProjectionAsync(executionId, CancellationToken.None);
 
         // Assert
         Assert.Equal(1, checkpointStore.DeleteCalls);
@@ -2954,12 +2960,12 @@ public sealed class ExecutionServiceTests
     /// Running 投影を書いたあとに live snapshot が終端でも checkpoint を消さず Unload しない。
     /// </summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenOwnedRunningProjectionThenLiveTerminal_DoesNotUnload()
+    public async Task UpdateProjectionAsync_WhenOwnedRunningProjectionThenLiveTerminal_DoesNotUnload()
     {
         // Arrange
         var executionId = Guid.Parse("88888888-8888-8888-8888-888888888888");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 1);
+        ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore
         {
             DocumentById = new ExecutionCheckpointDocument
@@ -3029,7 +3035,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+        await sut.UpdateProjectionAsync(executionId, CancellationToken.None);
 
         // Assert
         Assert.Equal("Running", executionRepo.Updates[0].Status);
@@ -4706,52 +4712,6 @@ public sealed class ExecutionServiceTests
         Assert.Null(json);
     }
 
-    /// <summary>スナップショット行の UpdatedAt を execution ID で取得できる。</summary>
-    [Fact]
-    public async Task TryGetSnapshotUpdatedAtByExecutionIdAsync_ReturnsUpdatedAt()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var expected = new DateTime(2026, 5, 16, 11, 0, 0, DateTimeKind.Utc);
-        var executionRepo = new FakeExecutionRepository
-        {
-            SnapshotUpdatedAt = expected
-        };
-        var sut = MakeSut(
-            new FakeCommandDedupService(null),
-            new FakeCommandDedupRepository(),
-            new FakeExecutionEngine(),
-            new FakeDisplayIdService(),
-            executionRepo,
-            new FakeEventStoreRepository());
-
-        // Act
-        var updatedAt = await sut.TryGetSnapshotUpdatedAtByExecutionIdAsync(executionId, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(expected, updatedAt);
-    }
-
-    /// <summary>スナップショット行が無いとき UpdatedAt は null。</summary>
-    [Fact]
-    public async Task TryGetSnapshotUpdatedAtByExecutionIdAsync_ReturnsNull_WhenMissing()
-    {
-        // Arrange
-        var sut = MakeSut(
-            new FakeCommandDedupService(null),
-            new FakeCommandDedupRepository(),
-            new FakeExecutionEngine(),
-            new FakeDisplayIdService(),
-            new FakeExecutionRepository(),
-            new FakeEventStoreRepository());
-
-        // Act
-        var updatedAt = await sut.TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid.NewGuid(), CancellationToken.None);
-
-        // Assert
-        Assert.Null(updatedAt);
-    }
-
     /// <summary>実行行の status を execution ID で取得できる。</summary>
     [Fact]
     public async Task TryGetExecutionStatusByExecutionIdAsync_ReturnsStatus()
@@ -4798,7 +4758,7 @@ public sealed class ExecutionServiceTests
 
     /// <summary>Engine にスナップショットが無いとき投影更新をスキップする。</summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenEngineSnapshotNull_DoesNotUpdate()
+    public async Task UpdateProjectionAsync_WhenEngineSnapshotNull_DoesNotUpdate()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -4821,7 +4781,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.UpdateProjectionFromEngineAsync(executionId, CancellationToken.None);
+        await sut.UpdateProjectionAsync(executionId, CancellationToken.None);
 
         // Assert
         Assert.Empty(executionRepo.Updates);
@@ -4862,7 +4822,7 @@ public sealed class ExecutionServiceTests
     private static ExecutionOwnershipTracker OwnedBy(Guid executionId)
     {
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 1);
+        ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
         return ownership;
     }
 
@@ -5081,6 +5041,7 @@ public sealed class ExecutionServiceTests
             displayIds,
             executions,
             new ExecutionSummaryRepository(),
+            new ExecutionGraphProjectionRepository(executions),
             authorization,
             sqlite.TenantAccessor,
             eventStore,
@@ -5108,6 +5069,11 @@ public sealed class ExecutionServiceTests
             NullLogger<ExecutionProjectionOrchestrator>.Instance,
             ownership,
             terminalWriteGuard,
+            new ExecutionCheckpointProjector(
+                checkpointStoreResolved,
+                new ExecutionGraphProjectionRepository(executions),
+                executor,
+                NullLogger<ExecutionCheckpointProjector>.Instance),
             projectionUpdateQueue,
             forkChildCoordinator);
         var snapshotFactory = new FakeExecutionSecuritySnapshotFactory(sqlite.TenantAccessor);
@@ -6787,7 +6753,7 @@ public sealed class ExecutionServiceTests
         // Arrange
         var executionId = Guid.Parse("03030303-0303-0303-0303-030303030303");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore { GenerationUpsertResult = false };
         var engine = new FakeExecutionEngine
         {
@@ -7308,7 +7274,7 @@ public sealed class ExecutionServiceTests
         // Arrange
         var executionId = Guid.Parse("55555555-5555-5555-5555-555555555555");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 1);
+        ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
         var engine = new FakeExecutionEngine
         {
             UnloadExceptionToThrow = new InvalidOperationException("unload failed")
@@ -7382,7 +7348,7 @@ public sealed class ExecutionServiceTests
         // Arrange
         var executionId = Guid.Parse("77777777-7777-7777-7777-777777777777");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore();
         var engine = new FakeExecutionEngine
         {
@@ -7558,7 +7524,7 @@ public sealed class ExecutionServiceTests
             LockOwnershipResult = false
         };
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var engine = new FakeExecutionEngine
         {
             SnapshotToReturn = null,
@@ -7658,7 +7624,7 @@ public sealed class ExecutionServiceTests
 
         var eventStore = new FakeEventStoreRepository();
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
 
         var sut = BuildExecutionService(
@@ -7729,7 +7695,7 @@ public sealed class ExecutionServiceTests
             }
         };
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
         using var sqlite = new SqliteTestDatabase();
         var sut = BuildExecutionService(
@@ -8094,7 +8060,7 @@ public sealed class ExecutionServiceTests
         public RunningPersistScenario(string path)
         {
             _path = path;
-            _ownership.Set(_executionId, "worker-1", 3);
+            _ownership.Set(_executionId, "worker-1", 3, checkpointSeq: 0);
             Engine = CreateRunningForkParentEngine(_executionId, path is "recover" or "join" ? GraphWithoutWaits : WaitingGraph);
             Engine.OnResumeWaitNode = () => Engine.GraphJsonToReturn = GraphWithoutWaits;
             Engine.CheckpointToExport = path is "recover" or "resume" or "join"
@@ -8166,7 +8132,7 @@ public sealed class ExecutionServiceTests
                 "join" => ResumeChildCompletedAsync(sut, _executionId),
                 "persist" => sut.PersistCheckpointAndUnloadAsync(_executionId, "node-1", CancellationToken.None),
                 "await" => sut.AwaitLocalExecutionLoadAsync(_executionId, Timeout.InfiniteTimeSpan, CancellationToken.None),
-                "projection" => sut.UpdateProjectionFromEngineAsync(_executionId, CancellationToken.None),
+                "projection" => sut.UpdateProjectionAsync(_executionId, CancellationToken.None),
                 _ => throw new InvalidOperationException($"Unknown path: {_path}")
             });
         }
@@ -8180,7 +8146,7 @@ public sealed class ExecutionServiceTests
         var executionId = Guid.Parse("abababab-bbbb-cccc-dddd-eeeeeeeeeeee");
         var engine = new FakeExecutionEngine();
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
         var executionRepo = new FakeExecutionRepository();
         using var sqlite = new SqliteTestDatabase();
@@ -8567,7 +8533,7 @@ public sealed class ExecutionServiceTests
         var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
         var ownership = new ExecutionOwnershipTracker();
         if (isOwned)
-            ownership.Set(executionId, "worker-1", 1);
+            ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
 
         var now = DateTime.UtcNow;
         var fakeEngine = engine ?? new FakeExecutionEngine();
@@ -9414,9 +9380,11 @@ public sealed class ExecutionServiceTests
                 CancellationToken.None));
     }
 
-    /// <summary>checkpoint を保存して Unload する公開 API をカバーする。</summary>
-    [Fact]
-    public async Task PersistCheckpointAndUnloadAsync_WhenCheckpointExists_UnloadsEngine()
+    /// <summary>checkpoint を保存して Unload し、保存した checkpoint からの投影を積む。積む間に取り消されても、保存は済んでいるので例外にしない。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistCheckpointAndUnloadAsync_WhenCheckpointExists_UnloadsEngine(bool canceledWhileEnqueuing)
     {
         // Arrange
         var executionId = Guid.Parse("c0c0c0c0-c0c0-c0c0-c0c0-c0c0c0c0c0c0");
@@ -9448,6 +9416,15 @@ public sealed class ExecutionServiceTests
                 UpdatedAt = DateTime.UtcNow
             }
         };
+        using var cts = new CancellationTokenSource();
+        var queue = new FakeProjectionUpdateQueue
+        {
+            OnEnqueue = () =>
+            {
+                if (canceledWhileEnqueuing)
+                    cts.Cancel();
+            }
+        };
         using var sqlite = new SqliteTestDatabase();
         var sut = BuildExecutionService(
             sqlite,
@@ -9464,15 +9441,17 @@ public sealed class ExecutionServiceTests
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
+                ProjectionUpdateQueue = queue,
             });
 
         // Act
-        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
+        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", cts.Token);
 
         // Assert
         Assert.Equal(1, checkpointStore.UpsertCalls);
         Assert.Equal(1, engine.UnloadCalls);
         Assert.Single(executionRepo.Updates);
+        Assert.Equal(1, queue.EnqueueCalls);
     }
 
     /// <summary>
@@ -9485,7 +9464,7 @@ public sealed class ExecutionServiceTests
         // Arrange
         var executionId = Guid.Parse("c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore { GenerationUpsertResult = false };
         var engine = CreateEngineParkedOnWait(executionId);
         var executionRepo = CreateRunningExecutionRepository(executionId);
@@ -9504,6 +9483,34 @@ public sealed class ExecutionServiceTests
         Assert.False(ownership.TryGet(executionId, out _, out _));
     }
 
+    /// <summary>新しいグラフが既にあって古いグラフを書かなかったときは、待機も古いグラフからは置き換えない。書いたときは置き換える。</summary>
+    /// <param name="graphIsStale">新しいグラフが既にあるか。</param>
+    /// <param name="expectedReplaceCalls">待機を置き換える回数。</param>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task PersistCheckpointAndUnloadAsync_WhenGraphIsStale_DoesNotReplaceWaits(bool graphIsStale, int expectedReplaceCalls)
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
+        var engine = CreateEngineParkedOnWait(executionId);
+        engine.GraphJsonToReturn = """{"nodes":[{"nodeId":"wait-1","nodeType":"Wait","allowedEvents":["go"]}],"edges":[]}""";
+        var running = CreateRunningExecutionRepository(executionId);
+        var executionRepo = new FakeExecutionRepository { ByIdResult = running.ByIdResult, WriteStatusOnly = graphIsStale };
+        var waits = new FakeExecutionWaitRepository();
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildPersistUnloadService(
+            sqlite, executionId, engine, executionRepo, new FakeExecutionCheckpointStore(), ownership, waits);
+
+        // Act
+        await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedReplaceCalls, waits.ReplaceWaitsCalls);
+    }
+
     /// <summary>所有を持つ Worker の Wait の保存で世代付きの保存が成功すれば、実行の状態を書いて所有を解除し、Unload する。</summary>
     [Fact]
     public async Task PersistCheckpointAndUnloadAsync_WhenOwned_WritesExecutionStateAndClearsOwnership()
@@ -9511,7 +9518,7 @@ public sealed class ExecutionServiceTests
         // Arrange
         var executionId = Guid.Parse("c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c2c2");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var checkpointStore = new FakeExecutionCheckpointStore();
         var engine = CreateEngineParkedOnWait(executionId);
         var executionRepo = CreateRunningExecutionRepository(executionId);
@@ -9573,7 +9580,7 @@ public sealed class ExecutionServiceTests
         // Arrange
         var executionId = Guid.Parse("c4c4c4c4-c4c4-c4c4-c4c4-c4c4c4c4c4c4");
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3);
+        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
         var storedJson = System.Text.Json.JsonSerializer.Serialize(
             CreateCheckpointWithPendingWait(executionId.ToString()),
             new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
@@ -9759,7 +9766,7 @@ public sealed class ExecutionServiceTests
 
     /// <summary>所有を持つ実行の終端の投影は、終端の後始末まで済んでいたら何も書かずに Engine を降ろし、親へは知らせる。</summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenTerminalAndReleased_WritesNothingAndUnloads()
+    public async Task UpdateProjectionAsync_WhenTerminalAndReleased_WritesNothingAndUnloads()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -9767,7 +9774,7 @@ public sealed class ExecutionServiceTests
         scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Missing;
 
         // Act
-        await scenario.Service.UpdateProjectionFromEngineAsync(scenario.ExecutionId, CancellationToken.None);
+        await scenario.Service.UpdateProjectionAsync(scenario.ExecutionId, CancellationToken.None);
 
         // Assert
         Assert.Empty(scenario.Executions.Updates);
@@ -9781,7 +9788,7 @@ public sealed class ExecutionServiceTests
     /// 親へは DB の終端を、Engine の output なしで知らせる。
     /// </summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenOwnedAndOtherTerminalWritten_KeepsStatusAndDeletesCheckpoint()
+    public async Task UpdateProjectionAsync_WhenOwnedAndOtherTerminalWritten_KeepsStatusAndDeletesCheckpoint()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -9789,7 +9796,7 @@ public sealed class ExecutionServiceTests
         scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Held;
 
         // Act
-        await scenario.Service.UpdateProjectionFromEngineAsync(scenario.ExecutionId, CancellationToken.None);
+        await scenario.Service.UpdateProjectionAsync(scenario.ExecutionId, CancellationToken.None);
 
         // Assert
         Assert.Empty(scenario.Executions.Updates);
@@ -9802,7 +9809,7 @@ public sealed class ExecutionServiceTests
 
     /// <summary>所有を持つ実行の終端の投影は、実行の行が無ければ（テナントの削除など）例外にせず、何も書かずに終える。</summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenOwnedAndExecutionRowMissing_WritesNothingWithoutThrowing()
+    public async Task UpdateProjectionAsync_WhenOwnedAndExecutionRowMissing_WritesNothingWithoutThrowing()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -9810,7 +9817,7 @@ public sealed class ExecutionServiceTests
         scenario.Executions.ByIdResult = null;
 
         // Act
-        await scenario.Service.UpdateProjectionFromEngineAsync(scenario.ExecutionId, CancellationToken.None);
+        await scenario.Service.UpdateProjectionAsync(scenario.ExecutionId, CancellationToken.None);
 
         // Assert
         Assert.Empty(scenario.Executions.Updates);
@@ -9846,7 +9853,7 @@ public sealed class ExecutionServiceTests
 
     /// <summary>所有を失った後の終端の投影は、何も書かず、新しい持ち主の Checkpoint も消さずに例外になる（要件1.5）。</summary>
     [Fact]
-    public async Task UpdateProjectionFromEngineAsync_WhenTerminalAndOwnershipLost_ThrowsWithoutWriting()
+    public async Task UpdateProjectionAsync_WhenTerminalAndOwnershipLost_ThrowsWithoutWriting()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -9855,7 +9862,7 @@ public sealed class ExecutionServiceTests
 
         // Act
         await Assert.ThrowsAsync<ExecutionOwnershipLostException>(
-            () => scenario.Service.UpdateProjectionFromEngineAsync(scenario.ExecutionId, CancellationToken.None));
+            () => scenario.Service.UpdateProjectionAsync(scenario.ExecutionId, CancellationToken.None));
 
         // Assert
         Assert.Empty(scenario.Executions.Updates);
@@ -9880,7 +9887,7 @@ public sealed class ExecutionServiceTests
             Executions.BeforeLock = row => row.Status = lockedStatus;
             var ownership = new ExecutionOwnershipTracker();
             if (owned)
-                ownership.Set(ExecutionId, "worker-1", 1);
+                ownership.Set(ExecutionId, "worker-1", 1, checkpointSeq: 0);
 
             Service = BuildExecutionService(
                 sqlite,
@@ -9954,7 +9961,8 @@ public sealed class ExecutionServiceTests
         FakeExecutionEngine engine,
         FakeExecutionRepository executionRepo,
         FakeExecutionCheckpointStore checkpointStore,
-        ExecutionOwnershipTracker ownership) =>
+        ExecutionOwnershipTracker ownership,
+        FakeExecutionWaitRepository? waits = null) =>
         BuildExecutionService(
             sqlite,
             new ExecutionServiceTestDeps
@@ -9970,6 +9978,7 @@ public sealed class ExecutionServiceTests
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
+                WaitRepo = waits,
                 OwnershipTracker = ownership,
             });
 

@@ -107,14 +107,12 @@ public interface IExecutionService
     /// <returns>実行グラフの JSON を返すタスク。無ければ <see langword="null"/>。</returns>
     Task<string?> TryGetSnapshotGraphJsonByExecutionIdAsync(Guid executionId, CancellationToken ct);
 
-    /// <summary>
-    /// スナップショット行の <c>UpdatedAt</c> だけを返す。行が無ければ null。
-    /// </summary>
+    /// <summary>実行の状態と、グラフの更新時刻と、グラフが追いついているかを返す。グラフの JSON は読まない。</summary>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>行があるときの更新時刻。無ければ null。</returns>
-    /// <remarks>全文の <c>GraphJson</c> は読まない。欠落を <see cref="DateTime"/> の既定値で表さない。</remarks>
-    Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
+    /// <returns>投影の進み。実行かグラフの行が無ければ null。</returns>
+    /// <remarks>SSE が、送るかどうかと閉じるかどうかを決めるために使う。</remarks>
+    Task<ExecutionGraphProgress?> TryGetGraphProgressByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
         throw new NotSupportedException();
 
     /// <summary>
@@ -123,7 +121,6 @@ public interface IExecutionService
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>投影 status。行が無ければ null。</returns>
-    /// <remarks>SSE はこれが Completed / Cancelled / Failed のときだけ接続を閉じる。ノードの完了では閉じない。</remarks>
     Task<string?> TryGetExecutionStatusByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
         throw new NotSupportedException();
 
@@ -211,12 +208,13 @@ public interface IExecutionService
         CancellationToken ct);
 
     /// <summary>
-    /// エンジンの現在状態を読み取り、投影（executions / execution_graph_snapshots）を更新する。
+    /// 投影（executions / execution_graph_snapshots）を更新する。
     /// </summary>
+    /// <remarks>実行が Engine に載っていれば Engine の現在の状態から、載っていなければ保存済みの Checkpoint から作る。Checkpoint から作るときはグラフだけを書く。</remarks>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>
-    Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct);
+    Task UpdateProjectionAsync(Guid executionId, CancellationToken ct);
 
     /// <summary>
     /// Wait 登録直後の suspend 通知。チェックポイントを保存してエンジンから Unload する。

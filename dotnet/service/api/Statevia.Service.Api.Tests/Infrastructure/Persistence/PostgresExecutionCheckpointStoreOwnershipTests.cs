@@ -54,7 +54,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             uow, executionId, WorkerId, leaseUntil, seed: null, CancellationToken.None);
 
         // Assert
-        Assert.Equal(2, generation);
+        Assert.Equal(2, generation?.OwnerGeneration);
         var document = await ReadCheckpointAsync(db, executionId);
         Assert.Equal(WorkerId, document.OwnerWorkerId);
         Assert.Equal(leaseUntil, document.LeaseUntil);
@@ -101,7 +101,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             uow, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), seed: null, CancellationToken.None);
 
         // Assert
-        Assert.Equal(4, generation);
+        Assert.Equal(4, generation?.OwnerGeneration);
         var document = await ReadCheckpointAsync(db, executionId);
         Assert.Equal(WorkerId, document.OwnerWorkerId);
     }

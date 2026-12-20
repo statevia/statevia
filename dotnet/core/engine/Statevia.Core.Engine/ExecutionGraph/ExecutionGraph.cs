@@ -213,7 +213,8 @@ public sealed class ExecutionGraph
                     WaitKey = node.WaitKey,
                     AllowedEvents = node.AllowedEvents,
                     Subscriptions = MapSubscriptions(node.Subscriptions),
-                    CanceledByExecution = node.CanceledByExecution
+                    CanceledByExecution = node.CanceledByExecution,
+                    ConditionRouting = node.ConditionRouting
                 });
             }
 
@@ -253,7 +254,8 @@ public sealed class ExecutionGraph
                     WaitKey = n.WaitKey,
                     AllowedEvents = n.AllowedEvents,
                     Subscriptions = MapCheckpointSubscriptions(n.Subscriptions),
-                    CanceledByExecution = n.CanceledByExecution
+                    CanceledByExecution = n.CanceledByExecution,
+                    ConditionRouting = n.ConditionRouting
                 }).ToList(),
                 Edges = _edges.Select(e => new CheckpointGraphEdge
                 {

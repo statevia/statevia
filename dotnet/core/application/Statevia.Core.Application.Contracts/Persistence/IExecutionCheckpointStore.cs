@@ -60,14 +60,14 @@ public interface IExecutionCheckpointStore
     /// 文書が無ければ <paramref name="seed"/> で作成し、世代 1 で獲得する。
     /// 獲得できるのは、未所有・同じ Worker の再獲得・lease 切れのときだけ。他の Worker が lease 中なら失敗する。
     /// </summary>
-    /// <returns>獲得後の世代。失敗時は null。</returns>
+    /// <returns>獲得後の世代と、その時点の保存の連番。失敗時は null。</returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="workerId">所有する Worker の ID。</param>
     /// <param name="leaseUntilUtc">lease の期限（UTC）。</param>
     /// <param name="seed">文書が無いときに作る初期文書。null なら作らない。</param>
     /// <param name="ct">キャンセル トークン。</param>
-    Task<long?> TryAcquireOwnershipAsync(
+    Task<ExecutionOwnershipAcquisition?> TryAcquireOwnershipAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string workerId,

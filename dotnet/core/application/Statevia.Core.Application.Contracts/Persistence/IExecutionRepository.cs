@@ -53,16 +53,6 @@ public interface IExecutionRepository
     Task<ExecutionGraphSnapshotRow?> GetSnapshotByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
 
     /// <summary>
-    /// スナップショット行の <c>UpdatedAt</c> だけを返す。行が無ければ null。
-    /// </summary>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>行があるときの更新時刻。無ければ null。</returns>
-    /// <remarks><c>GraphJson</c> は読まない。欠落を <see cref="DateTime"/> の既定値で表さない。</remarks>
-    Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
-
-    /// <summary>
     /// 実行行の status だけを返す。行が無ければ null。
     /// </summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
@@ -77,21 +67,25 @@ public interface IExecutionRepository
     /// <param name="executionId">実行 ID。</param>
     /// <param name="status">投影 status。</param>
     /// <param name="graphJson">実行グラフ JSON。未変化なら snapshot UPDATE しない。</param>
+    /// <param name="source">グラフを作った所有のセッション。所有を持たない経路は null で、グラフの新旧を確かめずに書く。</param>
     /// <param name="ct">キャンセル。</param>
     /// <remarks>
-    /// <para>終端 status を <c>Running</c> に戻さない。戻さなかったときは graph も書かず、<see langword="false"/> を返す。
+    /// <para><c>Running</c> のグラフは、新しい世代のグラフがあるか、<paramref name="source"/> の連番より新しい保存が反映済みなら書かない。
+    /// 終端のグラフは、その実行の最後の姿なので連番を見ずに書く（所有は、終端の前の確かめが見る）。</para>
+    /// <para>終端 status を <c>Running</c> に戻さない。戻さなかったときは graph も書かず、<see cref="ExecutionProjectionWriteResult.AlreadyTerminal"/> を返す。
     /// 遅れた persist がキューの Completed を上書きするのを防ぐ。並行するトランザクションのあいだでも成り立つように、
     /// 判定は status の UPDATE の条件として行う（先に読んで判定しない）。</para>
-    /// <para><see langword="false"/> のとき、呼び出し側は待機の同期と Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。</para>
+    /// <para><see cref="ExecutionProjectionWriteResult.AlreadyTerminal"/> のとき、呼び出し側は待機の同期と Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。</para>
     /// <para><c>cancel_requested</c> は「Cancel を受け付けたか、<c>Cancelled</c> で終わった」を表し、一度 true にしたら戻さない。
     /// このメソッドは <c>Cancelled</c> を書くときだけ true にし、ほかの status では変えない。</para>
     /// </remarks>
-    /// <returns>status を書いたら <see langword="true"/>。<c>Running</c> を書こうとした実行が既に終端のときは何も書かずに <see langword="false"/>。</returns>
-    Task<bool> UpdateExecutionAndSnapshotAsync(
+    /// <returns>何を書いたか。</returns>
+    Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
         string graphJson,
+        ExecutionGraphSource? source,
         CancellationToken ct);
 
     /// <summary>

@@ -12,20 +12,19 @@ namespace Statevia.Service.Api.Services;
 /// <remarks>
 /// Engine の通知ハンドラは登録しない。ステップ完了・待機・Fork 展開の通知は <see cref="EngineHandlerRegistrationService"/> が受け、
 /// ステップ完了の後に <see cref="EnqueueAsync"/> を呼ぶ。
+/// 投影に失敗したら、ログに残して終える（その場では再試行しない）。遅れは <see cref="ExecutionProjectionCatchUpHostedService"/> が見つけて積み直す。
+/// 失敗した実行は <see cref="GetDeferredExecutionIds"/> で返し、次の試行の時刻まで追いつきの対象から外す。
 /// </remarks>
 internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService, IExecutionProjectionUpdateQueue
 {
-    /// <summary>
-    /// 再試行上限に達して退避した実行インスタンス情報。
-    /// </summary>
-    private sealed class DeadLetterEntry
-    {
-        internal required Guid ExecutionId { get; init; }
-        internal required DateTime DeadLetteredAtUtc { get; init; }
-        internal required int RetryCount { get; init; }
-        internal required string ErrorType { get; init; }
-        internal required string ErrorMessage { get; init; }
-    }
+    /// <summary>失敗した実行を、次に追いつきの対象にするまでの最初の間隔。追いつきの周期と同じで、続けて失敗するたびに倍にする。</summary>
+    private static readonly TimeSpan InitialFailureDelay = TimeSpan.FromSeconds(30);
+
+    /// <summary>失敗した実行を、次に追いつきの対象にするまでの間隔の上限。</summary>
+    private static readonly TimeSpan MaxFailureDelay = TimeSpan.FromMinutes(10);
+
+    /// <summary>投影に失敗した実行の、連続の失敗回数と、次に追いつきの対象にする時刻。</summary>
+    private sealed record ProjectionFailure(int ConsecutiveCount, DateTime RetryAfterUtc);
 
     /// <summary>
     /// execution 単位の局所状態。
@@ -40,10 +39,6 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
         internal bool IsProcessing { get; set; }
         // デバウンス判定用の最終 enqueue 時刻。
         internal DateTime LastEnqueuedAtUtc { get; set; } = DateTime.UtcNow;
-        // 連続失敗回数（成功で 0 に戻す）。
-        internal int ConsecutiveFailureCount { get; set; }
-        // dead-letter 退避済みかどうか。
-        internal bool IsDeadLettered { get; set; }
         // drain 待ちの同期に使う。idle になったら完了させる。
         internal TaskCompletionSource<bool> IdleSignal { get; set; } = CreateCompletedSignal();
 
@@ -62,13 +57,10 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
 
     private readonly Channel<Guid> _globalQueue;
     private readonly ConcurrentDictionary<Guid, ExecutionQueueState> _states = new();
-    private readonly ConcurrentDictionary<Guid, DeadLetterEntry> _deadLetters = new();
+    private readonly ConcurrentDictionary<Guid, ProjectionFailure> _failures = new();
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ExecutionProjectionUpdateQueueService> _logger;
     private readonly int _debounceMs;
-    private readonly int _maxRetryAttempts;
-    private readonly int _retryBaseDelayMs;
-    private readonly int _retryMaxDelayMs;
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
@@ -86,19 +78,10 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
             throw new ArgumentException("ExecutionProjectionQueue:MaxGlobalQueueSize must be >= 1");
         if (queueOptions.ProjectionFlushDebounceMs is < 0 or > 250)
             throw new ArgumentException("ExecutionProjectionQueue:ProjectionFlushDebounceMs must be between 0 and 250");
-        if (queueOptions.MaxRetryAttempts < 1)
-            throw new ArgumentException("ExecutionProjectionQueue:MaxRetryAttempts must be >= 1");
-        if (queueOptions.RetryBaseDelayMs < 0)
-            throw new ArgumentException("ExecutionProjectionQueue:RetryBaseDelayMs must be >= 0");
-        if (queueOptions.RetryMaxDelayMs < queueOptions.RetryBaseDelayMs)
-            throw new ArgumentException("ExecutionProjectionQueue:RetryMaxDelayMs must be >= RetryBaseDelayMs");
 
         _scopeFactory = scopeFactory;
         _logger = logger;
         _debounceMs = queueOptions.ProjectionFlushDebounceMs;
-        _maxRetryAttempts = queueOptions.MaxRetryAttempts;
-        _retryBaseDelayMs = queueOptions.RetryBaseDelayMs;
-        _retryMaxDelayMs = queueOptions.RetryMaxDelayMs;
 
         // global queue は有界。満杯時は WriteAsync が待機し、ドロップしない。
         _globalQueue = Channel.CreateBounded<Guid>(new BoundedChannelOptions(queueOptions.MaxGlobalQueueSize)
@@ -117,13 +100,6 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
 
         lock (state.Gate)
         {
-            if (state.IsDeadLettered)
-            {
-                // dead-letter 済みの execution は自動再開しない（手動オペレーション対象）。
-                _logger.SkipEnqueueDeadLettered(executionId);
-                return;
-            }
-
             state.LastEnqueuedAtUtc = DateTime.UtcNow;
             if (!state.IsQueued && !state.IsProcessing)
             {
@@ -140,8 +116,37 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
             }
         }
 
-        if (shouldWrite)
+        if (!shouldWrite)
+            return;
+
+        try
+        {
             await _globalQueue.Writer.WriteAsync(executionId, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 積めなかったのに投入済みのままにすると、以後の投入が併合されて投影されず、drain も終わらない。
+            lock (state.Gate)
+            {
+                state.IsQueued = false;
+                state.IdleSignal.TrySetResult(true);
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>投影に失敗して、次の試行の時刻を待っている実行を返す。</summary>
+    /// <remarks>読めない Checkpoint などで失敗し続ける実行が、追いつきの 1 回の件数の枠をふさがないようにするため。</remarks>
+    /// <param name="nowUtc">現在時刻（UTC）。</param>
+    /// <returns>実行 ID の一覧。無ければ空。</returns>
+    internal IReadOnlyCollection<Guid> GetDeferredExecutionIds(DateTime nowUtc)
+    {
+        // 次の試行の時刻を過ぎても試されない実行は、ほかのプロセスが追いつかせたか終端になったので、記録を捨てる。
+        foreach (var entry in _failures.Where(entry => entry.Value.RetryAfterUtc + MaxFailureDelay < nowUtc))
+            _failures.TryRemove(entry);
+
+        return _failures.Where(entry => entry.Value.RetryAfterUtc > nowUtc).Select(entry => entry.Key).ToArray();
     }
 
     /// <inheritdoc />
@@ -236,7 +241,7 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
 
     /// <summary>
     /// 単一 execution の pending 要求を処理する。
-    /// processing 中に再通知が来た場合は 1 ループ追加して取りこぼしを防ぐ。
+    /// processing 中に再通知が来た場合は 1 ループ追加して取りこぼしを防ぐ。更新に失敗しても、その間に来た通知の分は続ける。
     /// </summary>
     private async Task ProcessExecutionAsync(Guid executionId, ExecutionQueueState state, CancellationToken stoppingToken)
     {
@@ -255,7 +260,7 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
             {
                 // 同一 execution の短時間バーストをまとめる。
                 await DelayForDebounceAsync(state, stoppingToken).ConfigureAwait(false);
-                await UpdateProjectionAsync(executionId, stoppingToken).ConfigureAwait(false);
+                await TryUpdateProjectionAsync(executionId, stoppingToken).ConfigureAwait(false);
 
                 lock (state.Gate)
                 {
@@ -267,7 +272,6 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
                     }
 
                     // 完全に idle へ戻す。drain 待ちを解放。
-                    state.ConsecutiveFailureCount = 0;
                     state.IsProcessing = false;
                     state.IdleSignal.TrySetResult(true);
                     return;
@@ -283,75 +287,45 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
             }
             throw;
         }
+    }
+
+    /// <summary>投影を更新する。失敗はログに残し、次に追いつきの対象にする時刻を決めて終える。</summary>
+    private async Task TryUpdateProjectionAsync(Guid executionId, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await UpdateProjectionAsync(executionId, stoppingToken).ConfigureAwait(false);
+            _failures.TryRemove(executionId, out _);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (ExecutionOwnershipLostException)
         {
-            // 所有を失った Worker の投影は、再試行しても書けない。退避もせずに終える。Engine と所有の後始末は、その実行の処理枠に任せる。
-            lock (state.Gate)
-            {
-                state.ConsecutiveFailureCount = 0;
-                state.IsQueued = false;
-                state.IsProcessing = false;
-                state.IdleSignal.TrySetResult(true);
-            }
-
+            // 所有を失った Worker の投影は、やり直しても書けない。Engine と所有の後始末は、その実行の処理枠に任せる。
+            _failures.TryRemove(executionId, out _);
             _logger.ProjectionSkippedOwnershipLost(executionId);
         }
-#pragma warning disable CA1031 // BackgroundService 投影キュー: 未取得例外も試行カウント・DLQ へ確実に集約する
+#pragma warning disable CA1031 // 1 件の失敗でキュー全体を止めない。ログに残し、追いつきに任せる
         catch (Exception exception)
         {
-            var retryDelayMs = 0;
-            var shouldRetry = false;
-            var retryCount = 0;
-
-            lock (state.Gate)
-            {
-                state.ConsecutiveFailureCount += 1;
-                retryCount = state.ConsecutiveFailureCount;
-                state.IsProcessing = false;
-
-                if (state.ConsecutiveFailureCount >= _maxRetryAttempts)
-                {
-                    state.IsQueued = false;
-                    state.IsDeadLettered = true;
-                    state.IdleSignal.TrySetResult(true);
-                }
-                else
-                {
-                    state.IsQueued = true;
-                    shouldRetry = true;
-                    retryDelayMs = GetRetryDelayMs(state.ConsecutiveFailureCount, _retryBaseDelayMs, _retryMaxDelayMs);
-                    if (state.IdleSignal.Task.IsCompleted)
-                        state.IdleSignal = ExecutionQueueState.CreatePendingSignal();
-                }
-            }
-
-            if (!shouldRetry)
-            {
-                var deadLetterEntry = new DeadLetterEntry
-                {
-                    ExecutionId = executionId,
-                    DeadLetteredAtUtc = DateTime.UtcNow,
-                    RetryCount = retryCount,
-                    ErrorType = exception.GetType().Name,
-                    ErrorMessage = exception.Message
-                };
-                // NOTE: 現状はプロセス内メモリへ退避するのみ。永続 DLQ（DB/外部キュー）は未対応。
-                _deadLetters[executionId] = deadLetterEntry;
-
-                _logger.MovedToDeadLetter(exception, executionId, retryCount);
-                return;
-            }
-
-            _logger.ProcessingFailedRetryScheduled(
-                exception,
+            var failure = _failures.AddOrUpdate(
                 executionId,
-                retryCount,
-                _maxRetryAttempts,
-                retryDelayMs);
-
-            await ScheduleRetryAsync(executionId, retryDelayMs, stoppingToken).ConfigureAwait(false);
+                _ => NextFailure(previousCount: 0),
+                (_, previous) => NextFailure(previous.ConsecutiveCount));
+            _logger.ProjectionUpdateFailed(exception, executionId, failure.ConsecutiveCount, failure.RetryAfterUtc);
         }
 #pragma warning restore CA1031
+    }
+
+    /// <summary>失敗の回数を 1 増やし、次の試行の時刻を決める（30 秒から倍々で、最長 10 分）。</summary>
+    private static ProjectionFailure NextFailure(int previousCount)
+    {
+        var delaySeconds = Math.Min(
+            MaxFailureDelay.TotalSeconds,
+            InitialFailureDelay.TotalSeconds * Math.Pow(2, previousCount));
+        return new ProjectionFailure(previousCount + 1, DateTime.UtcNow.AddSeconds(delaySeconds));
     }
 
     /// <summary>
@@ -374,7 +348,7 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
     }
 
     /// <summary>
-    /// execution の現在エンジン状態を読み、投影更新を実行する。
+    /// Engine の現在の状態か、保存済みの Checkpoint から、投影の更新を実行する。
     /// </summary>
     private async Task UpdateProjectionAsync(Guid executionId, CancellationToken ct)
     {
@@ -404,42 +378,7 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
             .RunAsync(
                 tenantContextAccessor,
                 tenantState,
-                () => executionService.UpdateProjectionFromEngineAsync(executionId, ct))
+                () => executionService.UpdateProjectionAsync(executionId, ct))
             .ConfigureAwait(false);
     }
-
-    /// <summary>
-    /// バックオフ待機後に同一 execution をキューへ再投入する。
-    /// </summary>
-    private async Task ScheduleRetryAsync(Guid executionId, int delayMs, CancellationToken ct)
-    {
-        if (delayMs > 0)
-            await Task.Delay(delayMs, ct).ConfigureAwait(false);
-
-        if (!_states.TryGetValue(executionId, out var state))
-            return;
-
-        lock (state.Gate)
-        {
-            if (state.IsDeadLettered || state.IsProcessing)
-                return;
-        }
-
-        await _globalQueue.Writer.WriteAsync(executionId, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 連続失敗回数に基づく指数バックオフ遅延（ms）を計算する。
-    /// </summary>
-    private static int GetRetryDelayMs(int failureCount, int baseMs, int maxMs)
-    {
-        if (baseMs <= 0)
-            return 0;
-
-        var exponent = Math.Max(0, failureCount - 1);
-        var growth = Math.Pow(2, exponent);
-        var delay = (int)Math.Min(int.MaxValue, baseMs * growth);
-        return Math.Min(maxMs, Math.Max(baseMs, delay));
-    }
-
 }

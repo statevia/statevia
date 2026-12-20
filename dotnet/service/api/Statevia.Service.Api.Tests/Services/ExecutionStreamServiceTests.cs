@@ -9,48 +9,37 @@ namespace Statevia.Service.Api.Tests.Services;
 
 public sealed class ExecutionStreamServiceTests
 {
+    private static readonly DateTime GraphUpdatedAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     private sealed class FakeExecutionService : IExecutionService
     {
         private readonly string _graphJson;
-        private readonly string _status;
-        private readonly DateTime[] _updatedAts;
-        private readonly int _failUpdatedAtCount;
-        private int _updatedAtCalls;
-        private int _statusCalls;
+        private readonly ExecutionGraphProgress[] _progresses;
+
         public int GetGraphJsonCalls { get; private set; }
-        public int GetUpdatedAtCalls { get; private set; }
-        public int GetStatusCalls { get; private set; }
+        public int GetProgressCalls { get; private set; }
 
-        /// <summary>status 読み取りをこの回数だけ失敗させる。</summary>
-        public int FailStatusCount { get; init; }
+        /// <summary>投影の進みの読み取りを、この回数だけ失敗させる。</summary>
+        public int FailProgressCount { get; init; }
 
-        /// <summary>実行行が無いときと同じく status を null にする。</summary>
-        public bool StatusMissing { get; init; }
+        /// <summary>実行かグラフの行が無いときと同じく、投影の進みを null にする。</summary>
+        public bool ProgressMissing { get; init; }
 
-        /// <summary>UpdatedAt はあるが snapshot 本文が消えた状態にする。</summary>
+        /// <summary>投影の進みはあるが、グラフの本文が消えた状態にする。</summary>
         public bool GraphMissing { get; init; }
 
-        /// <summary>UpdatedAt 読み取りを取消例外にする。</summary>
-        public bool CancelOnUpdatedAt { get; init; }
-
-        /// <summary>status 読み取りを取消例外にする。</summary>
-        public bool CancelOnStatus { get; init; }
+        /// <summary>投影の進みの読み取りを取消例外にする。</summary>
+        public bool CancelOnProgress { get; init; }
 
         /// <summary>グラフ JSON を返す直前に呼ぶ。書き込み前の取消に使う。</summary>
         public Action? OnBeforeReturnGraph { get; set; }
 
-        public FakeExecutionService(
-            string graphJson,
-            string status = "Running",
-            DateTime[]? updatedAts = null,
-            int failUpdatedAtCount = 0)
+        /// <param name="graphJson">返すグラフ。</param>
+        /// <param name="progresses">周ごとに返す投影の進み。尽きたら最後の値を返し続ける。省略時は実行中のまま。</param>
+        public FakeExecutionService(string graphJson, params ExecutionGraphProgress[] progresses)
         {
             _graphJson = graphJson;
-            _status = status;
-            _updatedAts = updatedAts is { Length: > 0 }
-                ? updatedAts
-                : [new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)];
-            _failUpdatedAtCount = failUpdatedAtCount;
+            _progresses = progresses is { Length: > 0 } ? progresses : [new("Running", GraphUpdatedAt, IsUpToDate: false)];
         }
 
         public Task<ExecutionResponse> StartAsync(StartExecutionRequest request, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) =>
@@ -61,7 +50,7 @@ public sealed class ExecutionStreamServiceTests
             throw new NotSupportedException();
 
         public Task<ExecutionResponse> GetExecutionResponseAsync(string idOrUuid, CancellationToken ct) =>
-            Task.FromResult(new ExecutionResponse { Status = _status });
+            Task.FromResult(new ExecutionResponse());
         public Task EnsureExecutionExistsAsync(Guid executionId, CancellationToken ct) => Task.CompletedTask;
         public Task<ExecutionWaitsResponse> GetExecutionWaitsAsync(string idOrUuid, CancellationToken ct) =>
             Task.FromResult(new ExecutionWaitsResponse());
@@ -80,35 +69,19 @@ public sealed class ExecutionStreamServiceTests
             return Task.FromResult<string?>(_graphJson);
         }
 
-        public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct)
+        public Task<ExecutionGraphProgress?> TryGetGraphProgressByExecutionIdAsync(Guid executionId, CancellationToken ct)
         {
-            if (CancelOnUpdatedAt)
+            if (CancelOnProgress)
                 throw new OperationCanceledException(ct);
 
-            _updatedAtCalls++;
-            GetUpdatedAtCalls = _updatedAtCalls;
-            if (_updatedAtCalls <= _failUpdatedAtCount)
-                return Task.FromException<DateTime?>(new InvalidOperationException("transient updated at"));
+            GetProgressCalls++;
+            if (GetProgressCalls <= FailProgressCount)
+                return Task.FromException<ExecutionGraphProgress?>(new InvalidOperationException("transient progress"));
+            if (ProgressMissing)
+                return Task.FromResult<ExecutionGraphProgress?>(null);
 
-            var successIndex = _updatedAtCalls - _failUpdatedAtCount - 1;
-            var index = Math.Min(Math.Max(successIndex, 0), _updatedAts.Length - 1);
-            return Task.FromResult<DateTime?>(_updatedAts[index]);
-        }
-
-        public Task<string?> TryGetExecutionStatusByExecutionIdAsync(Guid executionId, CancellationToken ct)
-        {
-            if (CancelOnStatus)
-                throw new OperationCanceledException(ct);
-
-            _statusCalls++;
-            GetStatusCalls = _statusCalls;
-            if (_statusCalls <= FailStatusCount)
-                return Task.FromException<string?>(new InvalidOperationException("transient status"));
-
-            if (StatusMissing)
-                return Task.FromResult<string?>(null);
-
-            return Task.FromResult<string?>(_status);
+            var index = Math.Min(GetProgressCalls - FailProgressCount - 1, _progresses.Length - 1);
+            return Task.FromResult<ExecutionGraphProgress?>(_progresses[index]);
         }
 
         public Task<ExecutionViewDto> GetExecutionViewAsync(string idOrUuid, CancellationToken ct) => throw new NotSupportedException();
@@ -117,7 +90,7 @@ public sealed class ExecutionStreamServiceTests
         public Task ResumeNodeAsync(string idOrUuid, string nodeId, string? resumeKey, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
         public Task CancelAsync(string idOrUuid, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
         public Task PublishEventAsync(string idOrUuid, string eventName, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
@@ -167,11 +140,8 @@ public sealed class ExecutionStreamServiceTests
             return Task.FromResult<string?>(_stableJson);
         }
 
-        public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
-            Task.FromResult<DateTime?>(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-
-        public Task<string?> TryGetExecutionStatusByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
-            Task.FromResult<string?>("Running");
+        public Task<ExecutionGraphProgress?> TryGetGraphProgressByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
+            Task.FromResult<ExecutionGraphProgress?>(new ExecutionGraphProgress("Running", GraphUpdatedAt, IsUpToDate: false));
 
         public Task<ExecutionViewDto> GetExecutionViewAsync(string idOrUuid, CancellationToken ct) => throw new NotSupportedException();
         public Task<ExecutionViewDto> GetExecutionViewAtSeqAsync(string idOrUuid, long atSeq, CancellationToken ct) => throw new NotSupportedException();
@@ -179,7 +149,7 @@ public sealed class ExecutionStreamServiceTests
         public Task ResumeNodeAsync(string idOrUuid, string nodeId, string? resumeKey, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
         public Task CancelAsync(string idOrUuid, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
         public Task PublishEventAsync(string idOrUuid, string eventName, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
@@ -239,11 +209,8 @@ public sealed class ExecutionStreamServiceTests
             return Task.FromResult<string?>(_stableJson);
         }
 
-        public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
-            Task.FromResult<DateTime?>(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-
-        public Task<string?> TryGetExecutionStatusByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
-            Task.FromResult<string?>("Running");
+        public Task<ExecutionGraphProgress?> TryGetGraphProgressByExecutionIdAsync(Guid executionId, CancellationToken ct) =>
+            Task.FromResult<ExecutionGraphProgress?>(new ExecutionGraphProgress("Running", GraphUpdatedAt, IsUpToDate: false));
 
         public Task<ExecutionViewDto> GetExecutionViewAsync(string idOrUuid, CancellationToken ct) => throw new NotSupportedException();
 
@@ -262,7 +229,7 @@ public sealed class ExecutionStreamServiceTests
         public Task PublishEventAsync(string idOrUuid, string eventName, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) =>
             throw new NotSupportedException();
 
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
@@ -300,61 +267,7 @@ public sealed class ExecutionStreamServiceTests
         public Task ResumeNodeAsync(string idOrUuid, string nodeId, string? resumeKey, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
         public Task CancelAsync(string idOrUuid, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
         public Task PublishEventAsync(string idOrUuid, string eventName, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
-
-        public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
-        public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) => Task.CompletedTask;
-        public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
-        public Task<bool> RenewOwnedSessionLeaseAsync(Guid executionId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult(true);
-        public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct) => Task.CompletedTask;
-        public Task AbandonLocalOwnedSessionAsync(Guid executionId) => Task.CompletedTask;
-
-        public Task AwaitLocalExecutionLoadAsync(Guid executionId, TimeSpan noProgressTimeout, CancellationToken ct) => Task.CompletedTask;
-        public Task PersistCheckpointAndUnloadByEngineIdAsync(string engineExecutionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
-
-    }
-
-    /// <summary>開始時の存在確認は成功し、その後 snapshot 取得が null を返すテスト用実装。</summary>
-    private sealed class SnapshotMissingExecutionService : IExecutionService
-    {
-        public int TryGetSnapshotCalls { get; private set; }
-        public int TryGetUpdatedAtCalls { get; private set; }
-        public int GetGraphJsonCalls { get; private set; }
-
-        public Task<ExecutionResponse> StartAsync(StartExecutionRequest request, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) =>
-            throw new NotSupportedException();
-        public Task<PagedResult<ExecutionResponse>> ListPagedAsync(ExecutionListPageQuery query, CancellationToken ct) =>
-            throw new NotSupportedException();
-        public Task<ExecutionCountsResponse> CountAsync(ExecutionCountFilter filter, CancellationToken ct) =>
-            throw new NotSupportedException();
-
-        public Task<ExecutionResponse> GetExecutionResponseAsync(string idOrUuid, CancellationToken ct) =>
-            Task.FromResult(new ExecutionResponse { Status = "Running" });
-        public Task EnsureExecutionExistsAsync(Guid executionId, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionWaitsResponse> GetExecutionWaitsAsync(string idOrUuid, CancellationToken ct) =>
-            Task.FromResult(new ExecutionWaitsResponse());
-        public Task<string> GetGraphJsonAsync(string idOrUuid, CancellationToken ct) => Task.FromResult("{\"nodes\":[]}");
-        public Task<DateTime?> TryGetSnapshotUpdatedAtByExecutionIdAsync(Guid executionId, CancellationToken ct)
-        {
-            TryGetUpdatedAtCalls++;
-            return Task.FromResult<DateTime?>(null);
-        }
-
-        public Task<string?> TryGetSnapshotGraphJsonByExecutionIdAsync(Guid executionId, CancellationToken ct)
-        {
-            GetGraphJsonCalls++;
-            TryGetSnapshotCalls++;
-            return Task.FromResult<string?>(null);
-        }
-        public Task<ExecutionViewDto> GetExecutionViewAsync(string idOrUuid, CancellationToken ct) => throw new NotSupportedException();
-        public Task<ExecutionViewDto> GetExecutionViewAtSeqAsync(string idOrUuid, long atSeq, CancellationToken ct) => throw new NotSupportedException();
-        public Task<ExecutionEventsResponseDto> ListEventsAsync(string idOrUuid, long afterSeq, int limit, CancellationToken ct) => throw new NotSupportedException();
-        public Task ResumeNodeAsync(string idOrUuid, string nodeId, string? resumeKey, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
-        public Task CancelAsync(string idOrUuid, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
-        public Task PublishEventAsync(string idOrUuid, string eventName, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) => throw new NotSupportedException();
-        public Task UpdateProjectionFromEngineAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
+        public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
@@ -395,7 +308,7 @@ public sealed class ExecutionStreamServiceTests
         // Arrange
         var display = new FakeDisplayIdService { ResolveResult = null };
         var executions = new ThrowingExecutionService();
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
@@ -420,7 +333,7 @@ public sealed class ExecutionStreamServiceTests
             GetDisplayIdResult = "EXEC-1"
         };
         var executions = new ThrowingExecutionService();
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         var body = new MemoryStream();
@@ -453,7 +366,7 @@ public sealed class ExecutionStreamServiceTests
             GetDisplayIdResult = "EXEC-1"
         };
 
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
@@ -479,7 +392,7 @@ public sealed class ExecutionStreamServiceTests
         var display = new FakeDisplayIdService { ResolveResult = Guid.NewGuid(), GetDisplayIdResult = "EXEC-1" };
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
-        var controller = new ExecutionsController(executions, new ExecutionStreamService(executions, display), display)
+        var controller = new ExecutionsController(executions, new ExecutionStreamService(executions, display, TimeProvider.System), display)
         {
             ControllerContext = new ControllerContext { HttpContext = http }
         };
@@ -510,7 +423,7 @@ public sealed class ExecutionStreamServiceTests
             GetDisplayIdResult = "EXEC-1"
         };
 
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
@@ -526,7 +439,7 @@ public sealed class ExecutionStreamServiceTests
         var count = bodyText.Split("GraphUpdated", StringSplitOptions.None).Length - 1;
         Assert.Equal(1, count);
         Assert.Equal(1, fakeExecutions.GetGraphJsonCalls);
-        Assert.True(fakeExecutions.GetUpdatedAtCalls >= 2);
+        Assert.True(fakeExecutions.GetProgressCalls >= 2);
     }
 
     /// <summary>表示用識別子がないとき入力識別子を実行識別子として載せる。</summary>
@@ -542,7 +455,7 @@ public sealed class ExecutionStreamServiceTests
             GetDisplayIdResult = null
         };
 
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
@@ -573,7 +486,7 @@ public sealed class ExecutionStreamServiceTests
             GetDisplayIdResult = "EXEC-FLAKY"
         };
 
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
@@ -603,7 +516,7 @@ public sealed class ExecutionStreamServiceTests
             GetDisplayIdResult = "EXEC-TIMING"
         };
 
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
@@ -628,13 +541,13 @@ public sealed class ExecutionStreamServiceTests
     public async Task WriteStreamAsync_WhenSnapshotMissing_EndsStreamWithoutWriting()
     {
         // Arrange
-        var executions = new SnapshotMissingExecutionService();
+        var executions = new FakeExecutionService("{\"nodes\":[]}") { ProgressMissing = true };
         var display = new FakeDisplayIdService
         {
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-1"
         };
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         var body = new MemoryStream();
         http.Response.Body = body;
@@ -644,12 +557,12 @@ public sealed class ExecutionStreamServiceTests
 
         // Assert
         Assert.Equal("text/event-stream", http.Response.ContentType);
-        Assert.Equal(1, executions.TryGetUpdatedAtCalls);
+        Assert.Equal(1, executions.GetProgressCalls);
         Assert.Equal(0, executions.GetGraphJsonCalls);
         Assert.Equal(0, body.Length);
     }
 
-    /// <summary>実行 status が終端なら、更新を 1 件書いたあと次の待ちに入らず閉じる。</summary>
+    /// <summary>実行が終端でグラフが追いついていれば、更新を 1 件書いたあと次の待ちに入らず閉じる。</summary>
     [Fact]
     public async Task WriteStreamAsync_WhenExecutionStatusIsTerminal_EndsStreamImmediatelyAfterFirstUpdate()
     {
@@ -676,13 +589,13 @@ public sealed class ExecutionStreamServiceTests
                           ]
                         }
                         """;
-        var executions = new FakeExecutionService(graphJson, status: "Completed");
+        var executions = new FakeExecutionService(graphJson, new ExecutionGraphProgress("Completed", GraphUpdatedAt, IsUpToDate: true));
         var display = new FakeDisplayIdService
         {
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-TERMINAL"
         };
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
 
         var http = new DefaultHttpContext();
         var body = new MemoryStream();
@@ -710,13 +623,13 @@ public sealed class ExecutionStreamServiceTests
                           ]
                         }
                         """;
-        var executions = new FakeExecutionService(graphJson, status: "Running");
+        var executions = new FakeExecutionService(graphJson);
         var display = new FakeDisplayIdService
         {
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-RUNNING"
         };
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
         using var cts = new CancellationTokenSource();
@@ -726,7 +639,7 @@ public sealed class ExecutionStreamServiceTests
         await sut.WriteStreamAsync(http.Response, idOrUuid: "X", cts.Token);
 
         // Assert
-        Assert.True(executions.GetUpdatedAtCalls >= 2);
+        Assert.True(executions.GetProgressCalls >= 2);
         Assert.Equal(1, executions.GetGraphJsonCalls);
     }
 
@@ -735,17 +648,18 @@ public sealed class ExecutionStreamServiceTests
     public async Task WriteStreamAsync_WhenUpdatedAtAdvances_WritesSecondGraphUpdated()
     {
         // Arrange
-        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var t1 = GraphUpdatedAt;
         var t2 = t1.AddSeconds(1);
         var fakeExecutions = new FakeExecutionService(
             "{\"nodes\":[]}",
-            updatedAts: [t1, t2]);
+            new ExecutionGraphProgress("Running", t1, IsUpToDate: false),
+            new ExecutionGraphProgress("Running", t2, IsUpToDate: false));
         var display = new FakeDisplayIdService
         {
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-ADVANCE"
         };
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
         using var cts = new CancellationTokenSource();
@@ -761,20 +675,18 @@ public sealed class ExecutionStreamServiceTests
         Assert.Equal(2, fakeExecutions.GetGraphJsonCalls);
     }
 
-    /// <summary>UpdatedAt 読み取りが失敗した周は観測済みにせず、同じ時刻の次周は全文を読まない。</summary>
+    /// <summary>投影の進みの読み取りに失敗しても接続を保ち、次の周で 1 回だけ送る。</summary>
     [Fact]
-    public async Task WriteStreamAsync_WhenUpdatedAtThrows_DoesNotRememberFailedStamp()
+    public async Task WriteStreamAsync_WhenProgressReadThrows_RetriesAndWritesOnce()
     {
         // Arrange
-        var fakeExecutions = new FakeExecutionService(
-            "{\"nodes\":[]}",
-            failUpdatedAtCount: 1);
+        var fakeExecutions = new FakeExecutionService("{\"nodes\":[]}") { FailProgressCount = 1 };
         var display = new FakeDisplayIdService
         {
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-RETRY"
         };
-        var sut = new ExecutionStreamService(fakeExecutions, display);
+        var sut = new ExecutionStreamService(fakeExecutions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
         using var cts = new CancellationTokenSource();
@@ -788,68 +700,10 @@ public sealed class ExecutionStreamServiceTests
         var count = bodyText.Split("GraphUpdated", StringSplitOptions.None).Length - 1;
         Assert.Equal(1, count);
         Assert.Equal(1, fakeExecutions.GetGraphJsonCalls);
-        Assert.True(fakeExecutions.GetUpdatedAtCalls >= 3);
+        Assert.True(fakeExecutions.GetProgressCalls >= 3);
     }
 
-    /// <summary>実行 status が無いときはグラフを読まずに接続を閉じる。</summary>
-    [Fact]
-    public async Task WriteStreamAsync_WhenExecutionStatusMissing_EndsWithoutGraphRead()
-    {
-        // Arrange
-        var executions = new FakeExecutionService("{\"nodes\":[]}")
-        {
-            StatusMissing = true
-        };
-        var display = new FakeDisplayIdService
-        {
-            ResolveResult = Guid.NewGuid(),
-            GetDisplayIdResult = "EXEC-NO-STATUS"
-        };
-        var sut = new ExecutionStreamService(executions, display);
-        var http = new DefaultHttpContext();
-        var body = new MemoryStream();
-        http.Response.Body = body;
-
-        // Act
-        await sut.WriteStreamAsync(http.Response, idOrUuid: "X", CancellationToken.None);
-
-        // Assert
-        Assert.Equal(1, executions.GetStatusCalls);
-        Assert.Equal(0, executions.GetGraphJsonCalls);
-        Assert.Equal(0, body.Length);
-    }
-
-    /// <summary>status 読み取りが一度失敗しても、待ったあと次の周で更新を書く。</summary>
-    [Fact]
-    public async Task WriteStreamAsync_WhenStatusReadThrowsOnce_RetriesThenWritesGraphUpdated()
-    {
-        // Arrange
-        var executions = new FakeExecutionService("{\"nodes\":[]}")
-        {
-            FailStatusCount = 1
-        };
-        var display = new FakeDisplayIdService
-        {
-            ResolveResult = Guid.NewGuid(),
-            GetDisplayIdResult = "EXEC-STATUS-RETRY"
-        };
-        var sut = new ExecutionStreamService(executions, display);
-        var http = new DefaultHttpContext();
-        http.Response.Body = new MemoryStream();
-        using var cts = new CancellationTokenSource();
-        cts.CancelAfter(ExecutionStreamService.GraphPollingIntervalMilliseconds * 2 + 500);
-
-        // Act
-        await sut.WriteStreamAsync(http.Response, idOrUuid: "X", cts.Token);
-
-        // Assert
-        var bodyText = System.Text.Encoding.UTF8.GetString(((MemoryStream)http.Response.Body).ToArray());
-        Assert.Contains("GraphUpdated", bodyText);
-        Assert.Equal(1, executions.GetGraphJsonCalls);
-        Assert.True(executions.GetStatusCalls >= 2);
-    }
-
-    /// <summary>UpdatedAt と status のあと snapshot 本文が無いときは本文を書かずに閉じる。</summary>
+    /// <summary>投影の進みを読んだあとグラフの本文が無いときは本文を書かずに閉じる。</summary>
     [Fact]
     public async Task WriteStreamAsync_WhenSnapshotDisappearsAfterStatus_EndsWithoutWriting()
     {
@@ -863,7 +717,7 @@ public sealed class ExecutionStreamServiceTests
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-GRAPH-GONE"
         };
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         var body = new MemoryStream();
         http.Response.Body = body;
@@ -872,27 +726,26 @@ public sealed class ExecutionStreamServiceTests
         await sut.WriteStreamAsync(http.Response, idOrUuid: "X", CancellationToken.None);
 
         // Assert
-        Assert.Equal(1, executions.GetUpdatedAtCalls);
-        Assert.Equal(1, executions.GetStatusCalls);
+        Assert.Equal(1, executions.GetProgressCalls);
         Assert.Equal(1, executions.GetGraphJsonCalls);
         Assert.Equal(0, body.Length);
     }
 
-    /// <summary>UpdatedAt 読み取りがクライアント切断で取消されたときは接続を閉じる。</summary>
+    /// <summary>投影の進みの読み取りがクライアント切断で取消されたときは接続を閉じる。</summary>
     [Fact]
-    public async Task WriteStreamAsync_WhenUpdatedAtReadCanceled_EndsStream()
+    public async Task WriteStreamAsync_WhenProgressReadCanceled_EndsStream()
     {
         // Arrange
         var executions = new FakeExecutionService("{\"nodes\":[]}")
         {
-            CancelOnUpdatedAt = true
+            CancelOnProgress = true
         };
         var display = new FakeDisplayIdService
         {
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-CANCEL-UPDATED"
         };
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
         using var aborted = new CancellationTokenSource();
@@ -903,37 +756,6 @@ public sealed class ExecutionStreamServiceTests
         await sut.WriteStreamAsync(http.Response, idOrUuid: "X", CancellationToken.None);
 
         // Assert
-        Assert.Equal(0, executions.GetStatusCalls);
-        Assert.Equal(0, executions.GetGraphJsonCalls);
-        Assert.Equal(0, http.Response.Body.Length);
-    }
-
-    /// <summary>status 読み取りがクライアント切断で取消されたときはグラフを読まずに閉じる。</summary>
-    [Fact]
-    public async Task WriteStreamAsync_WhenStatusReadCanceled_EndsWithoutGraphRead()
-    {
-        // Arrange
-        var executions = new FakeExecutionService("{\"nodes\":[]}")
-        {
-            CancelOnStatus = true
-        };
-        var display = new FakeDisplayIdService
-        {
-            ResolveResult = Guid.NewGuid(),
-            GetDisplayIdResult = "EXEC-CANCEL-STATUS"
-        };
-        var sut = new ExecutionStreamService(executions, display);
-        var http = new DefaultHttpContext();
-        http.Response.Body = new MemoryStream();
-        using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
-        http.RequestAborted = aborted.Token;
-
-        // Act
-        await sut.WriteStreamAsync(http.Response, idOrUuid: "X", CancellationToken.None);
-
-        // Assert
-        Assert.Equal(1, executions.GetUpdatedAtCalls);
         Assert.Equal(0, executions.GetGraphJsonCalls);
         Assert.Equal(0, http.Response.Body.Length);
     }
@@ -953,7 +775,7 @@ public sealed class ExecutionStreamServiceTests
             ResolveResult = Guid.NewGuid(),
             GetDisplayIdResult = "EXEC-CANCEL-WRITE"
         };
-        var sut = new ExecutionStreamService(executions, display);
+        var sut = new ExecutionStreamService(executions, display, TimeProvider.System);
         var http = new DefaultHttpContext();
         http.Response.Body = new MemoryStream();
 
@@ -965,5 +787,91 @@ public sealed class ExecutionStreamServiceTests
         Assert.DoesNotContain("GraphUpdated", bodyText);
         Assert.Equal(1, executions.GetGraphJsonCalls);
     }
-}
 
+    /// <summary>終端でもグラフが追いついていなければ閉じず、追いついたら最終のグラフを送って閉じる。</summary>
+    [Fact]
+    public async Task WriteStreamAsync_WhenTerminalButGraphLags_ClosesAfterFinalGraph()
+    {
+        // Arrange
+        var executions = new FakeExecutionService(
+            "{\"nodes\":[]}",
+            new ExecutionGraphProgress("Completed", GraphUpdatedAt, IsUpToDate: false),
+            new ExecutionGraphProgress("Completed", GraphUpdatedAt, IsUpToDate: false),
+            new ExecutionGraphProgress("Completed", GraphUpdatedAt.AddSeconds(1), IsUpToDate: true));
+
+        // Act
+        var (updates, elapsed) = await RunToCloseAsync(executions);
+
+        // Assert
+        Assert.Equal(2, updates);
+        Assert.Equal(TimeSpan.FromMilliseconds(2 * ExecutionStreamService.GraphPollingIntervalMilliseconds), elapsed);
+    }
+
+    /// <summary>グラフの内容が変わらないまま終端になっても、閉じる前に GraphUpdated を 1 回送る（受け手が終端を読み直せるように）。</summary>
+    [Fact]
+    public async Task WriteStreamAsync_WhenTerminalWithUnchangedGraph_WritesOnceBeforeClosing()
+    {
+        // Arrange
+        var executions = new FakeExecutionService(
+            "{\"nodes\":[]}",
+            new ExecutionGraphProgress("Running", GraphUpdatedAt, IsUpToDate: true),
+            new ExecutionGraphProgress("Completed", GraphUpdatedAt, IsUpToDate: true));
+
+        // Act
+        var (updates, _) = await RunToCloseAsync(executions);
+
+        // Assert
+        Assert.Equal(2, updates);
+    }
+
+    /// <summary>終端のままグラフが追いつかなければ、終端を見てから 2 分で閉じる。その間、同じ状態は送り直さない。</summary>
+    [Fact]
+    public async Task WriteStreamAsync_WhenGraphNeverCatchesUp_ClosesAfterGrace()
+    {
+        // Arrange
+        var executions = new FakeExecutionService(
+            "{\"nodes\":[]}",
+            new ExecutionGraphProgress("Failed", GraphUpdatedAt, IsUpToDate: false));
+
+        // Act
+        var (updates, elapsed) = await RunToCloseAsync(executions);
+
+        // Assert
+        Assert.Equal(1, updates);
+        Assert.Equal(TimeSpan.FromMinutes(2), elapsed);
+    }
+
+    /// <summary>待たずに進む時計で、接続が閉じるまで流す。</summary>
+    /// <returns>送った GraphUpdated の件数と、閉じるまでに時計が進んだ長さ。</returns>
+    private static async Task<(int Updates, TimeSpan Elapsed)> RunToCloseAsync(FakeExecutionService executions)
+    {
+        var clock = new SkippingClock();
+        var display = new FakeDisplayIdService { ResolveResult = Guid.NewGuid(), GetDisplayIdResult = "EXEC-1" };
+        var http = new DefaultHttpContext();
+        using var body = new MemoryStream();
+        http.Response.Body = body;
+
+        await new ExecutionStreamService(executions, display, clock)
+            .WriteStreamAsync(http.Response, "X", CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        var text = System.Text.Encoding.UTF8.GetString(body.ToArray());
+        return (text.Split("GraphUpdated", StringSplitOptions.None).Length - 1, clock.Elapsed);
+    }
+
+    /// <summary>タイマーを作ると、その長さだけ時計を進めてすぐに発火する時計。</summary>
+    private sealed class SkippingClock : TimeProvider
+    {
+        public TimeSpan Elapsed { get; private set; }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Elapsed.Ticks;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Elapsed += dueTime;
+            return System.CreateTimer(callback, state, TimeSpan.Zero, period);
+        }
+    }
+}

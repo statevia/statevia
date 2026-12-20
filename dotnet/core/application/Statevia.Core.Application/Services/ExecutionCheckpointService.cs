@@ -304,6 +304,8 @@ internal sealed class ExecutionCheckpointService(
         string nodeId,
         CancellationToken ct)
     {
+        // 断面を取る前に控える（取った後だと、控えた値より古いグラフになり得る）。
+        var graphSource = projection.GetGraphSourceOrNull(executionId);
         var checkpoint = engine.ExportCheckpoint(engineExecutionId);
         if (checkpoint is null)
         {
@@ -344,7 +346,8 @@ internal sealed class ExecutionCheckpointService(
                     json,
                     updatedAt,
                     status,
-                    graphJson),
+                    graphJson,
+                    graphSource),
                 ct)
             .ConfigureAwait(false);
 
@@ -383,6 +386,9 @@ internal sealed class ExecutionCheckpointService(
         }
 
         logger.CheckpointUnloadedAfterWait(executionId, nodeId);
+
+        // 保存した Checkpoint のグラフを反映する。保存の前に作った古いグラフが後からコミットしても、これで保存した断面に戻る。
+        await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>Persist ゲート内の checkpoint 文書 Upsert 入力。</summary>
@@ -393,7 +399,8 @@ internal sealed class ExecutionCheckpointService(
         string CheckpointJson,
         DateTime UpdatedAt,
         string? Status,
-        string? GraphJson);
+        string? GraphJson,
+        ExecutionGraphSource? GraphSource);
 
     /// <summary>
     /// 保存済みの checkpoint より進んでいない断面なら、保存を飛ばすことをログに残して <see langword="true"/> を返す。
@@ -452,6 +459,7 @@ internal sealed class ExecutionCheckpointService(
                 execution.TenantId,
                 request.Status,
                 request.GraphJson,
+                request.GraphSource,
                 nodeIdToClear: null,
                 ct)
             .ConfigureAwait(false);
