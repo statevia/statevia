@@ -11,13 +11,22 @@ namespace Statevia.Infrastructure.Persistence.Repositories;
 /// WHERE に入れた 1 文の UPDATE（獲得の初回は INSERT … ON CONFLICT DO NOTHING）で行い、影響行数で成否を決める（fencing）。
 /// 読み取りと保存の間に他の Worker や回復が世代を上げても、古い世代の書き込みは 0 行になる。
 /// これらの文は SaveChanges を待たずに、参加中のトランザクションの中ですぐ実行される。
+/// 保存の連番（<c>checkpoint_seq</c>）は、中身を書く文（<see cref="UpsertAsync"/>・<see cref="TryUpsertRuntimeWithGenerationAsync"/>）だけが同じ文の中で 1 増やす。
+/// 所有の獲得・lease の延長・所有の解除では変えない。
 /// </remarks>
 internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointStore
 {
     /// <summary>文書を作って初めて獲得したときの所有の世代。</summary>
     private const long InitialOwnerGeneration = 1;
 
+    /// <summary>所有の種の行の保存の連番。中身（<c>{}</c>）はまだ保存していないので 0 にする。</summary>
+    private const long InitialCheckpointSeq = 0;
+
     /// <inheritdoc />
+    /// <remarks>
+    /// 行があれば、中身と保存の連番の +1 を 1 文の UPDATE で書く（同時の保存でも連番の加算を取りこぼさない）。
+    /// 行が無ければ、連番 1 の行を足す（SaveChanges で INSERT される）。
+    /// </remarks>
     public async Task UpsertAsync(
         ICoreUnitOfWork uow,
         ExecutionCheckpointDocument document,
@@ -25,19 +34,22 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     {
         ArgumentNullException.ThrowIfNull(document);
         var db = uow.GetDb();
-        var existing = await db.ExecutionCheckpoints
-            .FirstOrDefaultAsync(x => x.ExecutionId == document.ExecutionId, ct)
-            .ConfigureAwait(false);
-        if (existing is null)
-        {
-            db.ExecutionCheckpoints.Add(document);
-            return;
-        }
-
         // runtime JSON のみ更新。所有メタは専用 API（acquire / renew / clear）で更新する。
-        existing.CheckpointJson = document.CheckpointJson;
-        existing.SchemaVersion = document.SchemaVersion;
-        existing.UpdatedAt = document.UpdatedAt;
+        var updated = await db.ExecutionCheckpoints
+            .Where(x => x.ExecutionId == document.ExecutionId)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.CheckpointJson, document.CheckpointJson)
+                    .SetProperty(x => x.SchemaVersion, document.SchemaVersion)
+                    .SetProperty(x => x.UpdatedAt, document.UpdatedAt)
+                    .SetProperty(x => x.CheckpointSeq, x => x.CheckpointSeq + 1),
+                ct)
+            .ConfigureAwait(false);
+        if (updated == 1)
+            return;
+
+        document.CheckpointSeq = 1;
+        db.ExecutionCheckpoints.Add(document);
     }
 
     /// <inheritdoc />
@@ -97,7 +109,8 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
                         updated_at,
                         owner_worker_id,
                         lease_until,
-                        owner_generation)
+                        owner_generation,
+                        checkpoint_seq)
                     VALUES (
                         {executionId},
                         {seed.CheckpointJson},
@@ -105,7 +118,8 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
                         {nowUtc},
                         {workerId},
                         {leaseUntilUtc},
-                        {InitialOwnerGeneration})
+                        {InitialOwnerGeneration},
+                        {InitialCheckpointSeq})
                     ON CONFLICT (execution_id) DO NOTHING
                     """,
                     ct)
@@ -196,7 +210,8 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
                     .SetProperty(x => x.CheckpointJson, upsert.CheckpointJson)
                     .SetProperty(x => x.SchemaVersion, upsert.SchemaVersion)
                     .SetProperty(x => x.UpdatedAt, upsert.UpdatedAtUtc)
-                    .SetProperty(x => x.LeaseUntil, x => leaseUntilUtc ?? x.LeaseUntil),
+                    .SetProperty(x => x.LeaseUntil, x => leaseUntilUtc ?? x.LeaseUntil)
+                    .SetProperty(x => x.CheckpointSeq, x => x.CheckpointSeq + 1),
                 ct)
             .ConfigureAwait(false);
         return updated == 1;

@@ -7,6 +7,7 @@ namespace Statevia.Service.Api.Tests.Infrastructure.Persistence;
 /// <summary>
 /// 実行チェックポイント文書ストアの所有の操作（獲得・ロック・lease の延長・世代つき保存・解除）が、
 /// 世代と所有の条件を満たすときだけ 1 件を更新し、満たさないときは何も変えないことの検証。
+/// あわせて、保存の連番（<c>checkpoint_seq</c>）が中身の保存でだけ 1 増え、所有の操作では変わらないことを確かめる。
 /// </summary>
 /// <remarks>
 /// SQLite で動かす。文書の初回作成（<c>INSERT … ON CONFLICT DO NOTHING</c>）は、Guid のパラメーターの書き方が
@@ -415,6 +416,170 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(3, document.OwnerGeneration);
     }
 
+    /// <summary>世代が一致して中身を保存したときは、保存の連番が 1 増える。</summary>
+    [Fact]
+    public async Task TryUpsertRuntimeWithGenerationAsync_WhenGenerationMatches_IncrementsCheckpointSeq()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
+        var store = new PostgresExecutionCheckpointStore();
+        var upsert = new ExecutionCheckpointRuntimeUpsert(
+            executionId, OwnerGeneration: 2, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
+
+        // Assert
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal(5, document.CheckpointSeq);
+    }
+
+    /// <summary>世代が古くて保存しなかったときは、保存の連番も変わらない。</summary>
+    [Fact]
+    public async Task TryUpsertRuntimeWithGenerationAsync_WhenGenerationStale_KeepsCheckpointSeq()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
+        var store = new PostgresExecutionCheckpointStore();
+        var upsert = new ExecutionCheckpointRuntimeUpsert(
+            executionId, OwnerGeneration: 1, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
+
+        // Assert
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal(4, document.CheckpointSeq);
+    }
+
+    /// <summary>所有を持たない経路の保存でも、行があれば中身を書き、保存の連番が 1 増える。所有の列は変わらない。</summary>
+    [Fact]
+    public async Task UpsertAsync_WhenDocumentExists_SavesCheckpointAndIncrementsCheckpointSeq()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(db, executionId, ownerWorkerId: null, leaseUntil: null, ownerGeneration: 3, checkpointSeq: 7);
+        var store = new PostgresExecutionCheckpointStore();
+        var document = new ExecutionCheckpointDocument
+        {
+            ExecutionId = executionId,
+            CheckpointJson = """{"v":2}""",
+            SchemaVersion = 2,
+            UpdatedAt = DateTime.UtcNow
+        };
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.UpsertAsync(uow, document, CancellationToken.None);
+        await uow.SaveChangesAsync(CancellationToken.None);
+
+        // Assert
+        var saved = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal("""{"v":2}""", saved.CheckpointJson);
+        Assert.Equal(2, saved.SchemaVersion);
+        Assert.Equal(8, saved.CheckpointSeq);
+        Assert.Equal(3, saved.OwnerGeneration);
+    }
+
+    /// <summary>行が無いときの保存は、保存の連番 1 の行を作る。</summary>
+    [Fact]
+    public async Task UpsertAsync_WhenDocumentMissing_InsertsWithCheckpointSeqOne()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedExecutionAsync(db, executionId);
+        var store = new PostgresExecutionCheckpointStore();
+        var document = new ExecutionCheckpointDocument
+        {
+            ExecutionId = executionId,
+            CheckpointJson = """{"v":1}""",
+            SchemaVersion = 1,
+            UpdatedAt = DateTime.UtcNow
+        };
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.UpsertAsync(uow, document, CancellationToken.None);
+        await uow.SaveChangesAsync(CancellationToken.None);
+
+        // Assert
+        var saved = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal("""{"v":1}""", saved.CheckpointJson);
+        Assert.Equal(1, saved.CheckpointSeq);
+    }
+
+    /// <summary>所有の獲得は世代を上げるが、保存の連番は変えない。</summary>
+    [Fact]
+    public async Task TryAcquireOwnershipAsync_WhenUnowned_KeepsCheckpointSeq()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(db, executionId, ownerWorkerId: null, leaseUntil: null, ownerGeneration: 1, checkpointSeq: 4);
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.TryAcquireOwnershipAsync(
+            uow, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), seed: null, CancellationToken.None);
+
+        // Assert
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal(4, document.CheckpointSeq);
+    }
+
+    /// <summary>lease の延長では、保存の連番は変わらない。</summary>
+    [Fact]
+    public async Task TryRenewOwnershipLeaseAsync_WhenGenerationMatches_KeepsCheckpointSeq()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.TryRenewOwnershipLeaseAsync(
+            uow, executionId, ownerGeneration: 2, DateTime.UtcNow.AddMinutes(10), CancellationToken.None);
+
+        // Assert
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal(4, document.CheckpointSeq);
+    }
+
+    /// <summary>終端でない実行の所有の解放では、保存の連番は変わらない。</summary>
+    [Fact]
+    public async Task TryClearOwnershipAsync_WhenExecutionRunning_KeepsCheckpointSeq()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+
+        // Act
+        await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+
+        // Assert
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Null(document.OwnerWorkerId);
+        Assert.Equal(4, document.CheckpointSeq);
+    }
+
     /// <summary>所有の列を指定して、親の実行と Checkpoint の文書を入れる。</summary>
     private static async Task SeedCheckpointAsync(
         SqliteTestDatabase db,
@@ -422,7 +587,8 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         string? ownerWorkerId,
         DateTime? leaseUntil,
         long ownerGeneration,
-        string executionStatus = "Running")
+        string executionStatus = "Running",
+        long checkpointSeq = 0)
     {
         await SeedExecutionAsync(db, executionId, executionStatus);
         await using var seed = db.Factory.CreateDbContext();
@@ -434,7 +600,8 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             UpdatedAt = DateTime.UtcNow,
             OwnerWorkerId = ownerWorkerId,
             LeaseUntil = leaseUntil,
-            OwnerGeneration = ownerGeneration
+            OwnerGeneration = ownerGeneration,
+            CheckpointSeq = checkpointSeq
         });
         await seed.SaveChangesAsync();
     }

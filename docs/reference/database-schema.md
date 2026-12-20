@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.33 |
-| 更新日 | 2026-12-19 |
+| Version | 1.34 |
+| 更新日 | 2026-12-20 |
+
+**Version 1.34（2026-12-20）**: 投影の遅れと、グラフを書いた持ち主を見分ける列を足した。`execution_runtime_checkpoints.checkpoint_seq`（保存の連番）と、`execution_graph_snapshots.projected_seq`・`owner_generation`（マイグレーション `AddProjectionSequenceColumns`）。保存の連番は Checkpoint の中身を保存するたびに 1 増える。グラフの 2 列はまだ書かない（既定値 0 のまま）。
 
 **Version 1.33（2026-12-19）**: `execution_runtime_checkpoints` の行の寿命を書いた。終端の実行の所有を手放すときは行を消す。修正の前に終端の実行に残った、持ち主の無い行を 1 回だけ消した（マイグレーション `DeleteTerminalExecutionCheckpoints`）。スキーマとインデックスの変更は無い。
 
@@ -296,6 +298,8 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | execution_id | uuid | PK, NOT NULL | 実行 ID |
 | graph_json | text | NOT NULL | ExecutionGraph の JSON |
 | updated_at | timestamptz | NOT NULL | 更新日時 |
+| projected_seq | bigint | NOT NULL, 既定 0 | このグラフに反映済みの保存の連番（`execution_runtime_checkpoints.checkpoint_seq`）。保存済みの Checkpoint からグラフを作ったときだけ進め、小さくはしない。現行の実装はまだ書かない |
+| owner_generation | bigint | NOT NULL, 既定 0 | このグラフを書いた持ち主の所有の世代。古い世代の持ち主が新しいグラフを上書きしないために使う。現行の実装はまだ書かない |
 
 ### 2.10.1 execution_cursors
 
@@ -371,6 +375,7 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 | owner_worker_id | varchar(128) | NULL | 実行中の Worker ID。Wait 中 / 未所有は NULL |
 | lease_until | timestamptz | NULL | 所有 lease の UTC 期限（recovery 検知用） |
 | owner_generation | bigint | NOT NULL | fencing token。所有獲得のたびに +1 |
+| checkpoint_seq | bigint | NOT NULL, 既定 0 | 保存の連番。`checkpoint_json` を保存するたびに +1。所有の獲得・lease の延長・所有の解放では変えない。所有の種の行は 0、所有なしで初めて保存した行は 1 から始まる |
 
 **インデックス:** `lease_until`（期限切れ所有スキャン）。ステップ完了・heartbeat 更新は `owner_generation` 一致条件付き。
 
@@ -782,6 +787,8 @@ erDiagram
     uuid execution_id PK
     text graph_json
     timestamptz updated_at
+    bigint projected_seq
+    bigint owner_generation
   }
 ```
 
@@ -1037,6 +1044,7 @@ erDiagram
     string owner_worker_id
     timestamptz lease_until
     bigint owner_generation
+    bigint checkpoint_seq
   }
 
   execution_work_items {
@@ -1164,6 +1172,7 @@ erDiagram
 | `20261203153506_DropExecutionEvents` | 書き込みの無かった `execution_events` を削除。Down は空のテーブルを作り直すだけ |
 | `20261206035310_AddTenantLimitOverrides` | `tenant_limit_overrides` を追加 |
 | `20261219105407_DeleteTerminalExecutionCheckpoints` | 終端の実行に残った、持ち主の無い `execution_runtime_checkpoints` の行を消す（データだけ。Down では戻さない） |
+| `20261219160311_AddProjectionSequenceColumns` | `execution_runtime_checkpoints.checkpoint_seq` と、`execution_graph_snapshots.projected_seq`・`owner_generation` を足す（いずれも bigint、既定 0） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

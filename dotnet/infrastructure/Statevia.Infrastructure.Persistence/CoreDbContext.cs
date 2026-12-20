@@ -111,6 +111,8 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string CheckpointJson = "checkpoint_json";
         public const string OwnerWorkerId = "owner_worker_id";
         public const string OwnerGeneration = "owner_generation";
+        public const string CheckpointSeq = "checkpoint_seq";
+        public const string ProjectedSeq = "projected_seq";
         public const string ParentExecutionId = "parent_execution_id";
         public const string ForkNodeId = "fork_node_id";
         public const string JoinState = "join_state";
@@ -395,6 +397,8 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.ExecutionId).HasColumnName(Columns.ExecutionId);
             e.Property(x => x.GraphJson).HasColumnName(Columns.GraphJson);
             e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
+            e.Property(x => x.ProjectedSeq).HasColumnName(Columns.ProjectedSeq);
+            e.Property(x => x.OwnerGeneration).HasColumnName(Columns.OwnerGeneration);
         });
 
         // execution_cursors（operational projection）
@@ -519,6 +523,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.OwnerWorkerId).HasMaxLength(128).HasColumnName(Columns.OwnerWorkerId);
             e.Property(x => x.LeaseUntil).HasColumnName(Columns.LeaseUntil);
             e.Property(x => x.OwnerGeneration).HasColumnName(Columns.OwnerGeneration);
+            e.Property(x => x.CheckpointSeq).HasColumnName(Columns.CheckpointSeq);
             e.HasIndex(x => x.LeaseUntil);
 
             e.HasOne<ExecutionRow>()
