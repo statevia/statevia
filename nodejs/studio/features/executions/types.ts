@@ -26,6 +26,11 @@ export type ExecutionDTO = {
    * @remarks 投影から読むため、グラフより遅れて変わることがある。
    */
   waiting: boolean;
+  /**
+   * グラフが実行の記録に追いついているか。単体の取得だけが値を持ち、一覧では null。
+   * @remarks 終端の実行で true なら、この応答の後に読むグラフは最終のもの。Worker が動かしている間は、グラフが新しくても false。
+   */
+  graphUpToDate?: boolean | null;
 };
 
 /**

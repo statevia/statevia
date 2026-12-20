@@ -22,7 +22,7 @@ export type UseExecutionOptions = {
   onError?: (error: unknown) => void;
   /** キャンセルに成功したときに呼ぶ。 */
   onCancelSuccess?: () => void;
-  /** false のとき EventSource を開かず、ACTIVE の間はポーリングで更新する。既定 true。 */
+  /** false のとき EventSource を開かず、終端になってグラフが追いつくまでポーリングで更新する。既定 true。 */
   streamEnabled?: boolean;
   /** SSE イベント後のフル GET に使うデバウンス（ms）。既定 `DEFAULT_STREAM_REFRESH_DEBOUNCE_MS`。 */
   streamRefreshDebounceMs?: number;
@@ -48,7 +48,10 @@ export type UseExecutionResult = {
   setSelectedNodeId: Dispatch<SetStateAction<string | null>>;
 };
 
-/** 単一実行の読み込み・更新・SSE 再接続を管理するフック。 */
+/**
+ * 単一実行の読み込み・更新・SSE 再接続を管理するフック。
+ * @remarks 購読と定期の読み直しは、実行が終端で、グラフが実行の記録に追いついた（`graphUpToDate`）ときに止める。
+ */
 export function useExecution(executionDisplayId: string, options: UseExecutionOptions = {}): UseExecutionResult {
   const {
     onError,
@@ -68,6 +71,8 @@ export function useExecution(executionDisplayId: string, options: UseExecutionOp
 
   const terminal = execution ? isTerminalExecution(execution.status) : false;
   const canCancel = !!execution && !terminal;
+  // 状態は、グラフより先に終端になることがある。追いつくまで購読を続けないと、古いグラフのまま止まる。
+  const settled = terminal && execution?.graphUpToDate === true;
 
   const applyExecutionSnapshot = (view: ExecutionView) => {
     setExecution(view);
@@ -112,7 +117,7 @@ export function useExecution(executionDisplayId: string, options: UseExecutionOp
   useEffect(() => {
     if (!streamEnabled) return;
     if (!execution?.displayId) return;
-    if (terminal) return;
+    if (settled) return;
 
     return startExecutionStreamLifecycle({
       displayId: execution.displayId,
@@ -120,12 +125,12 @@ export function useExecution(executionDisplayId: string, options: UseExecutionOp
       refreshSnapshot: (displayId) => refreshSnapshotRef.current(displayId),
       activeStreamRef
     });
-  }, [execution?.displayId, streamEnabled, streamRefreshDebounceMs, terminal]);
+  }, [execution?.displayId, streamEnabled, streamRefreshDebounceMs, settled]);
 
   useEffect(() => {
     if (streamEnabled) return;
     if (!execution?.displayId) return;
-    if (terminal) return;
+    if (settled) return;
     const displayId = execution.displayId;
     const tick = () => {
       void refreshSnapshotRef.current(displayId).catch(() => {});
@@ -133,7 +138,7 @@ export function useExecution(executionDisplayId: string, options: UseExecutionOp
     tick();
     const interval = globalThis.setInterval(tick, POLL_INTERVAL_MS);
     return () => globalThis.clearInterval(interval);
-  }, [streamEnabled, execution?.displayId, terminal]);
+  }, [streamEnabled, execution?.displayId, settled]);
 
   async function loadExecution() {
     setLoading(true);
