@@ -109,17 +109,24 @@ public sealed class ExecutionStreamService(
                 lastSent = read.State;
             }
 
-            if (read.State.IsFinal)
+            if (ShouldClose(read.State, ref terminalSince))
                 return;
-
-            if (read.State.IsTerminal)
-            {
-                terminalSince ??= timeProvider.GetTimestamp();
-                if (timeProvider.GetElapsedTime(terminalSince.Value).TotalMilliseconds >= TerminalGraceMilliseconds)
-                    return;
-            }
         }
         while (await DelayNextPollAsync(response, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>最後のグラフまで送ったか、終端を見てから待つ時間を過ぎたか。</summary>
+    /// <param name="state">この周で観測した状態。</param>
+    /// <param name="terminalSince">この接続で最初に終端を見た時点。初めて見たときにここで控える。</param>
+    private bool ShouldClose(StreamState state, ref long? terminalSince)
+    {
+        if (state.IsFinal)
+            return true;
+        if (!state.IsTerminal)
+            return false;
+
+        terminalSince ??= timeProvider.GetTimestamp();
+        return timeProvider.GetElapsedTime(terminalSince.Value).TotalMilliseconds >= TerminalGraceMilliseconds;
     }
 
     /// <summary>投影の進みを読み、前に送ったときから変わっていればグラフも読む。</summary>

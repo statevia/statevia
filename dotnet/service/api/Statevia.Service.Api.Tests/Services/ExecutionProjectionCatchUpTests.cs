@@ -5,7 +5,6 @@ using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.ExecutionGraphs;
-using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Configuration;
 using Statevia.Service.Api.Services;
