@@ -241,15 +241,7 @@ internal sealed class ExecutionOwnershipService(
 
             if (snapshot.IsTerminal)
             {
-                if (ownership.GetGenerationOrNull(executionId) is { } generation)
-                {
-                    await CompleteTerminalAsync(executionId, generation, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                // 待機の保存で所有を手放した直後に、残っていた Engine が終端に着いた。保存した Checkpoint を正とし、終端は書かない。
-                engine.Unload(engineId);
-                logger.UnloadedUnownedTerminalEngine(executionId);
+                await FinishTerminalEngineAsync(executionId, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -285,6 +277,23 @@ internal sealed class ExecutionOwnershipService(
 
             await Task.Delay(LocalExecutionLoadPollInterval, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>終端に着いた Engine を仕上げて降ろす。所有を持っていれば終端を記録する。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>Engine を降ろすと完了するタスク。</returns>
+    private async Task FinishTerminalEngineAsync(Guid executionId, CancellationToken ct)
+    {
+        if (ownership.GetGenerationOrNull(executionId) is { } generation)
+        {
+            await CompleteTerminalAsync(executionId, generation, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // 待機の保存で所有を手放した直後に、残っていた Engine が終端に着いた。保存した Checkpoint を正とし、終端は書かない。
+        engine.Unload(executionId.ToString());
+        logger.UnloadedUnownedTerminalEngine(executionId);
     }
 
     /// <summary>無進捗の見張りが有効で、上限の時間を過ぎたか。</summary>

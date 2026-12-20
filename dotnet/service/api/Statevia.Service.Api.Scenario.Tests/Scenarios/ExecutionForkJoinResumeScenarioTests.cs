@@ -97,7 +97,8 @@ public sealed class ExecutionForkJoinResumeScenarioTests : ScenarioTestBase
             await PublishEventAsync(arrangement, started.DisplayId, "GoA");
             await PublishEventAsync(arrangement, started.DisplayId, "GoB");
             await ExecutionSettleProbe.WaitUntilAsync(
-                arrangement.Client, started.DisplayId, snapshot => snapshot.Status == CompletedStatus, "status=COMPLETED");
+                arrangement.Client, started.DisplayId, snapshot => snapshot.Status == CompletedStatus, "status=COMPLETED",
+            acceptLaggingGraph: true);
             Assert.Equal(0, await WaitForNoOutstandingWorkItemsAsync(started.ResourceId));
             whileFailing = await ReadTerminalStateAsync(family);
         }

@@ -501,17 +501,9 @@ internal sealed class ExecutionLifecycleCommandService(
                     }
 
                     // 既に終端なら状態を書いていないので、所有の行が無くても世代が違っても、監査と冪等の記録は残す。
-                    if (projected)
-                        await EnsureOwnershipHeldAsync(uow, resolvedExecutionId, innerCt).ConfigureAwait(false);
-
-                    var checkpointSaved = false;
-                    if (projected
-                        && string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
-                        && ExecutionOperationalProjectionSync.HasDurableWaits(graphJson))
-                    {
-                        checkpointSaved = await UpsertRuntimeCheckpointAsync(uow, engineId, resolvedExecutionId, innerCt)
+                    var checkpointSaved = projected
+                        && await SaveStartedCheckpointAsync(uow, resolvedExecutionId, status, graphJson, innerCt)
                             .ConfigureAwait(false);
-                    }
 
                     return (Response: response, UnloadAfterCommit: checkpointSaved);
                 },
@@ -532,6 +524,27 @@ internal sealed class ExecutionLifecycleCommandService(
             engine.Unload(engineId);
             throw;
         }
+    }
+
+    /// <summary>開始の状態を書いた後に所有を確かめ、永続化する待機があれば Checkpoint を保存する。</summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="status">書いた投影 status。</param>
+    /// <param name="graphJson">書いた実行グラフ JSON。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>Checkpoint を保存したとき <see langword="true"/>。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有の世代が一致しないとき。</exception>
+    private async Task<bool> SaveStartedCheckpointAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string status,
+        string graphJson,
+        CancellationToken ct)
+    {
+        await EnsureOwnershipHeldAsync(uow, executionId, ct).ConfigureAwait(false);
+        return string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
+            && ExecutionOperationalProjectionSync.HasDurableWaits(graphJson)
+            && await UpsertRuntimeCheckpointAsync(uow, executionId.ToString(), executionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>
