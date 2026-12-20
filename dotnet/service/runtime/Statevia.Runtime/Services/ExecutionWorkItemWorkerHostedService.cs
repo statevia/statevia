@@ -579,7 +579,10 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
         finally
         {
-            await ReleaseProcessAsync(item, registered, sessionStarted, executions, tenantId).ConfigureAwait(false);
+            // テナントの文脈はここに来る前に外れている。セッションの終わりに終端を記録することがあり、待機位置の削除と親への通知は文脈を要る。
+            using (RestoreTenantContext(scopedServices, tenantState))
+                await ReleaseProcessAsync(item, registered, sessionStarted, executions, tenantId).ConfigureAwait(false);
+
             processCts.Dispose();
             heartbeatCts.Dispose();
         }
@@ -627,7 +630,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     }
 
     /// <summary>
-    /// catch に来た時点で外れているテナントの文脈を設定し直す。文脈を確立する前に失敗したとき（<paramref name="tenantState"/> が null）は何もしない。
+    /// catch と finally に来た時点で外れているテナントの文脈を設定し直す。文脈を確立する前に失敗したとき（<paramref name="tenantState"/> が null）は何もしない。
     /// </summary>
     /// <param name="scopedServices">work item の処理のスコープ。</param>
     /// <param name="tenantState">work item のテナントの文脈。</param>

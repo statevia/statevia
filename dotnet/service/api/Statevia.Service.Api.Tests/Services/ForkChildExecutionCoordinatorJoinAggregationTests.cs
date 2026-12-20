@@ -30,12 +30,15 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
         var sut = CreateSut(db.Factory, workQueue);
 
         // Act
-        var signaled = await sut.NotifyChildTerminalAsync(
-            childA,
-            ExecutionProjectionStatuses.Completed,
-            """{"v":1}""",
-            """{"A":{"output":"a-out"}}""",
-            """{"x":1}""",
+        var signaled = await new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory)).ExecuteReadCommittedAsync(
+            (uow, ct) => sut.NotifyChildTerminalAsync(
+                uow,
+                childA,
+                ExecutionProjectionStatuses.Completed,
+                """{"v":1}""",
+                """{"A":{"output":"a-out"}}""",
+                """{"x":1}""",
+                ct),
             CancellationToken.None);
 
         // Assert
@@ -231,6 +234,7 @@ public sealed class ForkChildExecutionCoordinatorJoinAggregationTests
             new StubDisplayIdWrites(),
             new EventStoreRepository(new GuidIdGenerator()),
             new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
+            new PostgresExecutionCheckpointStore(),
             new ExecutionOwnershipTracker(),
             Options.Create(new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 }),
             NullLogger<ForkChildExecutionCoordinator>.Instance);

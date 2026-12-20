@@ -9,7 +9,7 @@ public enum ExecutionTerminalWriteDecision
     /// <summary>実行は終端で、所有の行は控えた世代のまま残っている。同じ所有の間に自分が終端を書いた。状態は変えず、残りの後始末だけをする。</summary>
     AlreadyTerminalOwned,
 
-    /// <summary>実行は終端で、所有の行が無い。終端の後始末まで済んでいる。状態・グラフ・待機は変えず、足りない監査イベントだけを足す。</summary>
+    /// <summary>実行は終端で、所有の行が無いか、別の世代になっている。残りの後始末は自分の仕事ではない。状態・待機は変えず、足りない監査イベントだけを足す。</summary>
     AlreadyTerminalReleased
 }
 
@@ -23,16 +23,16 @@ public readonly record struct ExecutionTerminalWriteCheck(ExecutionTerminalWrite
 /// </summary>
 /// <remarks>
 /// <para>Worker が終端を書くすべての経路で、書き込みのトランザクションの最初（終端を書く前）に呼ぶ。
-/// Worker の Cancel、Engine の投影の更新、キュー済みの開始と待機の再開の記録（<see cref="ExecutionProjectionOrchestrator.WriteProjectionUnderOwnershipAsync"/>）、
+/// Worker のセッションの終端の記録（<see cref="ExecutionTerminalRecorder"/>）、Worker の Cancel、キュー済みの開始と待機の再開の記録（<see cref="ExecutionProjectionOrchestrator.WriteProgressOrTerminalAsync"/>）、
 /// 開始前の実行を <c>Cancelled</c> か <c>Failed</c> にするとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき（<see cref="TryLockForTerminalWriteAsync"/>）。
 /// ロックの順序は <c>executions</c> → 所有の行（Checkpoint の行）で、ほかの経路とそろえる。終端の実行の行もロックする。</para>
 /// <para>判定の表:</para>
 /// <list type="bullet">
 /// <item>終端でない・世代が一致: 終端を書く（<see cref="ExecutionTerminalWriteDecision.WriteTerminal"/>）。</item>
-/// <item>終端でない・行が無い: 所有を失った。所有を持つ実行の行を消すのは、終端を書いたトランザクションだけなので、自分では消していない。</item>
+/// <item>終端でない・行が無い: 所有を失った。所有を持つ実行の行が消えるのは、実行が終端のときだけなので、自分では消していない。</item>
 /// <item>終端・世代が一致: 同じ所有の間に自分が終端を書いた（<see cref="ExecutionTerminalWriteDecision.AlreadyTerminalOwned"/>）。</item>
-/// <item>終端・行が無い: 終端の後始末まで済んでいる。書いたのが自分か別の Worker かは見分けないが、どちらでも状態を変えないので結果は同じ（<see cref="ExecutionTerminalWriteDecision.AlreadyTerminalReleased"/>）。</item>
-/// <item>どちらでも・別の世代: 所有を失った。</item>
+/// <item>終端・行が無いか、別の世代: 後始末は済んだか、別の持ち主か投影が行う。書いたのが自分か別の Worker かは見分けないが、どちらでも状態を変えないので結果は同じ（<see cref="ExecutionTerminalWriteDecision.AlreadyTerminalReleased"/>）。</item>
+/// <item>終端でない・別の世代: 所有を失った。</item>
 /// </list>
 /// <para>所有を失ったときは <see cref="ExecutionOwnershipLostException"/> を投げ、トランザクション全体を戻す。
 /// 世代は呼び出し元が処理の入口で控えた値を渡す。途中でトラッカーが空になったり、同じプロセスが所有を取り直したりしても、自分の世代だけを確かめるため。</para>
@@ -64,7 +64,7 @@ public sealed class ExecutionTerminalWriteGuard(
     /// <summary>
     /// <see cref="CheckAsync"/> と同じく確かめる。実行の行が無ければ例外にせず <see langword="null"/> を返す。
     /// </summary>
-    /// <remarks>投影の更新で使う。テナントの削除などで実行の行が消えていても、再試行と退避に回さず、これまでどおり書かずに終えるため。</remarks>
+    /// <remarks>セッションの終わりの仕上げで使う。テナントの削除などで実行の行が消えていても、失敗にせず、書かずに終えるため。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。トランザクションの最初で呼ぶ。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ownerGeneration">処理の入口で控えた所有の世代。</param>
@@ -88,7 +88,7 @@ public sealed class ExecutionTerminalWriteGuard(
         {
             (false, ExecutionOwnershipLockResult.Held) => ExecutionTerminalWriteDecision.WriteTerminal,
             (true, ExecutionOwnershipLockResult.Held) => ExecutionTerminalWriteDecision.AlreadyTerminalOwned,
-            (true, ExecutionOwnershipLockResult.Missing) => ExecutionTerminalWriteDecision.AlreadyTerminalReleased,
+            (true, _) => ExecutionTerminalWriteDecision.AlreadyTerminalReleased,
             _ => throw ExecutionOwnershipLostException.ForGeneration(executionId, ownerGeneration)
         };
         return new ExecutionTerminalWriteCheck(decision, status);

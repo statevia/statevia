@@ -45,6 +45,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="forkChildCoordinator">Fork 協調（任意）。</param>
 /// <param name="auditContext">監査イベントに残す Actor と相関 ID の決定。</param>
 /// <param name="terminalWriteGuard">Worker の Cancel が終端を書く前の確かめ。</param>
+/// <param name="terminalRecorder">Worker の Cancel の終端の記録。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -73,6 +74,7 @@ internal sealed class ExecutionLifecycleCommandService(
     ExecutionProjectionOrchestrator projection,
     IAuditContext auditContext,
     ExecutionTerminalWriteGuard terminalWriteGuard,
+    ExecutionTerminalRecorder terminalRecorder,
     IExecutionWorkQueue? workQueue = null,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
@@ -486,7 +488,7 @@ internal sealed class ExecutionLifecycleCommandService(
                             StartedAt = existing.StartedAt
                         };
                         // 開始の処理の間に終端がコミットされたら false。待機と checkpoint には触れない。
-                        projected = await projection.WriteProjectionUnderOwnershipAsync(
+                        projected = await projection.WriteProgressOrTerminalAsync(
                                 uow,
                                 resolvedExecutionId,
                                 args.TenantId,
@@ -498,17 +500,10 @@ internal sealed class ExecutionLifecycleCommandService(
                             .ConfigureAwait(false);
                     }
 
-                    await EnsureOwnershipAfterProjectionAsync(uow, resolvedExecutionId, projected, innerCt)
-                        .ConfigureAwait(false);
-
-                    var checkpointSaved = false;
-                    if (projected
-                        && string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
-                        && ExecutionOperationalProjectionSync.HasDurableWaits(graphJson))
-                    {
-                        checkpointSaved = await UpsertRuntimeCheckpointAsync(uow, engineId, resolvedExecutionId, innerCt)
+                    // 既に終端なら状態を書いていないので、所有の行が無くても世代が違っても、監査と冪等の記録は残す。
+                    var checkpointSaved = projected
+                        && await SaveStartedCheckpointAsync(uow, resolvedExecutionId, status, graphJson, innerCt)
                             .ConfigureAwait(false);
-                    }
 
                     return (Response: response, UnloadAfterCommit: checkpointSaved);
                 },
@@ -529,6 +524,27 @@ internal sealed class ExecutionLifecycleCommandService(
             engine.Unload(engineId);
             throw;
         }
+    }
+
+    /// <summary>開始の状態を書いた後に所有を確かめ、永続化する待機があれば Checkpoint を保存する。</summary>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="status">書いた投影 status。</param>
+    /// <param name="graphJson">書いた実行グラフ JSON。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>Checkpoint を保存したとき <see langword="true"/>。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有の世代が一致しないとき。</exception>
+    private async Task<bool> SaveStartedCheckpointAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string status,
+        string graphJson,
+        CancellationToken ct)
+    {
+        await EnsureOwnershipHeldAsync(uow, executionId, ct).ConfigureAwait(false);
+        return string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal)
+            && ExecutionOperationalProjectionSync.HasDurableWaits(graphJson)
+            && await UpsertRuntimeCheckpointAsync(uow, executionId.ToString(), executionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -618,42 +634,19 @@ internal sealed class ExecutionLifecycleCommandService(
         EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration: null, ct);
 
     /// <summary>
-    /// 実行の状態を書いた後に所有を確かめる。書かなかった（既に終端だった）ときは、所有の行が無いことを所有の喪失とみなさない。
+    /// 所有を持って始めた処理が、このプロセスでまだ同じ所有を持っているかを確かめる。手放していれば <see cref="ExecutionOwnershipLostException"/> を投げる。
     /// </summary>
     /// <remarks>
-    /// <para>状態を書いたとき（<paramref name="projected"/> が true）は <see cref="EnsureOwnershipHeldAsync"/> と同じ。</para>
-    /// <para>既に終端で書かなかったときは、所有の行が別の世代のときだけ <see cref="ExecutionOwnershipLostException"/> にする。
-    /// 行が無いのは、同じ所有の間に投影の更新が終端を書いて Checkpoint の行を消した（終端の後始末まで済んだ）場合があるため。
-    /// これを所有の喪失とみなすと、再開の記録が監査イベント（<c>EventPublished</c>）と冪等の記録ごと戻り、取り直した work item は待機がもう無いので監査イベントを残さずに終わる。
-    /// 終端の前の確かめの「終端・行が無い」と同じ扱いである。</para>
-    /// <para>このプロセスが所有を持たなければ何もしない。</para>
+    /// 親を Checkpoint から載せ直すと、Fork 展開の通知がもう一度出て、その待機の保存が今の処理の所有を手放すことがある。
+    /// 気付かずに続けると、所有なしの経路に入り、終端を記録できないまま実行が止まる。例外にすれば、保存済みの Checkpoint から取り直せる。
     /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="projected">このトランザクションで実行の状態を書いたか（<see cref="ExecutionProjectionOrchestrator.WriteProjectionUnderOwnershipAsync"/> の戻り値）。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>確認が終わると完了するタスク。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
-    public async Task EnsureOwnershipAfterProjectionAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        bool projected,
-        CancellationToken ct)
+    /// <param name="source">処理の入口で控えた値。所有を持たずに始めた経路は null で、何も確かめない。</param>
+    /// <exception cref="ExecutionOwnershipLostException">所有を手放していたか、別の世代になっていたとき。</exception>
+    public void EnsureSessionStillOwned(Guid executionId, ExecutionGraphSource? source)
     {
-        if (projected)
-        {
-            await EnsureOwnershipHeldAsync(uow, executionId, ct).ConfigureAwait(false);
-            return;
-        }
-
-        if (!ownership.TryGet(executionId, out _, out var generation))
-            return;
-
-        if (await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false)
-            is ExecutionOwnershipLockResult.OtherGeneration)
-        {
-            throw ExecutionOwnershipLostException.ForGeneration(executionId, generation);
-        }
+        if (source is not null && ownership.GetGenerationOrNull(executionId) != source.OwnerGeneration)
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, source.OwnerGeneration);
     }
 
     /// <summary>
@@ -840,11 +833,11 @@ internal sealed class ExecutionLifecycleCommandService(
                 }
                 else
                 {
-                    await WriteCancelledProjectionAsync(
+                    await RecordCancelAsync(
                             uow,
                             uuid.Value,
                             tenantId,
-                            isWorkerCancel: terminalCheck is not null,
+                            ownerGeneration,
                             cancelEvent,
                             ctInner)
                         .ConfigureAwait(false);
@@ -919,52 +912,33 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// Engine から作った投影（取り消した後なので終端）を書き、分岐の子なら親へ知らせ、<c>WorkflowCancelled</c> を残す。
+    /// 取り消した後の終端を記録し、分岐の子なら親へ知らせ、<c>WorkflowCancelled</c> を残す。
     /// </summary>
+    /// <remarks>
+    /// Worker の Cancel は終端の記録（<see cref="ExecutionTerminalRecorder"/>）を使い、グラフは投影に任せる。
+    /// 所有を持たない同期の経路（work queue の無い構成）は、グラフごと書いて Checkpoint の行を消す。
+    /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="tenantId">テナント ID。</param>
-    /// <param name="isWorkerCancel">Worker の Cancel か。Engine から外れていたら、所有を失ったものとして例外にする。</param>
+    /// <param name="ownerGeneration">Worker の Cancel が控えた所有の世代。Worker でなければ null。</param>
     /// <param name="cancelEvent">残す監査イベント。</param>
     /// <param name="ct">キャンセル。</param>
     /// <exception cref="ExecutionOwnershipLostException">Worker の Cancel で、Engine から外れていたとき。</exception>
-    private async Task WriteCancelledProjectionAsync(
+    private async Task RecordCancelAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         Guid tenantId,
-        bool isWorkerCancel,
+        long? ownerGeneration,
         CancelEventToRecord cancelEvent,
         CancellationToken ct)
     {
-        if (isWorkerCancel && engine.GetSnapshot(executionId.ToString()) is null)
-        {
-            throw new ExecutionOwnershipLostException(
-                $"The engine no longer holds execution '{executionId:D}' while the worker cancels it.");
-        }
-
-        // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
-        var (projStatus, projGraphJson) = projection.BuildProjectionFromEngine(executionId);
-        // 取り消した後の Engine は終端なので、Running を書かず、戻り値は false にならない。
-        await projection.WriteProjectionAsync(
-                uow,
-                executionId,
-                tenantId,
-                projStatus,
-                projGraphJson,
-                source: null,
-                nodeIdToClear: null,
-                ct)
-            .ConfigureAwait(false);
-
-        // 合流を待つ分岐の子は Cancel の後に Engine の投影の更新が走らないので、ここで親へ知らせる。
-        // 既に完了していた（Completed）なら知らせない。output などを持つので、それらを渡せる投影の更新の側に任せる（ここで null で知らせると失う）。
-        if (projStatus is ExecutionProjectionStatuses.Cancelled)
-        {
-            await NotifyChildTerminalInTransactionAsync(uow, executionId, projStatus, ct).ConfigureAwait(false);
-        }
+        var writtenStatus = ownerGeneration is { } generation
+            ? await terminalRecorder.RecordAsync(uow, executionId, generation, ct).ConfigureAwait(false)
+            : await WriteUnownedCancelTerminalAsync(uow, executionId, tenantId, ct).ConfigureAwait(false);
 
         // 取り消す前に Engine が完了していた（Completed）なら、Cancel は適用されていないので WorkflowCancelled を残さない。
-        if (projStatus is not ExecutionProjectionStatuses.Cancelled)
+        if (writtenStatus is not ExecutionProjectionStatuses.Cancelled)
             return;
 
         if (!cancelEvent.EngineAlreadyApplied)
@@ -992,14 +966,40 @@ internal sealed class ExecutionLifecycleCommandService(
         }
     }
 
+    /// <summary>所有を持たない同期の経路の Cancel で、終端の状態とグラフを書き、Checkpoint の行を消す。</summary>
+    /// <returns>書いた投影 status。</returns>
+    private async Task<string> WriteUnownedCancelTerminalAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        Guid tenantId,
+        CancellationToken ct)
+    {
+        // 再試行のたびに Engine から投影を作り直し、競合の相手が先に書いた新しいグラフを古い内容で上書きしない。
+        var (status, graphJson) = projection.BuildProjectionFromEngine(executionId);
+        await projection.WriteProjectionAsync(
+                uow,
+                executionId,
+                tenantId,
+                status,
+                graphJson,
+                source: null,
+                nodeIdToClear: null,
+                ct)
+            .ConfigureAwait(false);
+        await checkpointStore.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
+        await NotifyChildTerminalInTransactionAsync(uow, executionId, status, ct).ConfigureAwait(false);
+        return status;
+    }
+
     /// <summary>
     /// Worker の Cancel で、実行が既に終端だったときの後始末。状態・グラフ・待機は変えない。
     /// </summary>
     /// <remarks>
     /// <para>状態が <c>Cancelled</c> で <c>WorkflowCancelled</c> がまだ 1 件も無ければ足し、分岐の子なら親へ知らせる（重なっても合流は 1 回しか進まない）。
-    /// 同じ Worker の投影の更新が先に <c>Cancelled</c> を書いて Engine から降ろした場合に、監査イベントを失わないため。
+    /// 同じ Worker の終端の記録が先に <c>Cancelled</c> を書いて Engine から降ろした場合に、監査イベントを失わないため。
     /// <c>Completed</c> などと行き違った Cancel では足さない（U4: <c>cancelRequested</c> が残るだけ）。</para>
-    /// <para>所有の行が控えた世代のまま残っていれば消す。終端の実行に、所有の獲得が作った空の Checkpoint を残さないため。</para>
+    /// <para>Checkpoint の行は消さない。終端の Checkpoint なら、投影が最後のグラフを作るのに使ってから消す。
+    /// 所有の獲得が作った空の行なら、セッションの終わりに所有を手放すときに消える。</para>
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
@@ -1013,9 +1013,6 @@ internal sealed class ExecutionLifecycleCommandService(
         CancelEventToRecord cancelEvent,
         CancellationToken ct)
     {
-        if (terminalCheck.Decision is ExecutionTerminalWriteDecision.AlreadyTerminalOwned)
-            await checkpointStore.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
-
         if (terminalCheck.Status is not ExecutionProjectionStatuses.Cancelled
             || await eventStore.ExistsAsync(uow, executionId, EventStoreEventType.WorkflowCancelled, ct).ConfigureAwait(false))
         {
@@ -1887,11 +1884,11 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// 投影の更新を待たずに終端にした実行（Cancel した子、開始前の Cancel、開始できなかった子、中断した子）が分岐の子なら、
+    /// Engine の終端を通らずに終端にした実行（Cancel した子、開始前の Cancel、開始できなかった子、中断した子）が分岐の子なら、
     /// 同じ UoW で枝の状態を書いて親へ <c>child.completed</c> の Resume を予約する。
     /// </summary>
     /// <remarks>
-    /// <para>この実行は、投影の更新の後に親へ知らせる経路（<see cref="ExecutionProjectionOrchestrator"/>）に乗らないか、乗るとは限らない。
+    /// <para>この実行は、Engine の終端の記録と一緒に親へ知らせる経路（<see cref="ExecutionTerminalRecorder"/>）に乗らないか、乗るとは限らない。
     /// 両方から知らせても、枝は書き直さず、親への Resume が重なるだけで合流は 1 回しか進まない。
     /// 失敗か取り消しの子は output・states・vars を合流に使わないので null で知らせる。分岐の子でなければ通知は何もしない。</para>
     /// <para>さらに下の子への Cancel は積まない。必要な経路が呼び出し側で積む（Cancel は <see cref="CancelAsync"/> が開始前の判定より前に積み、

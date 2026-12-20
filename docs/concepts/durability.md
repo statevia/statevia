@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.13.0 |
+| Version | 1.14.0 |
 | 更新日 | 2026-12-20 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.14.0（2026-12-20）**: 実行の終端を、投影の更新ではなく、所有を持つ Worker の処理が記録するようにした。投影が失敗しても、実行は終端になり、分岐の子の終端は親へ届く。終端の checkpoint は、投影が最後のグラフを書いてから消す。
 
 **Version 1.13.0（2026-12-20）**: 投影の途中でプロセスが止まっても、保存済みの checkpoint からグラフを追いつかせるようにした。投影の再試行と、失敗した実行の退避はやめた。
 
@@ -110,22 +112,23 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - **延長・checkpoint の保存・解除**: 手元の世代と DB の世代が一致するときだけ書く。一致しなければ何も書かず、失敗として返す
 - **recovery**: `ExecutionOwnershipRecoveryHostedService` が、lease の切れた所有を `FOR UPDATE SKIP LOCKED` で取り、同じ文で所有者を外して世代を 1 上げ、`Resume mode=recovery` を enqueue します（Wait イベントは消費しない）
 
-ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき、`restartLost` を立てるとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。これらの経路では、所有を持ち続けている間に世代が変わっても、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。Engine に載っている実行の Cancel と、終端を書く投影の更新も、書き込みのトランザクションの最初に、実行の行と所有の行をこの順でロックして確かめます。
+ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき、`restartLost` を立てるとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。これらの経路では、所有を持ち続けている間に世代が変わっても、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。Engine に載っている実行の Cancel と、Worker が見つけた終端の記録も、書き込みのトランザクションの最初に、実行の行と所有の行をこの順でロックして確かめます。
 
 - Worker の Cancel は、処理の入口で所有の世代を控えます。所有が無ければ、子への Cancel の連鎖も Engine の変更もせずに、work item を試行回数に数えずに戻します（ログ `70016`）。
-- 実行が終端でなく世代が一致すれば、終端を書きます。世代が違う、または終端でないのに所有の行が無ければ、所有を失ったものとして何も書きません。
-- 実行が既に終端で所有の行が無ければ、終端の後始末まで済んでいるので、状態・グラフ・待機は変えません。Cancel は、状態が `Cancelled` で `WorkflowCancelled` がまだ無いときだけ、監査イベントを足します。同じ Worker の投影の更新が先に `Cancelled` を書いた場合に、監査イベントを失わないためです。
-- キュー済みの開始、待機の再開の記録、物理 Join の完了、recovery の復元で Engine が終端まで進んでいたときも、終端を書く前に同じ確かめをします。実行が既に終端なら状態は書き直さず、受け付けた再開の監査イベント（`EventPublished`）だけを残します。このとき所有の行が無くても、所有を失ったとはみなしません。同じ Worker の投影の更新が先に終端を書き、checkpoint を消した場合があるからです。
+- 実行が終端でなく世代が一致すれば、終端を書きます。終端でないのに世代が違うか、所有の行が無ければ、所有を失ったものとして何も書きません。
+- 実行が既に終端で、所有の行が無いか世代が違えば、後始末は済んだか、別の持ち主か投影が行うので、状態と待機は変えません。Cancel は、状態が `Cancelled` で `WorkflowCancelled` がまだ無いときだけ、監査イベントを足します。同じ Worker の終端の記録が先に `Cancelled` を書いた場合に、監査イベントを失わないためです。
+- キュー済みの開始、待機の再開の記録、物理 Join の完了、recovery の復元で Engine が終端まで進んでいたときも、終端を書く前に同じ確かめをします。実行が既に終端なら状態は書き直さず、受け付けた再開の監査イベント（`EventPublished`）だけを残します。このとき所有の行が無くても、世代が違っても、所有を失ったとはみなしません。別の経路が先に終端を書き、checkpoint まで消えている場合があるからです。
 - 待機の再開を Engine に適用した後の記録は、同じ Worker に届いた同じ実行への Cancel では打ち切りません。記録を終えてから Cancel を適用し直します。記録には上限時間（ドレインの上限時間で打ち切るときの後片付けと同じ 10 秒）があり、超えたら試行回数に数えて work item を戻します。
-- 終端で Engine に載っていない実行の Cancel は、Engine に載せずに終えます。所有の獲得が作った空の checkpoint も消します。
-- 投影の更新は、同じ所有の間に別の経路が違う終端（合流の失敗の `Failed` など）を書いていたら、状態を書き換えず、checkpoint だけを消します。親へは DB に書かれた終端を知らせます。
+- 終端で Engine に載っていない実行の Cancel は、Engine に載せずに終えます。所有の獲得が作った空の checkpoint は、所有を手放すときに消えます。
+- 終端の記録は、実行の状態、待機の削除、終端の checkpoint、親への通知を、1 つのトランザクションで書きます。グラフは書きません。記録が済んだら Engine から降ろし、終端の checkpoint からの投影をキューに積みます。投影は、最後のグラフを書いたトランザクションで checkpoint の行を消します。その前にプロセスが止まっても、追いつきが仕上げます。
+- Cancel を記録した後に、動いていた Action のノードが終わることがあります。Worker は、所有を手放す前に、動いているノードと、取り消しで閉じている途中の待機が終わるのを最長 3 秒待ち、終端の checkpoint を取り直して、その結果も最後のグラフに残します。取り消しに応じない Action が 3 秒を過ぎても動いていれば、結果が分からないので、そのノードは未完了のまま残ります（ログ `30035`）。同じ所有の間に別の経路が違う終端（合流の失敗の `Failed` など）を書いていたら、取り直さず、先に書かれた終端とグラフを残します。
 - 投影キューからの投影の更新が所有を失っていたときは、失敗に数えずに終えます（ログ `70408`）。Engine と所有の後始末は、その実行の処理枠に任せます。
 
 開始前の Cancel では、同じトランザクションで、実行が終端でないことと、正当な runtime checkpoint が無いことも確かめ直します。開始前でなくなっていれば何も書かず、終端ならその扱いに、動いていれば Engine に載せてから行う Cancel に進みます（ログ `30030`）。
 
 DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKED` で wait を排他 claim し、同一トランザクションで wait 削除と `Resume mode=event` を投入します。これらの HostedService は既定では Service API 内で動きますが、`Statevia:Runtime` で無効化し `dotnet/service/runtime` の Scheduler / Worker へ分離できます。
 
-ステップ完了ごとに、durable Wait または物理 Join があるときだけ checkpoint を更新する。Unload は durable Wait 到達・物理 Join 待ち解消後の不要時・または終端に限定します。終端では所有中でも checkpoint 行を削除します。終端の実行の所有を手放すときも、世代が一致すれば行を削除します。recovery で Action が再実行されうる場合、Action 側の冪等（または適用済み検知）を前提とします。
+ステップ完了ごとに、durable Wait または物理 Join があるときだけ checkpoint を更新する。Unload は durable Wait 到達・物理 Join 待ち解消後の不要時・または終端に限定します。終端では、最後の断面を checkpoint に保存し、投影がグラフを書いた後に行を削除します。recovery で Action が再実行されうる場合、Action 側の冪等（または適用済み検知）を前提とします。
 
 ## runtime checkpoint 寿命表
 
@@ -136,8 +139,8 @@ DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKE
 | `PendingWaits` | グラフ上に Engine durable Wait がある |
 | `PendingPhysicalJoin` | 親に未終端の物理分岐（`execution_branches.status=Running`）がある |
 
-- **内容破棄候補**: 投影が終端、または Running かつ上記理由が空。
-- **OwnedLease（Worker 所有）は同列にしない**。同じトランザクションで書いた状態が終端なら、所有中でも行を Delete する。消すかは Engine の今の状態では決めない。所有を持つ実行の行を消すのは、終端を書いたトランザクションと、終端の実行の所有を手放すトランザクション（世代が一致するときだけ）の 2 つである。後者は、別の経路が終端を書いた後に、所有の獲得が作った空の行や所有の情報だけの行が残らないようにするためである。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
+- **内容破棄候補**: 実行が終端で最後のグラフを書き終えた、または Running かつ上記理由が空。
+- **OwnedLease（Worker 所有）は同列にしない**。行を消すのは、実行が終端のときの次の 3 つだけで、どれも Engine の今の状態では決めない。(1) 終端のグラフを checkpoint から書いた投影（持ち主がいなくて、読んだ後に保存し直されていないとき）。(2) 終端の実行の所有を手放すとき（世代が一致し、中身を保存していないとき。所有の獲得が作った空の行を残さないため）。(3) Engine の終端ではない終端（開始前の Cancel、開始できなかった実行、中断、合流の失敗、展開の上限）を、グラフごと書いたトランザクション。終端の実行に残る行は、必ず終端の checkpoint になる。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
 
 Hosted Fork の詳細は [fork-join.md](../specifications/execution/fork-join.md)。
 

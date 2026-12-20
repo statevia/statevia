@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.8.0 |
+| Version | 1.8.1 |
 | 更新日 | 2026-12-15 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [wait-cancel.md](wait-cancel.md), [execution-graph.md](execution-graph.md), [../../concepts/durability.md](../../concepts/durability.md), [../../reference/database-schema.md](../../reference/database-schema.md) |
 
@@ -105,9 +105,9 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 
 - Join 充足の正本は **`execution_branches`**（親を Engine の durable Wait に載せない）。
 - 子が終端すると、親向け `Resume`（`mode=event`）に予約イベント名 **`statevia.event.child.completed`** を載せて enqueue する。
-- 子の終端の通知は、Engine の投影を通って終端になる子に加え、Engine を通らずに終端になる次の子でも行う。開始前に Cancel された子は `Cancelled`、開始できなかった子と中断した子は `Failed` として、子を終端にするのと同じトランザクションで枝の `status` を書き、親へ `child.completed` を enqueue する。親の Cancel が開始前の子へカスケードした場合も同じで、枝は `Running` のまま残らない。
-- ネストした Fork では、子が自分の枝の親でもある。子が次の終わり方をしたときも、同じトランザクションで外側の枝の `status` を書き、外側の親へ `child.completed` を enqueue する。内側の Join が失敗した子は `Failed` / `Cancelled`、Fork の展開が試行上限を超えた子は `Failed`、実行中または物理 Join 待ちで Cancel された子は `Cancelled`。
-- 通知は重なることがある（Cancel のトランザクションと、後に続く投影の更新の両方から届く場合など）。終端になった枝の行は書き直さず、重なった Resume は Join を二重に進めない。
+- 子の終端の通知は、子を終端にするのと同じトランザクションで行う。グラフの投影は待たない。Engine で終端に着いた子は、終端の output と、子が書いた states / vars も枝に書く。Engine を通らずに終端になる次の子でも行う。開始前に Cancel された子は `Cancelled`、開始できなかった子と中断した子は `Failed` として、子を終端にするのと同じトランザクションで枝の `status` を書き、親へ `child.completed` を enqueue する。親の Cancel が開始前の子へカスケードした場合も同じで、枝は `Running` のまま残らない。
+- ネストした Fork では、子が自分の枝の親でもある。子が次の終わり方をしたときも、同じトランザクションで外側の枝の `status` を書き、外側の親へ `child.completed` を enqueue する。内側の Join が失敗した子は `Failed` / `Cancelled`、Fork の展開が試行上限を超えた子は `Failed`、物理 Join 待ちで Cancel された子は `Cancelled`。
+- 通知は重なることがある（既に終端の子にもう一度 Cancel が届いた場合など）。終端になった枝の行は書き直さず、重なった Resume は Join を二重に進めない。
 - Worker は当該予約イベントを Engine の通常 Wait Resume ではなく **Join 再評価**へ振る。
 - 全必須分岐が Completed → Join 充足。いずれかが Failed / Cancelled → 親へ失敗／キャンセル伝播。伝える状態は、Failed の枝があれば Failed、無ければ Cancelled（兄弟の取り消しで失敗が取り消しに見えないようにする）。
 - Join が失敗したら、当該親の未終端（Running）の子へ Cancel をカスケードしてから親を終端にする（親 Cancel と同じ経路）。取り消された兄弟の終端通知は、親が終端済みなので Join 再評価をしない。
@@ -122,6 +122,7 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 - 同一実行の checkpoint Persist/Unload は直列化する。加えて、永続済みよりグラフのノードが少ない断面と、ノード数が同じで永続済みに `pendingWaits` があるのに空の Fork 待ち断面で上書きしようとした Persist は拒否する（遅延 Fork Unload が decide Wait を消す競合の防止）。ノードが増えた断面は拒否しない。循環で同じ Fork を 2 回訪れたときの 2 回目の Fork 展開は、decide Wait を再開して進んだ断面なので、この保存を拒むと 2 回目の Join が起きず `ACTIVE` のまま止まる。
 - Fork 展開通知は非同期のため、`ExpandFork` 完了後の Persist が Join→decide より遅れることがある。Persist 開始時に加え、DB 書き込みのあと Unload の直前にもう一度見て、Engine に `activeStates` / `pendingWaits` がある、または当該 Fork 以降の Join が既に `Joined` なら **Unload しない**。書き込み中に進んだ次の Wait は残し、その後の Persist が古い断面を上書きする。既に Wait が無い Join 済みの実行を、この判定だけで decide まで進めることはしない。
 - 親を checkpoint から復元すると、物理 Fork の元ノードは出辺が無いため完了フロンティアとして再処理され、Fork 展開通知がもう一度出る（`ExpandFork` は冪等）。この遅れた Persist も上の判定で止める。Fork の元 State は初期 State や Wait でもよいので、判定の対象はノード種別（`Fork`）ではなく **要求元ノードが完了済みか** で見分ける（Wait の Suspend や復旧の Persist は未完了の Wait ノードで呼ばれる）。止めないと Join → 後続 State の途中で Running の断面を書いて Unload し、実行の Completed が投影されずに `ACTIVE` のまま残る。
+- この再処理の Persist が、合流を処理している Worker の所有を手放すことがある。その Worker は、合流を進める前と親の更新を書くときに所有を確かめ、手放していれば何も書かずに `child.completed` を積み直す（試行には数えない）。親の checkpoint は合流の前の断面のまま残る。所有なしで続けると、終端を記録できずに実行が `Running` のまま止まるため。
 - 定義グラフ（Studio）の Join 辺は `joinTable` 依存のうち、当該 Join へ**直接**着くものだけを描く。Fork 状態、および枝内の内側 Fork へ進む action（`mid → inner.fork` など）は除外する。ネストの描画経路は InnerJoin→OuterJoin（transitions）とし、枝先頭→OuterJoin の幽霊辺を作らない。
 
 ### Context マージと兄弟参照

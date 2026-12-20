@@ -32,20 +32,25 @@ public sealed record ObservedEvent(string Type, string To)
 /// <para>input / output とトークンは保持しない（機微 IO 方針）。</para>
 /// </remarks>
 /// <param name="Status">実行ステータス（契約の値）。</param>
+/// <param name="GraphUpToDate">グラフが実行の記録に追いついているか（<c>graphUpToDate</c>）。</param>
 /// <param name="CancelRequested">キャンセル要求フラグ。</param>
 /// <param name="Nodes">グラフ上のノード。</param>
 /// <param name="Waits">未完了 Wait の一覧。</param>
 /// <param name="Events">タイムラインのイベントの列（seq 順）。</param>
 public sealed record ExecutionSnapshot(
     string Status,
+    bool GraphUpToDate,
     bool CancelRequested,
     IReadOnlyList<ObservedGraphNode> Nodes,
     IReadOnlyList<ObservedWait> Waits,
     IReadOnlyList<ObservedEvent> Events)
 {
-    /// <summary>失敗メッセージ用の 1 行要約を返す（status・cancelRequested・waits 件数・イベントの列・ノードの結果）。</summary>
+    /// <summary>この後に変わりうる途中の観測か。状態は先に終端になり、最後のグラフは投影が後から書く。</summary>
+    public bool IsTerminalBeforeFinalGraph => Status is "COMPLETED" or "FAILED" or "CANCELED" && !GraphUpToDate;
+
+    /// <summary>失敗メッセージ用の 1 行要約を返す（status・graphUpToDate・cancelRequested・waits 件数・イベントの列・ノードの結果）。</summary>
     public string Describe() =>
-        $"status={Status}, cancelRequested={CancelRequested}, waits={Waits.Count}, " +
+        $"status={Status}, graphUpToDate={GraphUpToDate}, cancelRequested={CancelRequested}, waits={Waits.Count}, " +
         $"nodes=[{string.Join(", ", Nodes.Select(node => $"{node.NodeName}:{node.Fact}"))}], " +
         $"events=[{string.Join(", ", Events)}]";
 }
@@ -100,6 +105,7 @@ public static class ExecutionSettleProbe
 
         return new ExecutionSnapshot(
             execution.RootElement.GetProperty("status").GetString() ?? "",
+            execution.RootElement.GetProperty("graphUpToDate").GetBoolean(),
             execution.RootElement.GetProperty("cancelRequested").GetBoolean(),
             nodes,
             observedWaits,
@@ -107,11 +113,13 @@ public static class ExecutionSettleProbe
     }
 
     /// <summary>述語が成り立つまで観測を繰り返す。</summary>
+    /// <remarks>実行が終端なら、グラフが追いつくまでは述語が成り立っても待つ。途中のグラフを結果として返さないため。</remarks>
     /// <param name="client">認証済み <see cref="HttpClient"/>。</param>
     /// <param name="executionId">実行 display ID。</param>
     /// <param name="predicate">収束条件。</param>
     /// <param name="description">失敗メッセージに出す収束条件の説明。</param>
     /// <param name="timeout">タイムアウト（省略時は <see cref="DefaultTimeout"/>）。</param>
+    /// <param name="acceptLaggingGraph">終端でグラフが追いついていない観測も受け入れるか（投影を止めて確かめるテスト用）。</param>
     /// <returns>述語が成り立った最初の観測。</returns>
     /// <exception cref="TimeoutException">タイムアウトまでに述語が成り立たなかった場合。メッセージに最後の観測を含む。</exception>
     public static async Task<ExecutionSnapshot> WaitUntilAsync(
@@ -119,7 +127,8 @@ public static class ExecutionSettleProbe
         string executionId,
         Func<ExecutionSnapshot, bool> predicate,
         string description,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        bool acceptLaggingGraph = false)
     {
         ArgumentNullException.ThrowIfNull(predicate);
         var effectiveTimeout = timeout ?? DefaultTimeout;
@@ -129,7 +138,7 @@ public static class ExecutionSettleProbe
         while (true)
         {
             last = await ObserveAsync(client, executionId);
-            if (predicate(last))
+            if ((acceptLaggingGraph || !last.IsTerminalBeforeFinalGraph) && predicate(last))
                 return last;
             if (DateTime.UtcNow >= deadline)
                 break;

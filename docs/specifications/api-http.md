@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.55 |
-| 更新日 | 2026-12-20 |
+| Version | 1.56 |
+| 更新日 | 2026-12-21 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.56（2026-12-21）**: 終端の実行の `graphUpToDate` と SSE の終了は、並列分岐の子孫もすべて終端になり、そのグラフも追いつくまで待つようにした。親の Cancel や合流の失敗では、子より先に親が終端になるため。
 
 **Version 1.55（2026-12-20）**: 追加。`GET /v1/executions/{executionId}` に、グラフが実行の記録に追いついているかを表す `graphUpToDate` を返す（§3.3）。SSE（§3.7）は、終端でもグラフが追いつくまで閉じない。
 
@@ -498,7 +500,7 @@ HTTP の実行ステータスは次の契約の値だけを使う。DB の `exec
 - **`graphUpToDate`**（真偽値）: グラフ（§3.4）が、実行の記録に追いついているか。
   - 終端の実行で `true` なら、この応答の後に読むグラフは最終のもの。`false` なら、グラフはあとで変わるので、読み直す。
   - Worker が動かしている間は、グラフが新しくても `false`。終端になった直後も、Worker が最後のグラフを書き終えるまで `false`。
-  - 対象は指定した実行のグラフだけで、合成して返す並列分岐の子のグラフは含まない。
+  - 終端の実行では、合成して返す並列分岐の子孫もすべて終端になり、そのグラフも追いついてから `true` になる。終端でなければ、指定した実行のグラフだけを見る。
   - 一覧と `POST /v1/executions` の 201 では `null`。
 
 ### 3.4 実行グラフ取得

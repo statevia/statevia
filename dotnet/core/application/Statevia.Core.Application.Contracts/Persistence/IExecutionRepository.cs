@@ -130,6 +130,19 @@ public interface IExecutionRepository
     /// <returns>ロックした行の投影 status。行が無ければ <see langword="null"/>。</returns>
     Task<string?> LockAndGetStatusAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
 
+    /// <summary>実行の状態だけを終端にする。グラフは書かない。</summary>
+    /// <remarks>
+    /// 終端の記録で使う。グラフは、同じトランザクションで保存した終端の Checkpoint から投影が書く。
+    /// 終端を書いてよいかは見ないので、先に終端の前の確かめ（<see cref="LockAndGetStatusAsync"/> を使うもの）をする。
+    /// テナント query filter は無視する（<see cref="TryLockActiveAsync"/> と同じ）。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="status">書く終端の投影 status。<c>Cancelled</c> なら <c>cancel_requested</c> も立てる。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書き込みが終わると完了するタスク。</returns>
+    Task WriteTerminalStatusAsync(ICoreUnitOfWork uow, Guid executionId, string status, CancellationToken ct);
+
     /// <summary>
     /// Cancel を受け付けたことを示すフラグ（<c>cancel_requested</c>）を実行に立てる。status と実行グラフは書かない。
     /// </summary>

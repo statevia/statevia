@@ -16,21 +16,34 @@ internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository ex
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (!await executions.TryLockActiveAsync(uow, executionId, ct).ConfigureAwait(false))
+        if (await executions.LockAndGetStatusAsync(uow, executionId, ct).ConfigureAwait(false) is not { } status)
             return false;
 
-        var snapshot = await uow.GetDb().ExecutionGraphSnapshots
-            .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
-            .ConfigureAwait(false);
-        if (snapshot is null
-            || snapshot.OwnerGeneration > source.OwnerGeneration
-            || snapshot.ProjectedSeq >= source.CheckpointSeq)
+        var db = uow.GetDb();
+        var isTerminal = ExecutionProjectionStatuses.IsTerminal(status);
+        if (isTerminal && !await db.ExecutionCheckpoints.AnyAsync(
+                c => c.ExecutionId == executionId
+                    && c.OwnerWorkerId == null
+                    && c.OwnerGeneration == source.OwnerGeneration
+                    && c.CheckpointSeq == source.CheckpointSeq,
+                ct)
+            .ConfigureAwait(false))
         {
             return false;
         }
 
-        snapshot.OwnerGeneration = source.OwnerGeneration;
-        snapshot.ProjectedSeq = source.CheckpointSeq;
+        var snapshot = await db.ExecutionGraphSnapshots
+            .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
+            .ConfigureAwait(false);
+        if (snapshot is null
+            || (!isTerminal
+                && (snapshot.OwnerGeneration > source.OwnerGeneration || snapshot.ProjectedSeq >= source.CheckpointSeq)))
+        {
+            return false;
+        }
+
+        snapshot.OwnerGeneration = Math.Max(snapshot.OwnerGeneration, source.OwnerGeneration);
+        snapshot.ProjectedSeq = Math.Max(snapshot.ProjectedSeq, source.CheckpointSeq);
         if (!string.Equals(snapshot.GraphJson, graphJson, StringComparison.Ordinal))
         {
             snapshot.GraphJson = graphJson;
@@ -53,13 +66,14 @@ internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository ex
             .Where(c => c.UpdatedAt < query.UpdatedBeforeUtc
                 && c.OwnerWorkerId == null
                 && !excluded.Contains(c.ExecutionId)
-                && db.ExecutionGraphSnapshots.IgnoreQueryFilters().Any(s => s.ExecutionId == c.ExecutionId
-                    && s.ProjectedSeq < c.CheckpointSeq
-                    && s.OwnerGeneration <= c.OwnerGeneration)
-                && db.Executions.IgnoreQueryFilters().Any(e => e.ExecutionId == c.ExecutionId
-                    && e.Status != ExecutionProjectionStatuses.Completed
-                    && e.Status != ExecutionProjectionStatuses.Failed
-                    && e.Status != ExecutionProjectionStatuses.Cancelled))
+                && c.CheckpointSeq > 0
+                && (db.ExecutionGraphSnapshots.IgnoreQueryFilters().Any(s => s.ExecutionId == c.ExecutionId
+                        && s.ProjectedSeq < c.CheckpointSeq
+                        && s.OwnerGeneration <= c.OwnerGeneration)
+                    || db.Executions.IgnoreQueryFilters().Any(e => e.ExecutionId == c.ExecutionId
+                        && (e.Status == ExecutionProjectionStatuses.Completed
+                            || e.Status == ExecutionProjectionStatuses.Failed
+                            || e.Status == ExecutionProjectionStatuses.Cancelled))))
             .OrderBy(c => c.UpdatedAt)
             .Select(c => c.ExecutionId)
             .Take(query.Limit)
@@ -68,10 +82,11 @@ internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository ex
     }
 
     /// <inheritdoc />
-    public Task<ExecutionGraphProgress?> TryGetProgressAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    public async Task<ExecutionGraphProgress?> TryGetProgressAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
         var db = uow.GetDb();
-        return db.Executions.AsNoTracking()
+        var unprojected = WhereUnprojected(db);
+        var progress = await db.Executions.AsNoTracking()
             .Where(e => e.ExecutionId == executionId)
             .Join(
                 db.ExecutionGraphSnapshots,
@@ -80,8 +95,37 @@ internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository ex
                 (e, s) => new ExecutionGraphProgress(
                     e.Status,
                     s.UpdatedAt,
-                    !db.ExecutionCheckpoints.Any(c => c.ExecutionId == s.ExecutionId
-                        && (c.OwnerWorkerId != null || c.CheckpointSeq > s.ProjectedSeq))))
-            .FirstOrDefaultAsync(ct);
+                    !unprojected.Any(c => c.ExecutionId == s.ExecutionId)))
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        if (progress is not { IsUpToDate: true } || !ExecutionProjectionStatuses.IsTerminal(progress.Status))
+            return progress;
+
+        var descendantIds = await ExecutionWaitingQueries.LoadDescendantIdsAsync(db, executionId, ct).ConfigureAwait(false);
+        if (descendantIds.Count == 0)
+            return progress;
+
+        // 親の Cancel や合流の失敗では、子が終端になる前に親が終端になる。子のグラフはその後も変わる。
+        var isDescendantGraphPending = await db.Executions.AsNoTracking()
+            .AnyAsync(
+                e => descendantIds.Contains(e.ExecutionId)
+                    && ((e.Status != ExecutionProjectionStatuses.Completed
+                            && e.Status != ExecutionProjectionStatuses.Failed
+                            && e.Status != ExecutionProjectionStatuses.Cancelled)
+                        || unprojected.Any(c => c.ExecutionId == e.ExecutionId)),
+                ct)
+            .ConfigureAwait(false);
+        return progress with { IsUpToDate = !isDescendantGraphPending };
     }
+
+    /// <summary>グラフがまだ追いついていない実行の Checkpoint に絞る。</summary>
+    /// <remarks>持ち主の Worker がいるか、反映していない保存があるか、終端で最後のグラフを作る前（中身のある行が残っている）のもの。</remarks>
+    private static IQueryable<ExecutionCheckpointDocument> WhereUnprojected(CoreDbContext db) =>
+        db.ExecutionCheckpoints.AsNoTracking().Where(c => c.OwnerWorkerId != null
+            || db.ExecutionGraphSnapshots.Any(s => s.ExecutionId == c.ExecutionId && s.ProjectedSeq < c.CheckpointSeq)
+            || (c.CheckpointSeq > 0
+                && db.Executions.Any(e => e.ExecutionId == c.ExecutionId
+                    && (e.Status == ExecutionProjectionStatuses.Completed
+                        || e.Status == ExecutionProjectionStatuses.Failed
+                        || e.Status == ExecutionProjectionStatuses.Cancelled))));
 }

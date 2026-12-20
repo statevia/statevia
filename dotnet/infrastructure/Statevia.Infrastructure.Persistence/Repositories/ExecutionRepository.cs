@@ -211,6 +211,22 @@ internal sealed class ExecutionRepository : IExecutionRepository
     }
 
     /// <inheritdoc />
+    public Task WriteTerminalStatusAsync(ICoreUnitOfWork uow, Guid executionId, string status, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var isCancelled = string.Equals(status, ExecutionProjectionStatuses.Cancelled, StringComparison.Ordinal);
+        return uow.GetDb().Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.Status, status)
+                    .SetProperty(x => x.UpdatedAt, now)
+                    .SetProperty(x => x.CancelRequested, x => x.CancelRequested || isCancelled),
+                ct);
+    }
+
+    /// <inheritdoc />
     public async Task<string?> LockAndGetStatusAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
         var db = uow.GetDb();

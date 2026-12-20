@@ -80,7 +80,7 @@ internal sealed class ExecutionRecoveryService(
             async (uow, innerCt) =>
             {
                 // 載せている間に終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
-                if (!await projection.WriteProjectionUnderOwnershipAsync(
+                if (!await projection.WriteProgressOrTerminalAsync(
                             uow,
                             executionId,
                             tenantId,
@@ -99,10 +99,13 @@ internal sealed class ExecutionRecoveryService(
                 if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, innerCt)
                         .ConfigureAwait(false))
                 {
+                    // 待機が残っていないのに所有を手放していたら、この後の終端を記録できない。
+                    lifecycle.EnsureSessionStillOwned(executionId, graphSource);
                     await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
                             uow,
                             executionId,
                             status,
+                            graphSource,
                             innerCt)
                         .ConfigureAwait(false);
                 }

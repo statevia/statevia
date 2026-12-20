@@ -123,12 +123,15 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         Assert.Equal("InnerJoin", innerEval.JoinState);
 
         // Mid 終端を外側へ通知
-        var signaled = await sut.NotifyChildTerminalAsync(
-            midId,
-            ExecutionProjectionStatuses.Completed,
-            """{"mid":true}""",
-            """{"InnerFork":{"output":"merged"}}""",
-            """{"k":1}""",
+        var signaled = await new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory)).ExecuteReadCommittedAsync(
+            (uow, ct) => sut.NotifyChildTerminalAsync(
+                uow,
+                midId,
+                ExecutionProjectionStatuses.Completed,
+                """{"mid":true}""",
+                """{"InnerFork":{"output":"merged"}}""",
+                """{"k":1}""",
+                ct),
             CancellationToken.None);
         Assert.True(signaled);
 
@@ -240,6 +243,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
             new StubDisplayIdWrites(),
             new EventStoreRepository(new GuidIdGenerator()),
             new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
+            new PostgresExecutionCheckpointStore(),
             new ExecutionOwnershipTracker(),
             Options.Create(options),
             NullLogger<ForkChildExecutionCoordinator>.Instance);

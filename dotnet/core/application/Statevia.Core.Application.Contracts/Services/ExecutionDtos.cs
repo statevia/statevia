@@ -124,7 +124,7 @@ public class ExecutionResponse
     /// <remarks>
     /// 終端の実行で <see langword="true"/> なら、この応答の後に読むグラフは最終のもの。<see langword="false"/> なら、グラフはあとで変わる。
     /// Worker が動かしている間は、グラフが新しくても <see langword="false"/>。一覧と開始の 201 では <see langword="null"/>。
-    /// 分岐の子のグラフが追いついているかは含まない。
+    /// 終端の実行では、合成して返す分岐の子孫のグラフも追いついてから <see langword="true"/> になる。
     /// </remarks>
     [JsonPropertyName("graphUpToDate")]
     public bool? GraphUpToDate { get; set; }

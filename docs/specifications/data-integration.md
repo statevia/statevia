@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.15 |
+| Version | 1.16 |
 | 更新日 | 2026-12-20 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.16（2026-12-20）**: 終端を投影キューが書かないようにした。終端の実行のグラフも、保存した Checkpoint から作り、書いた後に Checkpoint を消す。追いつきの対象に、終端の実行を含めた。
 
 **Version 1.15（2026-12-20）**: 投影の元、古いグラフを書かない条件、投影の失敗と追いつきを書いた。SSE（§5.1）は、終端でもグラフが追いつくまで閉じない。終端になったことと追いついたことも知らせる。実行の Read Model に `waiting` と `graphUpToDate` を書いた。
 
@@ -227,9 +229,10 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 - **Read Model の正本**: `executions` + `execution_graph_snapshots`。UI・SSE の正本は Read API / 投影済み JSON（§5.1）。終端後の GET graph は完了ノードを含む（HTTP 受理直後の空グラフは Worker 投影までの現行ギャップ）。
 - **`execution_cursors` / `execution_waits`**: 実装済み。cursor は operational projection（GET read-model の正本ではない）。durable wait は初版 EventWait のみ。durable Wait が無い Running では cursor を INSERT しない。`Start` / `Cancel` / `Publish` / 投影キューと **同一 tx** で `executions` + `execution_graph_snapshots` と同期する。cursor 行は投影キューと checkpoint 永続化が重なっても PK 単位の原子 upsert で 1 行に収束する。
 - 投影キューは HTTP 外のバックグラウンド処理のため、投影更新前に `executions.tenant_id` でテナント境界を設定してから repository を呼ぶ。execution 行が無い場合は投影をスキップする。
-- **投影の元**: 実行が Engine に載っていれば Engine から、載っていなければ保存済みの Checkpoint から、グラフを作る。Checkpoint から作るときはグラフだけを書き、実行の状態・待機・Checkpoint・所有は変えない。終端の実行と、ほかの Worker が持ち主の実行は、Checkpoint から作らない。待機の保存の後は、Checkpoint からの投影を必ずキューに積む。
-- **古いグラフを書かない条件**: 所有を持つ Worker が書く `Running` のグラフは、新しい所有の世代のグラフがあるか、その所有を獲得した時点より新しい保存が反映済み（`projected_seq`）なら書かない（ログ `30032`）。待機も、古いグラフからは同期しない。実行の状態は書く。終端のグラフは、所有の確かめの後に必ず書く。
-- **投影の失敗と追いつき**: 投影に失敗したら、その場では再試行せずログに残す（`70404`）。30 秒ごとの追いつきが、保存の連番（`checkpoint_seq`）が反映済みの連番より進んでいて、Checkpoint の更新から 10 秒以上たち、持ち主の Worker がいない実行を、古い順に 100 件までキューに積む（ログ `70411`）。失敗した実行は、次の試行を 30 秒から倍々に、最長 10 分まで遅らせる。追いつきは Service API と Worker の両方のプロセスで動く。
+- **投影の元**: 実行が Engine に載っていれば Engine から、載っていなければ保存済みの Checkpoint から、グラフを作る。Checkpoint から作るときはグラフだけを書き、実行の状態・待機・所有は変えない。終端の実行なら、最後のグラフを書いた同じトランザクションで Checkpoint の行を消す。ほかの Worker が持ち主の実行は、Checkpoint から作らない。待機の保存と終端の記録の後は、Checkpoint からの投影を必ずキューに積む。
+- **終端**: 投影キューは終端を書かない。Engine が終端に着いていれば何もせず、所有を持つ Worker が実行の状態・待機の削除・終端の Checkpoint・親への通知を 1 つのトランザクションで記録するのに任せる（[durability.md](../concepts/durability.md)）。終端になった直後は、グラフが実行の状態より遅れることがある（`graphUpToDate` が `false`）。
+- **古いグラフを書かない条件**: 所有を持つ Worker が書く `Running` のグラフは、新しい所有の世代のグラフがあるか、その所有を獲得した時点より新しい保存が反映済み（`projected_seq`）なら書かない（ログ `30032`）。待機も、古いグラフからは同期しない。実行の状態は書く。終端の実行では、読んだ Checkpoint が残っていれば、連番と世代を見ずに最後のグラフを書く。終端でなければ、Checkpoint から作るグラフも、新しい世代のグラフがあるか、同じかより新しい保存が反映済みなら書かない。
+- **投影の失敗と追いつき**: 投影に失敗したら、その場では再試行せずログに残す（`70404`）。30 秒ごとの追いつきが、保存の連番（`checkpoint_seq`）が反映済みの連番より進んでいて、Checkpoint の更新から 10 秒以上たち、持ち主の Worker がいない実行を、終端の実行も含めて、古い順に 100 件までキューに積む（ログ `70411`）。失敗した実行は、次の試行を 30 秒から倍々に、最長 10 分まで遅らせる。追いつきは Service API と Worker の両方のプロセスで動く。
 
 SSE（`GET /v1/executions/{id}/stream`）のサーバ挙動（約 2 秒間隔の確かめと、閉じる条件）は §5.1。
 
@@ -294,7 +297,7 @@ SSE でサーバから UI へ「再取得のきっかけ」を送ると、ポー
 - **サーバ側挙動**: 約 **2 秒**間隔で、グラフの更新時刻、実行の状態、グラフが実行の記録に追いついているかを読む。前回送ったときと同じなら `GraphJson` は読まず、`data:` も書かない。次のどれかのときに `GraphJson` を 1 回読み、**1 行の `data:`**（`GraphUpdated`）を書く。
   - グラフの内容が変わった
   - 実行が終端（HTTP の `COMPLETED` / `CANCELED` / `FAILED`）になった。グラフの内容が同じでも書く
-  - 終端の実行のグラフが追いついた（Checkpoint の行が消えたか、持ち主の Worker がいなくて `projected_seq` が `checkpoint_seq` に届いた）。グラフの内容が同じでも書く
+  - 終端の実行のグラフが追いついた（最後のグラフを書いて Checkpoint の行が消えた。並列分岐の子孫のグラフも同じ）。グラフの内容が同じでも書く
 - **接続を閉じるとき**: 実行が終端で、グラフが追いつき、最後の `GraphUpdated` を書いた後に閉じる。追いつかなくても、その接続で終端を見てから **2 分**で閉じる。Service API が停止するときと、実行が無くなったときも閉じる。ノードが完了しているだけでは閉じない。
 - **接続が閉じたとき**: 閉じただけでは終端と判断しない。つなぎ直すか、`GET /v1/executions/{id}` の `status` と `graphUpToDate`（[api-http.md](api-http.md) §3.3）で確かめる。終端で `graphUpToDate` が `true` なら、購読も読み直しもやめてよい。
 

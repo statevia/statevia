@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.14 |
+| Version | 1.15 |
 | 更新日 | 2026-12-20 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.15（2026-12-20）**: 所有を手放した後に Engine が終端に着いていたので、終端を書かずに Engine から降ろしたログ（`30034`、Warning）と、取り消しに応じない Action が残ったまま終端を記録したログ（`30035`、Warning）、待機の保存の間に同じ Worker が所有を取り直したので Engine を残したログ（`30036`、Information）を足した。キーは既存の `ExecutionId`・`ElapsedMs`・`NodeId` を使う。`30017` は、終端の実行のグラフを書いたときにも出る。
 
 **Version 1.14（2026-12-20）**: 投影の再試行と退避をやめたので、ログ `70401`・`70403` を廃止し、`70404` を「投影の更新に失敗した」（Error）に変えた。追いつきのログ（`70411` 積んだ件数、Information / `70412` 失敗、Error）と、Engine から作った古いグラフを書かなかったログ（`30032`、Information）と、保存の後の投影を、取り消されたので積まなかったログ（`30033`、Information。グラフは追いつきが直す）を足した。`30017` は「保存済みの Checkpoint からグラフを反映した」（Debug）に変えた。
 

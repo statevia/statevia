@@ -197,7 +197,6 @@ internal sealed class ExecutionService(
         projection.UpdateProjectionAsync(
             executionId,
             checkpoints.ShouldDiscardRuntimeCheckpointAsync,
-            checkpoints.DiscardOrRefreshRuntimeCheckpointAsync,
             lifecycle.UpsertRuntimeCheckpointAsync,
             ct);
 }

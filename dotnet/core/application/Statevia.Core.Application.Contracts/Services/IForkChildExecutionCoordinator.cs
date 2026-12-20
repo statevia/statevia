@@ -127,28 +127,10 @@ public interface IForkChildExecutionCoordinator
     Task<ForkExpansionResult> ExpandForkAsync(ForkExpansionRequest request, CancellationToken ct);
 
     /// <summary>
-    /// 子 execution 終端を <c>execution_branches</c> へ反映し、親へ予約 Resume を enqueue する。
-    /// </summary>
-    /// <param name="childExecutionId">終端した子 execution。</param>
-    /// <param name="status">子の投影 status（Completed / Failed / Cancelled）。</param>
-    /// <param name="outputJson">子終端 output の JSON（任意）。</param>
-    /// <param name="statesJson">子が完了した <c>states</c> の JSON（任意）。引き継いだだけの状態は含めない。</param>
-    /// <param name="varsJson">子が書いた <c>vars</c> のパスと値の JSON 配列（任意）。引き継いだだけの値は含めない。</param>
-    /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>分岐行があり信号を処理したとき true。非子のとき false。</returns>
-    Task<bool> NotifyChildTerminalAsync(
-        Guid childExecutionId,
-        string status,
-        string? outputJson,
-        string? statesJson,
-        string? varsJson,
-        CancellationToken ct);
-
-    /// <summary>
     /// 子 execution 終端を、呼び出し側のトランザクションの中で <c>execution_branches</c> へ反映し、親へ予約 Resume を enqueue する。
     /// </summary>
     /// <remarks>
-    /// <para>子の状態の書き込みと同じトランザクションで親へ知らせたいときに使う（投影の更新を通らずに終端になる子。開始できなかった子、中断した子、内側の Join や Fork の展開に失敗した子、Cancel した子など）。
+    /// <para>子を終端にするどの経路も、状態の書き込みと同じトランザクションで呼ぶ。
     /// 状態の書き込みが巻き戻れば通知も巻き戻るので、子だけが終端で親が待ち続ける状態を作らない。</para>
     /// <para>分岐が Running のときだけ状態を書く。すでに終端なら状態は変えずに Resume だけを積む。子でない execution では何もしない。</para>
     /// </remarks>
@@ -156,8 +138,8 @@ public interface IForkChildExecutionCoordinator
     /// <param name="childExecutionId">終端した子 execution。</param>
     /// <param name="status">子の投影 status（Completed / Failed / Cancelled）。</param>
     /// <param name="outputJson">子終端 output の JSON（任意）。</param>
-    /// <param name="statesJson">子が完了した <c>states</c> の JSON（任意）。</param>
-    /// <param name="varsJson">子が書いた <c>vars</c> のパスと値の JSON 配列（任意）。</param>
+    /// <param name="statesJson">子が完了した <c>states</c> の JSON（任意）。引き継いだだけの状態は含めない。</param>
+    /// <param name="varsJson">子が書いた <c>vars</c> のパスと値の JSON 配列（任意）。引き継いだだけの値は含めない。</param>
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>分岐行があり信号を処理したとき true。非子のとき false。</returns>
     /// <exception cref="ArgumentException"><paramref name="status"/> が終端でないとき。</exception>

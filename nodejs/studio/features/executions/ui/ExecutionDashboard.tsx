@@ -120,7 +120,7 @@ function ExecutionDashboardView({
           <ExecutionHeader
             executionId={executionId}
             execution={execution}
-            waiting={waits.length > 0}
+            waiting={!terminal && waits.length > 0}
             loading={loading}
             canCancel={canCancel}
             showCancelAction={operationsEnabled}

@@ -11,8 +11,9 @@ public interface IExecutionGraphProjectionRepository
     /// <summary>Checkpoint から作ったグラフを書き、反映済みの連番と世代を進める。</summary>
     /// <remarks>
     /// 実行の行をロックしてから判定するので、状態とグラフを一緒に書く経路と直列になる。
-    /// 実行が終端なら書かない。Checkpoint は待機の位置の断面で、終端のグラフより古いため。
-    /// 新しい世代のグラフがあるとき、同じかより新しい保存が反映済みのときも書かない。
+    /// 終端の実行では、読んだ Checkpoint が持ち主の無いまま残っていれば必ず書く。残っているのは終端の記録が保存した最後の断面で、書いたら消すため、
+    /// 世代と連番の大小は見ない（Checkpoint の行が作り直されて小さくなっていても、最後のグラフを落とさない）。
+    /// 終端でなければ、新しい世代のグラフがあるとき、同じかより新しい保存が反映済みのときも書かない。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
@@ -29,9 +30,9 @@ public interface IExecutionGraphProjectionRepository
 
     /// <summary>グラフが保存済みの Checkpoint より遅れている実行を、Checkpoint の更新が古い順に返す。</summary>
     /// <remarks>
-    /// <para>終端でなく、持ち主の Worker がいない実行だけを返す。lease が切れた実行は、所有の回復が持ち主を外してから対象になる。
+    /// <para>持ち主の Worker がいない実行だけを返す。終端の実行も含む（終端の記録の後、グラフを書く前に止まったもの）。lease が切れた実行は、所有の回復が持ち主を外してから対象になる。
     /// Worker が動かしている実行のグラフは Engine から作るので、保存済みの Checkpoint のほうが古い。</para>
-    /// <para>グラフの世代が Checkpoint より新しい実行も返さない。<see cref="TryWriteGraphFromCheckpointAsync"/> が必ず退けるので、
+    /// <para>終端でない実行では、グラフの世代が Checkpoint より新しいものも返さない。<see cref="TryWriteGraphFromCheckpointAsync"/> が必ず退けるので、
     /// 返すと毎回の件数の枠をふさぎ続ける。</para>
     /// <para>全テナントが対象で、テナントのクエリフィルタを外す。返すのは実行 ID だけ。</para>
     /// </remarks>
@@ -46,7 +47,9 @@ public interface IExecutionGraphProjectionRepository
 
     /// <summary>実行の状態と、グラフの更新時刻と、グラフが実行の記録に追いついているかを、1 つの文で読む。</summary>
     /// <remarks>
-    /// 1 つの文で読むので、3 つの値は同じ時点のものになる。グラフの JSON は読まない。テナントのクエリフィルタは外さない。
+    /// 1 つの文で読むので、3 つの値は同じ時点のものになる。終端の実行だけは、続けて分岐の子孫のグラフも追いついているかを読む。
+    /// 子の終端の通知は子のグラフを待たないので、親が先に追いつくことがあり、合成したグラフが後から変わるため。
+    /// グラフの JSON は読まない。テナントのクエリフィルタは外さない。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>

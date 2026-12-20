@@ -153,6 +153,42 @@ describe("ExecutionDashboard", () => {
     expect(screen.getByRole("radio", { name: /approve に approval.granted を届ける/ })).toBeChecked();
   });
 
+  it("終端なら、最後のグラフが届く前で待機のノードが残っていても「待機中」を出さない", () => {
+    // Arrange
+    vi.mocked(useExecution).mockReturnValue({
+      execution: {
+        ...executionViewFixture(),
+        status: "COMPLETED",
+        nodes: [
+          {
+            nodeId: "w-1",
+            nodeName: "approve",
+            nodeType: "Wait",
+            status: "WAITING",
+            attempt: 1,
+            workerId: null,
+            waitKey: null,
+            allowedEvents: ["approval.granted"],
+            canceledByExecution: false
+          }
+        ]
+      },
+      loading: false,
+      canCancel: false,
+      terminal: true,
+      loadExecution: vi.fn(),
+      cancelExecution: vi.fn(),
+      selectedNodeId: null,
+      setSelectedNodeId: vi.fn()
+    });
+
+    // Act
+    renderWithUiText(<ExecutionDashboard initialExecutionId="ex-1" autoLoadOnMount={false} />);
+
+    // Assert
+    expect(screen.queryByText("待機中")).not.toBeInTheDocument();
+  });
+
   it("待機が無ければ「イベントを送信」を出さない", () => {
     // Arrange / Act
     renderWithUiText(<ExecutionDashboard initialExecutionId="ex-1" autoLoadOnMount={false} />);

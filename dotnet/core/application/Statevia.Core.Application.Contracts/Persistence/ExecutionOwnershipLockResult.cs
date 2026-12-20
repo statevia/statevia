@@ -5,8 +5,8 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// </summary>
 /// <remarks>
 /// 所有を失ったかの判定は、実行の状態と組み合わせて行う。終端の実行で行が無いのは、終端の後始末まで済んだことを表し、所有を失ったとは限らない。
-/// 所有を持つ実行の行を消すのは、終端を書いたトランザクションと、終端の実行の所有を手放すトランザクション
-/// （<see cref="IExecutionCheckpointStore.TryClearOwnershipAsync"/>）だけで、どちらも実行が終端のときに限る。
+/// 行を消すのは、グラフごと終端を書くトランザクション、終端の実行の所有を手放すトランザクション（<see cref="IExecutionCheckpointStore.TryClearOwnershipAsync"/>）、
+/// 終端のグラフを書いた投影だけで、どれも実行が終端のときに限る。
 /// そのため、終端でない実行で行が無いのは、所有を失ったことを表す。
 /// </remarks>
 public enum ExecutionOwnershipLockResult

@@ -9,7 +9,7 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para><see cref="ExecutionService"/> Facade から委譲される。lease 獲得・更新・解放と AwaitLocal を担う。</para>
-/// <para>AwaitLocal の終端時投影は <see cref="ExecutionProjectionOrchestrator"/> と checkpoint 寿命フックを利用する。</para>
+/// <para>終端の記録は、所有を持つこのセッションだけが行う（<see cref="ExecutionTerminalRecorder"/>）。グラフは、記録の後に積む投影に任せる。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="checkpointStore">runtime checkpoint / ownership 永続化。</param>
@@ -17,7 +17,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="projection">投影オーケストレータ。</param>
 /// <param name="checkpoints">checkpoint 寿命・Persist+Unload。</param>
-/// <param name="lifecycle">checkpoint upsert。</param>
+/// <param name="terminalRecorder">終端の記録と仕上げ。</param>
 /// <param name="logger">構造化ログ。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
@@ -30,11 +30,18 @@ internal sealed class ExecutionOwnershipService(
     ICoreTransactionExecutor executor,
     ExecutionProjectionOrchestrator projection,
     ExecutionCheckpointService checkpoints,
-    ExecutionLifecycleCommandService lifecycle,
+    ExecutionTerminalRecorder terminalRecorder,
     ILogger<ExecutionOwnershipService> logger)
 {
     /// <summary>Worker が 1 Load を待つときのポーリング間隔。</summary>
     private static readonly TimeSpan LocalExecutionLoadPollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>終端の断面を取る前に、動いている Action のノードが終わるのを待つ上限。</summary>
+    /// <remarks>取り消しに応じる Action の後片付けには足り、応じない Action で Worker の処理枠（Cancel は既定で 1 つ）を長くふさがない長さ。Worker の後片付けの上限（10 秒）より短くする。</remarks>
+    private static readonly TimeSpan RunningNodeSettleTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>動いている Action のノードが終わったかを見る間隔。</summary>
+    private static readonly TimeSpan RunningNodeSettlePollInterval = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
     /// Worker セッションの所有を獲得しトラッカーへ登録する。
@@ -111,8 +118,9 @@ internal sealed class ExecutionOwnershipService(
     }
 
     /// <summary>
-    /// 所有を解放しトラッカーから除去する。
+    /// 所有を解放しトラッカーから除去する。Engine が終端に着いたまま残っていれば、終端の記録を仕上げてから降ろす。
     /// </summary>
+    /// <remarks>Cancel の適用の後、開始や再開の途中で失敗した後などは、終端を待つ処理（<see cref="AwaitLocalExecutionLoadAsync"/>）を通らずにここへ来る。</remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>解放が終わると完了するタスク。</returns>
@@ -120,6 +128,12 @@ internal sealed class ExecutionOwnershipService(
     {
         if (!ownership.TryGet(executionId, out _, out var generation))
             return;
+
+        if (engine.GetSnapshot(executionId.ToString()) is { IsTerminal: true })
+        {
+            await CompleteTerminalAsync(executionId, generation, ct).ConfigureAwait(false);
+            return;
+        }
 
         try
         {
@@ -133,7 +147,46 @@ internal sealed class ExecutionOwnershipService(
         }
         finally
         {
-            ownership.Clear(executionId);
+            ownership.TryClear(executionId, generation);
+        }
+    }
+
+    /// <summary>
+    /// 終端に着いた Engine の終端を記録して所有を手放し、Engine から降ろして、終端のグラフの投影を積む。
+    /// </summary>
+    /// <remarks>
+    /// 記録に失敗したら所有も Engine も残して例外にする。呼び出し元の work item の失敗の処理が、やり直すか手放すかを決める。
+    /// 投影を待たないので、投影が失敗しても実行は終端になる。
+    /// </remarks>
+    private async Task CompleteTerminalAsync(Guid executionId, long ownerGeneration, CancellationToken ct)
+    {
+        await WaitForRunningNodesAsync(executionId.ToString(), ct).ConfigureAwait(false);
+        await executor.ExecuteReadCommittedAsync(
+                (uow, innerCt) => terminalRecorder.CompleteAsync(uow, executionId, ownerGeneration, innerCt),
+                ct)
+            .ConfigureAwait(false);
+        if (ownership.TryClear(executionId, ownerGeneration))
+            engine.Unload(executionId.ToString());
+        await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>まだ終わっていないノード（動いている Action と、取り消しで閉じている途中の Wait）を、<see cref="RunningNodeSettleTimeout"/> まで待つ。</summary>
+    /// <remarks>
+    /// Engine の Cancel は Action の終わりを待たない。Engine を降ろすと、後から終わったノードは記録できないので、降ろす前に待つ。
+    /// 上限までに終わらなかったノードは結果が分からないので、閉じずに未完了のまま残す。
+    /// </remarks>
+    private async Task WaitForRunningNodesAsync(string engineExecutionId, CancellationToken ct)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (HasRunningNodes(engine.ExportExecutionGraph(engineExecutionId), includeWaits: true))
+        {
+            if (waited.Elapsed >= RunningNodeSettleTimeout)
+            {
+                logger.TerminalRecordedWithRunningNodes(engineExecutionId, waited.ElapsedMilliseconds);
+                return;
+            }
+
+            await Task.Delay(RunningNodeSettlePollInterval, ct).ConfigureAwait(false);
         }
     }
 
@@ -161,7 +214,7 @@ internal sealed class ExecutionOwnershipService(
     }
 
     /// <summary>
-    /// ローカル Engine が終端または durable Wait まで進むのを待ち、必要なら投影・Unload する。
+    /// ローカル Engine が終端または durable Wait まで進むのを待ち、終端なら記録し、待機なら保存して、Unload する。
     /// </summary>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="noProgressTimeout">
@@ -169,6 +222,7 @@ internal sealed class ExecutionOwnershipService(
     /// </param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>ローカルの実行が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">終端を記録するときに、所有を失っていたとき。</exception>
     public async Task AwaitLocalExecutionLoadAsync(
         Guid executionId,
         TimeSpan noProgressTimeout,
@@ -187,17 +241,7 @@ internal sealed class ExecutionOwnershipService(
 
             if (snapshot.IsTerminal)
             {
-                // 終端後に Unload すると投影キューが engine 不在でスキップし、
-                // Start 直後の不完全 graph のまま Completed だけ残る。最終投影を先に確定する。
-                await projection.DrainAsync(executionId, ct).ConfigureAwait(false);
-                await projection.UpdateProjectionAsync(
-                        executionId,
-                        checkpoints.ShouldDiscardRuntimeCheckpointAsync,
-                        checkpoints.DiscardOrRefreshRuntimeCheckpointAsync,
-                        lifecycle.UpsertRuntimeCheckpointAsync,
-                        ct)
-                    .ConfigureAwait(false);
-                engine.Unload(engineId);
+                await FinishTerminalEngineAsync(executionId, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -210,8 +254,8 @@ internal sealed class ExecutionOwnershipService(
                 await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, waitNodeId, ct)
                     .ConfigureAwait(false);
 
-                // 保存の間に Cancel などで Engine が終端になり、載ったままなら、ループの先頭の終端の分岐で最後の投影の更新と Unload まで行う。
-                // 保存の側は、Engine が終端でないときだけ降ろす（ExecutionCheckpointService）。
+                // 保存の間に Cancel などで Engine が終端になり、載ったままなら、ループの先頭の終端の分岐で終端の記録と Unload まで行う。
+                // 保存の側は、Engine が終端なら何も保存せず、降ろさない（ExecutionCheckpointService）。
                 if (engine.GetSnapshot(engineId) is { IsTerminal: true })
                     continue;
 
@@ -235,6 +279,23 @@ internal sealed class ExecutionOwnershipService(
         }
     }
 
+    /// <summary>終端に着いた Engine を仕上げて降ろす。所有を持っていれば終端を記録する。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>Engine を降ろすと完了するタスク。</returns>
+    private async Task FinishTerminalEngineAsync(Guid executionId, CancellationToken ct)
+    {
+        if (ownership.GetGenerationOrNull(executionId) is { } generation)
+        {
+            await CompleteTerminalAsync(executionId, generation, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // 待機の保存で所有を手放した直後に、残っていた Engine が終端に着いた。保存した Checkpoint を正とし、終端は書かない。
+        engine.Unload(executionId.ToString());
+        logger.UnloadedUnownedTerminalEngine(executionId);
+    }
+
     /// <summary>無進捗の見張りが有効で、上限の時間を過ぎたか。</summary>
     /// <param name="watchdogEnabled">見張りが有効か。</param>
     /// <param name="idleWatch">最後に進んでからの時間。</param>
@@ -249,7 +310,14 @@ internal sealed class ExecutionOwnershipService(
     /// <summary>Wait 以外で未完了の実行中ノードがあるか。</summary>
     /// <param name="graphJson">Engine export グラフ JSON。</param>
     /// <returns>実行中の非 Wait ノードがあれば true。</returns>
-    internal static bool HasRunningNonWaitNodes(string graphJson)
+    internal static bool HasRunningNonWaitNodes(string graphJson) =>
+        HasRunningNodes(graphJson, includeWaits: false);
+
+    /// <summary>開始していて未完了のノードがあるか。</summary>
+    /// <param name="graphJson">Engine export グラフ JSON。</param>
+    /// <param name="includeWaits">Wait のノードも数えるか。</param>
+    /// <returns>あれば true。</returns>
+    private static bool HasRunningNodes(string graphJson, bool includeWaits)
     {
         try
         {
@@ -265,7 +333,7 @@ internal sealed class ExecutionOwnershipService(
                 var nodeType = node.TryGetProperty(ExecutionGraphJsonProperties.NodeType, out var typeEl)
                     ? typeEl.GetString()
                     : null;
-                if (ExecutionGraphJsonProperties.IsWaitNodeType(nodeType))
+                if (!includeWaits && ExecutionGraphJsonProperties.IsWaitNodeType(nodeType))
                     return false;
 
                 if (node.TryGetProperty(ExecutionGraphJsonProperties.CompletedAt, out var completedAt)

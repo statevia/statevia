@@ -85,6 +85,10 @@ internal sealed class ExecutionCheckpointService(
         await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
+                // 断面を取った後に終端が記録されていたら、終端の Checkpoint を途中の断面で上書きしない。
+                if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
+                    return;
+
                 if (ownership.TryGet(executionId, out _, out var generation))
                 {
                     var ok = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
@@ -180,7 +184,6 @@ internal sealed class ExecutionCheckpointService(
     /// 削除するかは、Engine の今の状態ではなく、そのトランザクションで書いた状態で決める。
     /// Running を書いた後に Cancel で Engine が終端になっても、所有を持つ実行の行は消さない。
     /// Checkpoint の行は所有の情報も持つので、Running のまま消えると、所有を失ったのと見分けられなくなる。
-    /// これで、所有を持つ実行の行を消すのは、終端を書いたトランザクションだけになる。
     /// </para>
     /// <para>
     /// 書いた状態が終端なら、所有中でも行を残さない（短寿命 L1 の Completed 後残りと refresh UPDATE を止める）。
@@ -196,11 +199,13 @@ internal sealed class ExecutionCheckpointService(
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="writtenStatus">同じトランザクションで <c>executions</c> に書いた投影 status。</param>
+    /// <param name="source">処理の入口で控えた所有。所有を持って始めた処理は、途中で手放していても Running の Checkpoint を消さない。所有を持たずに始めた経路は null。</param>
     /// <param name="ct">キャンセル トークン。</param>
     public async Task<bool> DiscardOrRefreshRuntimeCheckpointAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string writtenStatus,
+        ExecutionGraphSource? source,
         CancellationToken ct)
     {
         if (ExecutionProjectionStatuses.IsTerminal(writtenStatus))
@@ -209,7 +214,7 @@ internal sealed class ExecutionCheckpointService(
             return true;
         }
 
-        if (ownership.TryGet(executionId, out _, out _))
+        if (source is not null || ownership.TryGet(executionId, out _, out _))
         {
             return false;
         }
@@ -325,9 +330,15 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
+        // 待機の登録の後に Cancel などで Engine が終端に着いていれば、待機として保存しない。
+        // 終端の記録と Unload は、所有を持つ Worker のセッションが行う。
+        // 保存に使う断面も同じ 1 回の読み取りから作り、確かめた後に着いた終端を、待機の Checkpoint と一緒に書かない。
+        var snapshot = engine.GetSnapshot(engineExecutionId);
+        if (snapshot is { IsTerminal: true } || checkpoint.IsTerminal)
+            return;
+
         // Unload 前に投影へ反映する（Unload 後は GetSnapshot が null になり投影キューが空振りする）。
         // snapshot 欠落時は Unknown/`{}` を書かず checkpoint のみ残す（マルチ Worker 競合で UI を壊さない）。
-        var snapshot = engine.GetSnapshot(engineExecutionId);
         string? status = null;
         string? graphJson = null;
         if (snapshot is not null)
@@ -356,7 +367,7 @@ internal sealed class ExecutionCheckpointService(
 
         if (alreadyTerminal)
         {
-            // Engine も終端なら、最後の投影の更新（グラフの確定と checkpoint の削除）と Unload を Worker の待ち合わせに任せる。
+            // Engine も終端なら、終端の Checkpoint の仕上げと Unload を Worker のセッションに任せる。
             // Engine だけが動いているなら、終わった実行を進めないように降ろす。所有は Worker が処理の終わりに手放す。
             if (engine.GetSnapshot(engineExecutionId) is not { IsTerminal: true })
             {
@@ -376,7 +387,13 @@ internal sealed class ExecutionCheckpointService(
         // fencing 喪失時もローカル所有と Engine は必ず破棄する（docs/concepts/durability.md）。
         // DB の owner 列は触らない: TryUpsert 失敗は世代不一致＝他 Worker が正本のまま残すため。
         // メモリだけ Clear するのは「このプロセスが所有を主張しなくなる」ための意図的な非対称である。
-        ownership.Clear(executionId);
+        // 保存の間に同じ Worker の別の work item が所有を取り直していたら、所有も Engine もその処理のものなので触らない。
+        if (graphSource is not null && !ownership.TryClear(executionId, graphSource.OwnerGeneration))
+        {
+            logger.SkipUnloadOwnershipReacquired(executionId, nodeId);
+            return;
+        }
+
         engine.Unload(engineExecutionId);
 
         if (fenceLost)
@@ -435,25 +452,26 @@ internal sealed class ExecutionCheckpointService(
     }
 
     /// <summary>
-    /// 断面に Engine の状態があれば、実行の状態とグラフを書く。実行が既に終端で書かなかったときは <see langword="true"/> を返す。
+    /// 断面に Engine の状態があれば、実行の状態とグラフを書く。
     /// </summary>
+    /// <remarks>終端でないことは、呼び出し元がトランザクションの最初に実行の行をロックして確かめている。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="request">保存しようとしている断面。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>実行が既に終端で、何も書かなかったとき <see langword="true"/>。</returns>
-    private async Task<bool> IsAlreadyTerminalAfterProjectionAsync(
+    /// <returns>書き終えると完了するタスク。</returns>
+    private async Task WriteCapturedProgressAsync(
         ICoreUnitOfWork uow,
         CheckpointDocumentPersistRequest request,
         CancellationToken ct)
     {
         if (request.Status is null || request.GraphJson is null)
-            return false;
+            return;
 
         var execution = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, ct).ConfigureAwait(false);
         if (execution is null)
-            return false;
+            return;
 
-        return !await projection.WriteProjectionAsync(
+        await projection.WriteProjectionAsync(
                 uow,
                 request.ExecutionId,
                 execution.TenantId,
@@ -487,14 +505,16 @@ internal sealed class ExecutionCheckpointService(
             fenceLost = await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
+                    alreadyTerminal = !await executions.TryLockActiveAsync(uow, request.ExecutionId, innerCt).ConfigureAwait(false);
+                    if (alreadyTerminal)
+                        return false;
+
                     skippedStalePersist = await IsStalePersistAsync(uow, request, innerCt).ConfigureAwait(false);
                     if (skippedStalePersist)
                         return false;
 
                     var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
-                    alreadyTerminal = await IsAlreadyTerminalAfterProjectionAsync(uow, request, innerCt).ConfigureAwait(false);
-                    if (alreadyTerminal)
-                        return false;
+                    await WriteCapturedProgressAsync(uow, request, innerCt).ConfigureAwait(false);
 
                     if (owned)
                     {
