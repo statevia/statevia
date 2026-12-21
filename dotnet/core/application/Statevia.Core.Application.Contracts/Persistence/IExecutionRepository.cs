@@ -62,30 +62,36 @@ public interface IExecutionRepository
     /// <remarks>テナントフィルタは外さない。グラフ JSON は読まない。</remarks>
     Task<string?> TryGetExecutionStatusByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
 
-    /// <summary>executions の status を更新し、graph JSON が変わったときだけ snapshot を書く。</summary>
+    /// <summary>終端でない実行の status を <c>Running</c> にする。グラフは書かない。</summary>
+    /// <remarks>
+    /// <para>待機・再開などの実行の記録の、トランザクションの最初の書き込みに使う。実行の行のロックも兼ねる。</para>
+    /// <para>終端 status を <c>Running</c> に戻さない。並行するトランザクションのあいだでも成り立つように、
+    /// 判定は status の UPDATE の条件として行う（先に読んで判定しない）。</para>
+    /// <para><see langword="false"/> のとき、呼び出し側は待機と Checkpoint も書かない。終わった実行に待機や Checkpoint を残さないため。</para>
+    /// <para>テナント query filter は無視する（<see cref="TryLockActiveAsync"/> と同じ）。</para>
+    /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="status">投影 status。</param>
-    /// <param name="graphJson">実行グラフ JSON。未変化なら snapshot UPDATE しない。</param>
-    /// <param name="source">グラフを作った所有のセッション。所有を持たない経路は null で、グラフの新旧を確かめずに書く。</param>
     /// <param name="ct">キャンセル。</param>
+    /// <returns>書いたら <see langword="true"/>。既に終端か、行が無ければ <see langword="false"/>。</returns>
+    Task<bool> TryMarkRunningAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
+
+    /// <summary>実行の状態を終端にし、最後のグラフも書く。</summary>
     /// <remarks>
-    /// <para><c>Running</c> のグラフは、新しい世代のグラフがあるか、<paramref name="source"/> の連番より新しい保存が反映済みなら書かない。
-    /// 終端のグラフは、その実行の最後の姿なので連番を見ずに書く（所有は、終端の前の確かめが見る）。</para>
-    /// <para>終端 status を <c>Running</c> に戻さない。戻さなかったときは graph も書かず、<see cref="ExecutionProjectionWriteResult.AlreadyTerminal"/> を返す。
-    /// 遅れた persist がキューの Completed を上書きするのを防ぐ。並行するトランザクションのあいだでも成り立つように、
-    /// 判定は status の UPDATE の条件として行う（先に読んで判定しない）。</para>
-    /// <para><see cref="ExecutionProjectionWriteResult.AlreadyTerminal"/> のとき、呼び出し側は待機の同期と Checkpoint の保存・削除もしない。終わった実行に待機や Checkpoint を残さないため。</para>
-    /// <para><c>cancel_requested</c> は「Cancel を受け付けたか、<c>Cancelled</c> で終わった」を表し、一度 true にしたら戻さない。
-    /// このメソッドは <c>Cancelled</c> を書くときだけ true にし、ほかの status では変えない。</para>
+    /// 投影がグラフを追いつかせる Checkpoint が無い終端だけで使う（Engine に載っていない実行の終端と、所有を持たない同期の経路）。
+    /// ほかの終端は <see cref="WriteTerminalStatusAsync"/> を使い、グラフは投影に任せる。終端を書いてよいかは見ない。
     /// </remarks>
-    /// <returns>何を書いたか。</returns>
-    Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="status">書く終端の投影 status。<c>Cancelled</c> なら <c>cancel_requested</c> も立てる。</param>
+    /// <param name="graphJson">最後の実行グラフ JSON。変わっていなければ書かない。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書き込みが終わると完了するタスク。</returns>
+    Task WriteTerminalStatusAndGraphAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
         string graphJson,
-        ExecutionGraphSource? source,
         CancellationToken ct);
 
     /// <summary>

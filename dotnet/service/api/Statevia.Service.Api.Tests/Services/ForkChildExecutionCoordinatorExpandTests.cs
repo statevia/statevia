@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.ExecutionGraphs;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Tests.Infrastructure;
@@ -149,6 +150,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
 
     /// <summary>展開が上限まで失敗すると、親を Failed にし、残っていた Checkpoint を消し、子 Cancel を enqueue する。</summary>
     /// <remarks>
+    /// <para>Checkpoint は読めない中身（<c>{}</c>）にする。消す前のグラフの反映に失敗しても、終端を止めないことも確かめる。</para>
     /// 親の Failed 更新は <c>ExecuteUpdate</c> のため InMemory では翻訳できない。SQLite で検証する。
     /// </remarks>
     [Fact]
@@ -201,6 +203,46 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Single(workQueue.Items);
         Assert.Equal(ExecutionWorkItemKinds.Cancel, workQueue.Items[0].Kind);
         Assert.Equal(childA, workQueue.Items[0].ExecutionId);
+    }
+
+    /// <summary>展開が上限まで失敗した親に、まだグラフに反映していない Checkpoint があれば、消す前に反映する。</summary>
+    [Fact]
+    public async Task ExpandForkAsync_WhenAttemptsExhausted_ProjectsCheckpointBeforeDeletingIt()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, Guid.NewGuid(), DateTime.UtcNow);
+        var graph = new ExecutionGraph();
+        graph.AddNode("Saved");
+        await using (var seed = new CoreDbContext(db.Options))
+        {
+            seed.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
+            {
+                ExecutionId = parentId,
+                CheckpointJson = ExecutionProjectionCatchUpTests.SerializeCheckpoint(graph),
+                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                UpdatedAt = DateTime.UtcNow,
+                CheckpointSeq = 1
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var sut = CreateSut(
+            db.Factory,
+            new CapturingWorkQueue(),
+            new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
+            branches: new ThrowingBranchRepository());
+
+        // Act
+        await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        Assert.Equal(graph.ExportJson(), (await verify.ExecutionGraphSnapshots.SingleAsync(x => x.ExecutionId == parentId)).GraphJson);
+        Assert.False(await verify.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == parentId));
     }
 
     /// <summary>
@@ -392,6 +434,11 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             new EventStoreRepository(new GuidIdGenerator()),
             new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
             new PostgresExecutionCheckpointStore(),
+            new ExecutionCheckpointProjector(
+                new PostgresExecutionCheckpointStore(),
+                new ExecutionGraphProjectionRepository(new ExecutionRepository()),
+                executor,
+                NullLogger<ExecutionCheckpointProjector>.Instance),
             ownership ?? new ExecutionOwnershipTracker(),
             Options.Create(options),
             NullLogger<ForkChildExecutionCoordinator>.Instance);

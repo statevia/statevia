@@ -6,7 +6,7 @@ namespace Statevia.Core.Application.Services;
 /// 所有喪失後の hydrate 再開（Wait 非消費）。
 /// </summary>
 /// <remarks>
-/// <para><see cref="ExecutionService"/> Facade から委譲される。Recover は Engine を hydrate し投影を同期する。</para>
+/// <para><see cref="ExecutionService"/> Facade から委譲される。Recover は Engine を hydrate し、実行の状態と待機を記録して、投影を積む。</para>
 /// <para>durable Wait のみ残る場合は Persist+Unload して Worker Await を解放する。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
@@ -14,11 +14,11 @@ namespace Statevia.Core.Application.Services;
 /// <param name="authorization">横断認可。</param>
 /// <param name="tenantContext">テナント文脈。</param>
 /// <param name="executor">トランザクション実行。</param>
-/// <param name="lifecycle">checkpoint upsert。</param>
 /// <param name="engineSession">Engine Load / hydrate。</param>
 /// <param name="waitEvents">Wait quiesce 待機。</param>
 /// <param name="projection">投影オーケストレータ。</param>
-/// <param name="checkpoints">checkpoint 寿命・Persist+Unload。</param>
+/// <param name="checkpoints">checkpoint の Persist+Unload。</param>
+/// <param name="progressRecorder">載せた後の実行の記録。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -29,14 +29,14 @@ internal sealed class ExecutionRecoveryService(
     ExecutionAuthorizationGuard authorization,
     ITenantContextAccessor tenantContext,
     ICoreTransactionExecutor executor,
-    ExecutionLifecycleCommandService lifecycle,
     ExecutionEngineSession engineSession,
     ExecutionWaitEventService waitEvents,
     ExecutionProjectionOrchestrator projection,
-    ExecutionCheckpointService checkpoints)
+    ExecutionCheckpointService checkpoints,
+    ExecutionProgressRecorder progressRecorder)
 {
     /// <summary>
-    /// 所有喪失後に checkpoint から Engine を hydrate し、投影を同期する（Wait は消費しない）。
+    /// 所有喪失後に checkpoint から Engine を hydrate し、実行の記録を今の断面に合わせる（Wait は消費しない）。
     /// </summary>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="requestContext">HTTP / Worker 文脈。</param>
@@ -75,47 +75,25 @@ internal sealed class ExecutionRecoveryService(
         // ImportCheckpoint が起動した継続（Wait 復元または完了フロンティア遷移）が落ち着くのを待つ。
         await waitEvents.WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
 
-        var (status, graphJson) = projection.BuildProjectionFromEngine(executionId);
-        await executor.ExecuteReadCommittedAsync(
-            async (uow, innerCt) =>
+        // 断面を取ってからコミットするまでに、待機の保存に追い越されないようにする。
+        using (await ExecutionCheckpointService.EnterSaveGateAsync(executionId, ct).ConfigureAwait(false))
+        {
+            var result = await executor.ExecuteReadCommittedAsync(
+                (uow, innerCt) => progressRecorder.RecordFromEngineAsync(
+                    uow,
+                    executionId,
+                    graphSource,
+                    resolvedWaitNodeId: null,
+                    innerCt),
+                ct).ConfigureAwait(false);
+            if (result is ExecutionProgressResult.NotLoaded)
             {
-                // 載せている間に終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
-                if (!await projection.WriteProgressOrTerminalAsync(
-                            uow,
-                            executionId,
-                            tenantId,
-                            status,
-                            graphJson,
-                            graphSource,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false))
-                {
-                    return;
-                }
+                throw new InvalidOperationException(
+                    $"Cannot record execution '{executionId}' after recovery: the engine is no longer loaded.");
+            }
+        }
 
-                await lifecycle.EnsureOwnershipHeldAsync(uow, executionId, innerCt).ConfigureAwait(false);
-
-                if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(executionId, status, graphJson, innerCt)
-                        .ConfigureAwait(false))
-                {
-                    // 待機が残っていないのに所有を手放していたら、この後の終端を記録できない。
-                    lifecycle.EnsureSessionStillOwned(executionId, graphSource);
-                    await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
-                            uow,
-                            executionId,
-                            status,
-                            graphSource,
-                            innerCt)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    await lifecycle.UpsertRuntimeCheckpointAsync(uow, engineId, executionId, innerCt)
-                        .ConfigureAwait(false);
-                }
-            },
-            ct).ConfigureAwait(false);
+        await projection.EnqueueAsync(executionId, ct).ConfigureAwait(false);
 
         // Wait 復元のみで継続が無い場合、ここで Unload しないと Worker Await が解放されない。
         var restored = engine.ExportCheckpoint(engineId);

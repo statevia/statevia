@@ -282,12 +282,14 @@ public sealed class ForkExpansionHostHandlerTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
+        public Task<bool> TryMarkRunningAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
+            throw new NotImplementedException();
+
+        public Task WriteTerminalStatusAndGraphAsync(
             ICoreUnitOfWork uow,
             Guid executionId,
             string status,
             string graphJson,
-            ExecutionGraphSource? source,
             CancellationToken ct) =>
             throw new NotImplementedException();
 

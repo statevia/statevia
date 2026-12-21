@@ -47,7 +47,7 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
     /// Running の書き込みは Completed と完了の graph を上書きしない。
     /// </summary>
     [SkippableFact]
-    public async Task UpdateExecutionAndSnapshot_RunningStalledWhileCompletedCommits_KeepsCompleted()
+    public async Task WriteProgress_RunningStalledWhileCompletedCommits_KeepsCompleted()
     {
         // Arrange: Wait で止まった実行を用意する（Worker はこの実行に触れない）
         SkipIfDockerUnavailable();
@@ -86,7 +86,7 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
     /// Completed の書き込みがコミットする前に始まった Running の書き込みは、行ロックを待った後で Completed と完了の graph を上書きしない。
     /// </summary>
     [SkippableFact]
-    public async Task UpdateExecutionAndSnapshot_RunningWaitsForCompleted_KeepsCompleted()
+    public async Task WriteProgress_RunningWaitsForCompleted_KeepsCompleted()
     {
         // Arrange: Completed の書き込みを、行ロックを取ったところで止める
         SkipIfDockerUnavailable();
@@ -164,7 +164,18 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
         await using var db = CreateDbContext(interceptor);
         await using var uow = new CoreUnitOfWork(db);
         await uow.BeginTransactionAsync(IsolationLevel.ReadCommitted, CancellationToken.None);
-        await repository.UpdateExecutionAndSnapshotAsync(uow, executionId, status, graphJson, source: null, CancellationToken.None);
+        // 状態の記録とグラフの投影は別のトランザクションだが、どちらも実行の行のロックから始めて、終端なら書かない。
+        if (status == ExecutionProjectionStatuses.Completed)
+        {
+            await repository.WriteTerminalStatusAndGraphAsync(uow, executionId, status, graphJson, CancellationToken.None);
+        }
+        else
+        {
+            await repository.TryMarkRunningAsync(uow, executionId, CancellationToken.None);
+            await new ExecutionGraphProjectionRepository(repository)
+                .TryWriteGraphFromEngineAsync(uow, executionId, graphJson, source: null, CancellationToken.None);
+        }
+
         await uow.SaveChangesAsync(CancellationToken.None);
         await uow.CommitAsync(CancellationToken.None);
     }

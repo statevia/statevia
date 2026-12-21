@@ -17,7 +17,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="graphs">グラフの書き込み。</param>
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="logger">構造化ログ。</param>
-internal sealed class ExecutionCheckpointProjector(
+public sealed class ExecutionCheckpointProjector(
     IExecutionCheckpointStore checkpointStore,
     IExecutionGraphProjectionRepository graphs,
     ICoreTransactionExecutor executor,
@@ -45,6 +45,47 @@ internal sealed class ExecutionCheckpointProjector(
                 logger.ProjectedGraphFromCheckpoint(executionId, document.CheckpointSeq);
             },
             ct);
+
+    /// <summary>終端にして Checkpoint を消す前に、保存済みの Checkpoint のグラフを反映する。持ち主がいても反映する。</summary>
+    /// <remarks>
+    /// Engine の終端を通らない終端（合流の失敗、Fork の展開の上限）で使う。消した後では、追いつきがグラフを直せない。
+    /// この保存が反映済みか、新しい所有の世代のグラフがあれば書かない。Engine から作った途中のグラフは連番を進めないので、
+    /// 保存の後に Engine の進みが投影されていても、保存した時点のグラフに戻ることがある。
+    /// 終端の記録とは別のトランザクションで、先に書く。反映に失敗したら、ログ（<c>30039</c>）に残して終える。
+    /// グラフは表示用なので、書けないことで実行の終端を止めない。
+    /// </remarks>
+    /// <param name="executionId">終端にする前の実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>反映が終わると完了するタスク。</returns>
+    public async Task ProjectBeforeDiscardAsync(Guid executionId, CancellationToken ct)
+    {
+        try
+        {
+            await executor.ExecuteReadCommittedAsync(
+                async (uow, innerCt) =>
+                {
+                    var document = await checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt).ConfigureAwait(false);
+                    if (document is null or { CheckpointSeq: 0 })
+                        return;
+
+                    await graphs
+                        .TryWriteGraphFromCheckpointAsync(
+                            uow,
+                            executionId,
+                            BuildGraphJson(document),
+                            new ExecutionGraphSource(document.OwnerGeneration, document.CheckpointSeq),
+                            innerCt)
+                        .ConfigureAwait(false);
+                },
+                ct).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // 表示用のグラフの失敗で、実行の終端を止めない。
+        catch (Exception exception) when (exception is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            logger.ProjectBeforeDiscardFailed(exception, executionId);
+        }
+    }
 
     /// <summary>Checkpoint のグラフを、Engine が書き出すのと同じ形の JSON にする。</summary>
     /// <remarks>辺の種類などの書き方がずれないように、Engine のグラフへ復元してから、同じ書き出しを使う。</remarks>

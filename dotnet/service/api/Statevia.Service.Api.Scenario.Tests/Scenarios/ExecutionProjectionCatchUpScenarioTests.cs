@@ -242,8 +242,8 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         await using var start = await BeginAsync();
 
         // Act
-        var staleWrite = new ExecutionRepository().UpdateExecutionAndSnapshotAsync(
-            start, executionId, "Running", StaleGraphJson, new ExecutionGraphSource(1, 0), CancellationToken.None);
+        var staleWrite = NewGraphRepository().TryWriteGraphFromEngineAsync(
+            start, executionId, StaleGraphJson, new ExecutionGraphSource(1, 0), CancellationToken.None);
         var finishedBeforeCommit = await Task.WhenAny(staleWrite, Task.Delay(TimeSpan.FromMilliseconds(300))) == staleWrite;
         await projection.CommitAsync(CancellationToken.None);
         var result = await staleWrite.WaitAsync(StepTimeout);
@@ -253,7 +253,7 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         // Assert
         Assert.True(projected);
         Assert.False(finishedBeforeCommit);
-        Assert.Equal(ExecutionProjectionWriteResult.StatusOnly, result);
+        Assert.Equal(ExecutionGraphWriteResult.Superseded, result);
         Assert.Equal(waitGraphJson, (await ReadSnapshotAsync(executionId)).GraphJson);
     }
 

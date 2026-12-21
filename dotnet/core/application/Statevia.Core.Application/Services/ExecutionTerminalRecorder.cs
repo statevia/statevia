@@ -9,12 +9,12 @@ namespace Statevia.Core.Application.Services;
 /// Engine が終端に着いた実行の終端の記録（実行の状態・待機の削除・終端の Checkpoint・親への通知）を、1 つのトランザクションで書く。
 /// </summary>
 /// <remarks>
-/// <para>所有を持つ Worker のセッションだけが使う。世代は、呼び出し元がセッションの中で控えた値を渡す。
+/// <para>Engine の終端は、所有を持つ Worker のセッションが記録する（例外は所有を持たない同期の経路の <see cref="RecordUnownedAsync"/>）。世代は、呼び出し元がセッションの中で控えた値を渡す。
 /// グラフ（<c>execution_graph_snapshots</c>）は書かない。保存した終端の Checkpoint から、投影が書いて Checkpoint の行を消す。
 /// 投影が失敗しても、実行の終端と親への通知は失われない。</para>
 /// <para>「終端の実行に残る Checkpoint の行は、終端の Checkpoint だけ」を保つ。古い断面が残ると、追いつきが最後のグラフを古い内容で上書きする。
 /// Engine を通さずに終端にする経路（開始前の Cancel、開始できなかった実行、中断、合流の失敗、展開の上限）は、
-/// ここを使わず、グラフを同じトランザクションで書いて Checkpoint の行を消す。</para>
+/// 終端にした同じトランザクションで Checkpoint の行を消す。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="executions">実行の状態の書き込み。</param>
@@ -62,20 +62,90 @@ internal sealed class ExecutionTerminalRecorder(
     public async Task<string> RecordAsync(ICoreUnitOfWork uow, Guid executionId, long ownerGeneration, CancellationToken ct)
     {
         var (status, checkpoint) = ExportTerminal(executionId);
+        await RecordStatusAsync(uow, executionId, status, ct).ConfigureAwait(false);
+        await SaveCheckpointAsync(uow, executionId, ownerGeneration, checkpoint, ct).ConfigureAwait(false);
+        await NotifyParentAsync(uow, executionId, status, checkpoint, ct).ConfigureAwait(false);
+        return status;
+    }
+
+    /// <summary>
+    /// 所有を持たない同期の経路で、Engine の終端を記録する。グラフも書き、Checkpoint の行を消す。
+    /// </summary>
+    /// <remarks>
+    /// 所有が無いと、終端の Checkpoint を世代の条件付きで保存できない。グラフを追いつかせる元が無いので、同じトランザクションで書く。
+    /// 終端を書いてよいかは見ない。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書いた終端の投影 status。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">Engine から外れていたとき。</exception>
+    /// <exception cref="InvalidOperationException">Engine が終端でないとき。</exception>
+    public async Task<string> RecordUnownedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var (status, checkpoint) = ExportTerminal(executionId);
+        var graphJson = engine.ExportExecutionGraph(executionId.ToString());
+        await RecordWithGraphAsync(uow, executionId, status, graphJson, ct).ConfigureAwait(false);
+        await checkpointStore.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
+        await NotifyParentAsync(uow, executionId, status, checkpoint, ct).ConfigureAwait(false);
+        return status;
+    }
+
+    /// <summary>
+    /// 実行の状態を終端にし、グラフを書き、待機を消す。Engine に載っていない実行の終端で使う。
+    /// </summary>
+    /// <remarks>Checkpoint の削除と親への通知は、呼び出し元が同じトランザクションで行う。終端を書いてよいかも、呼び出し元が先に確かめる。</remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="status">書く終端の投影 status。</param>
+    /// <param name="graphJson">最後の実行グラフ JSON。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書き込みが終わると完了するタスク。</returns>
+    public async Task RecordWithGraphAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string status,
+        string graphJson,
+        CancellationToken ct)
+    {
+        await executions.WriteTerminalStatusAndGraphAsync(uow, executionId, status, graphJson, ct).ConfigureAwait(false);
+        await ClearWaitsAsync(uow, executionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>実行の状態を終端にし、待機を消す。グラフは書かない。</summary>
+    /// <remarks>Checkpoint の削除と親への通知は、呼び出し元が同じトランザクションで行う。終端を書いてよいかも、呼び出し元が先に確かめる。</remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="status">書く終端の投影 status。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書き込みが終わると完了するタスク。</returns>
+    public async Task RecordStatusAsync(ICoreUnitOfWork uow, Guid executionId, string status, CancellationToken ct)
+    {
         await executions.WriteTerminalStatusAsync(uow, executionId, status, ct).ConfigureAwait(false);
+        await ClearWaitsAsync(uow, executionId, ct).ConfigureAwait(false);
+    }
+
+    private async Task ClearWaitsAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
         await executionCursors.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
         await executionWaits.ReplaceWaitsAsync(uow, executionId, [], ct).ConfigureAwait(false);
-        await SaveCheckpointAsync(uow, executionId, ownerGeneration, checkpoint, ct).ConfigureAwait(false);
+    }
 
-        if (forkChildCoordinator is not null)
-        {
-            var (outputJson, statesJson, varsJson) = SerializeBranchContext(checkpoint);
-            await forkChildCoordinator
-                .NotifyChildTerminalAsync(uow, executionId, status, outputJson, statesJson, varsJson, ct)
-                .ConfigureAwait(false);
-        }
+    /// <summary>分岐の子なら、終端と枝が書いた値を親へ知らせる。</summary>
+    private async Task NotifyParentAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string status,
+        ExecutionRuntimeCheckpoint checkpoint,
+        CancellationToken ct)
+    {
+        if (forkChildCoordinator is null)
+            return;
 
-        return status;
+        var (outputJson, statesJson, varsJson) = SerializeBranchContext(checkpoint);
+        await forkChildCoordinator
+            .NotifyChildTerminalAsync(uow, executionId, status, outputJson, statesJson, varsJson, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -123,21 +193,18 @@ internal sealed class ExecutionTerminalRecorder(
     private async Task<bool> HoldsRecordedCheckpointAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
         await checkpointStore.GetByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false) is { CheckpointSeq: > 0 };
 
-    /// <summary>Engine の終端の状態と断面を取る。状態を先に読むので、断面は必ず終端に着いた後のものになる。</summary>
+    /// <summary>Engine の終端の断面を取り、書く状態もその断面から決める。</summary>
     private (string Status, ExecutionRuntimeCheckpoint Checkpoint) ExportTerminal(Guid executionId)
     {
-        var engineExecutionId = executionId.ToString();
-        var snapshot = engine.GetSnapshot(engineExecutionId);
-        if (snapshot is { IsTerminal: false })
-            throw new InvalidOperationException($"Execution '{executionId:D}' is not terminal in the engine.");
-
-        if (snapshot is null || engine.ExportCheckpoint(engineExecutionId) is not { } checkpoint)
+        if (engine.ExportCheckpoint(executionId.ToString()) is not { } checkpoint)
         {
             throw new ExecutionOwnershipLostException(
                 $"The engine no longer holds execution '{executionId:D}' while its terminal state is recorded.");
         }
 
-        return (ExecutionProjectionOrchestrator.MapStatus(snapshot), checkpoint);
+        return checkpoint.IsTerminal
+            ? (checkpoint.ToProjectionStatus(), checkpoint)
+            : throw new InvalidOperationException($"Execution '{executionId:D}' is not terminal in the engine.");
     }
 
     /// <summary>終端の Checkpoint を世代の条件付きで保存する。保存の連番が進むので、投影が追いつくまで遅れとして見える。</summary>

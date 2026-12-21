@@ -65,6 +65,22 @@ public sealed class ExecutionOwnershipTracker
     /// <param name="executionId">Execution ID。登録が無ければ何もしない。</param>
     public void Clear(Guid executionId) => _sessions.TryRemove(executionId, out _);
 
+    /// <summary>
+    /// 所有を持って始めた処理が、このプロセスでまだ同じ所有を持っているかを確かめる。手放していれば例外にする。
+    /// </summary>
+    /// <remarks>
+    /// 親を Checkpoint から載せ直すと、Fork 展開の通知がもう一度出て、その保存が今の処理の所有を手放すことがある。
+    /// 気付かずに続けると、終端を記録できないまま実行が止まる。例外にすれば、保存済みの Checkpoint から取り直せる。
+    /// </remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="source">処理の入口で控えた値。所有を持たずに始めた経路は null で、何も確かめない。</param>
+    /// <exception cref="ExecutionOwnershipLostException">所有を手放していたか、別の世代になっていたとき。</exception>
+    public void EnsureSessionStillOwned(Guid executionId, ExecutionGraphSource? source)
+    {
+        if (source is not null && GetGenerationOrNull(executionId) != source.OwnerGeneration)
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, source.OwnerGeneration);
+    }
+
     /// <summary>控えた世代の所有だけを消す。</summary>
     /// <remarks>
     /// DB の所有を手放してからここで消すまでの間に、同じ Worker の別の work item が所有を取り直すことがある。

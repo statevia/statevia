@@ -157,6 +157,10 @@ internal sealed class ExecutionOwnershipService(
         {
             ReleaseLocalSession(executionId, generation, released);
         }
+
+        // 所有している間に動いた投影は、持ち主がいるので Checkpoint から反映せずに終えている。手放した後に積み直す。
+        if (released && engine.GetSnapshot(executionId.ToString()) is null)
+            await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>このプロセスの所有の登録を消し、載ったままの Engine を残すか降ろすかを決める。</summary>

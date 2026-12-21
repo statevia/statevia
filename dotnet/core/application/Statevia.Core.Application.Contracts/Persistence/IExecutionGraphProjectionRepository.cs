@@ -8,6 +8,24 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// </remarks>
 public interface IExecutionGraphProjectionRepository
 {
+    /// <summary>動いている Engine から作った、途中のグラフを書く。実行の状態・待機・Checkpoint は変えない。</summary>
+    /// <remarks>
+    /// 実行の行をロックしてから判定するので、実行の記録を書く経路と直列になる。終端の実行には書かない。
+    /// 新しい世代のグラフがあるか、<paramref name="source"/> の連番より新しい保存が反映済みなら書かない。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="graphJson">Engine から作った実行グラフ JSON。</param>
+    /// <param name="source">グラフを作った所有のセッション。所有を持たない経路は null で、所有を持つ Worker が書いたグラフがまだ無いときだけ書く。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書いたか、書かなかった理由。</returns>
+    Task<ExecutionGraphWriteResult> TryWriteGraphFromEngineAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string graphJson,
+        ExecutionGraphSource? source,
+        CancellationToken ct);
+
     /// <summary>Checkpoint から作ったグラフを書き、反映済みの連番と世代を進める。</summary>
     /// <remarks>
     /// 実行の行をロックしてから判定するので、状態とグラフを一緒に書く経路と直列になる。

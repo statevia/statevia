@@ -15,8 +15,8 @@ namespace Statevia.Core.Application.Services;
 /// <c>Resume</c>（<c>mode=event</c>）の work item を積んで戻る（Engine を載せない）。Engine で待機を解消する「適用」は、Worker がその work item を取って行う。
 /// 受け付けで照合できなければ、今と同じ 422 を返す。Service API が止まっても、適用の後の実行は Worker が所有つきで動かすので引き継がれる。</para>
 /// <para>物理子終端 <c>child.completed</c> の Join 再評価は <see cref="ExecutionForkJoinCoordinator"/> へ委譲する。</para>
-/// <para>checkpoint 寿命の破棄判定は <see cref="ExecutionCheckpointService"/> を利用する。</para>
-/// <para>Worker の再開は、Engine に適用した後の記録（Engine の待ち・投影の解決・再開の記録・投影の予約）を、呼び出し元のキャンセルではなく
+/// <para>実行の記録は <see cref="ExecutionProgressRecorder"/> が書く。グラフは書かず、コミットの後に投影を積む。</para>
+/// <para>Worker の再開は、Engine に適用した後の記録（Engine の待ち・再開の記録・投影の予約）を、呼び出し元のキャンセルではなく
 /// <see cref="AppliedMutationPersistTimeout"/> の上限で打ち切る。ローカルの Cancel の割り込み・ドレイン・heartbeat の喪失で記録が打ち切られると、
 /// Engine は再開済みなのに監査イベント（<c>EventPublished</c>）と配送の <c>APPLIED</c> が残らず、取り直した work item は待機がもう無いので記録しないまま終わるため。
 /// 割り込みは記録の後に効く。所有を失っていれば、記録のトランザクションの中の確かめが失敗して書かない。</para>
@@ -36,9 +36,8 @@ namespace Statevia.Core.Application.Services;
 /// <param name="logger">構造化ログ。</param>
 /// <param name="idempotency">冪等サービス。</param>
 /// <param name="projection">投影オーケストレータ。</param>
-/// <param name="lifecycle">ライフサイクル（checkpoint upsert）。</param>
 /// <param name="engineSession">Engine Load / hydrate。</param>
-/// <param name="checkpoints">checkpoint 寿命・破棄。</param>
+/// <param name="progressRecorder">再開を適用した後の実行の記録。</param>
 /// <param name="forkJoin">親 Physical Join 再評価。</param>
 /// <param name="auditContext">EventPublished に残す Actor と相関 ID の決定。</param>
 /// <param name="forkChildCoordinator">Fork 子 Wait 配送（任意）。</param>
@@ -63,9 +62,8 @@ internal sealed class ExecutionWaitEventService(
     ILogger<ExecutionWaitEventService> logger,
     ExecutionIdempotencyService idempotency,
     ExecutionProjectionOrchestrator projection,
-    ExecutionLifecycleCommandService lifecycle,
     ExecutionEngineSession engineSession,
-    ExecutionCheckpointService checkpoints,
+    ExecutionProgressRecorder progressRecorder,
     ExecutionForkJoinCoordinator forkJoin,
     IAuditContext auditContext,
     IForkChildExecutionCoordinator? forkChildCoordinator = null,
@@ -237,8 +235,6 @@ internal sealed class ExecutionWaitEventService(
             return;
         }
 
-        await projection.DrainAsync(uuid.Value, ct).ConfigureAwait(false);
-
         execution = await executor.ExecuteReadOnlyAsync(
             (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, uuid.Value, innerCt),
             ct).ConfigureAwait(false);
@@ -249,15 +245,15 @@ internal sealed class ExecutionWaitEventService(
 
         // 受け付けてから適用するまでに待機が解消されることがある（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。
         // 照合が外れたら、配送の判定も EventPublished も残さずに終える（例外にすると再試行され、上限まで Worker の枠をふさぐ）。
-        // 照合は、checkpoint から載せた Engine の実行グラフ（止まった後に再開し直す起点）で行う。待機の行は適用した時点で消えるが、
+        // 照合は、checkpoint から載せた Engine の待機（止まった後に再開し直す起点）で行う。待機の行は適用した時点で消えるが、
         // Action の途中で Worker が止まると checkpoint は待機の位置のままなので、取り直した同じ work item で待機から再開し直す必要がある。
         // 物理子終端の予約イベントは待機を持たないので照合しない。
         if (!string.Equals(eventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal))
         {
             await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
-            var activeWaits = ExecutionOperationalProjectionSync.ListActiveDurableWaits(
-                uuid.Value,
-                engine.ExportExecutionGraph(uuid.Value.ToString()));
+            var activeWaits = engine.ExportCheckpoint(uuid.Value.ToString()) is { } loaded
+                ? CheckpointWaitRows.Create(uuid.Value, loaded, DateTime.UtcNow)
+                : [];
             var match = WaitDeliveryMatcher.MatchResume(activeWaits, nodeId, eventName);
             if (!match.IsMatched)
             {
@@ -299,10 +295,6 @@ internal sealed class ExecutionWaitEventService(
             // 続けて後続 Task が落ち着くまで待つ（Wait 完了直後の RUNNING 中間像の永続化を避ける）。
             await WaitForEngineQuiescedAfterWaitAsync(engineId, appliedToken).ConfigureAwait(false);
 
-            // Again → Fork の Suspend Unload 後は in-process snapshot が欠ける。SuspendHandler 投影を正とする。
-            var (engineStillLoaded, pubStatus, pubGraphJson) =
-                await ResolveProjectionAfterWaitResumeAsync(uuid.Value, appliedToken).ConfigureAwait(false);
-
             // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
             var publishedPayload = requestContext.PublishingExecutionId is { } publishingExecutionId
                 ? JsonSerializer.Serialize(
@@ -316,20 +308,16 @@ internal sealed class ExecutionWaitEventService(
                     new WaitResumePersistRequest(
                         tenantId,
                         uuid.Value,
-                        engineId,
                         nodeId,
                         clientEventId,
                         dedupKey,
-                        engineStillLoaded,
-                        pubStatus,
-                        pubGraphJson,
                         graphSource,
                         publishedPayload,
                         auditOrigin),
                     appliedToken)
                 .ConfigureAwait(false);
 
-            // 永続化中に進んだ Engine 完了を取りこぼさない（中間 RUNNING 上書きの保険）。
+            // グラフは記録と一緒に書かないので、コミットの後に投影を積む。
             await projection.EnqueueAsync(uuid.Value, appliedToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (!ct.IsCancellationRequested)
@@ -458,130 +446,52 @@ internal sealed class ExecutionWaitEventService(
             accepted.EventName ?? string.Empty);
     }
 
-    /// <summary>Wait Resume 後の投影・checkpoint・event_store・dedup 永続化入力。</summary>
+    /// <summary>再開を適用した後の記録の入力。</summary>
     private readonly record struct WaitResumePersistRequest(
         Guid TenantId,
         Guid ExecutionId,
-        string EngineId,
         string NodeId,
         Guid ClientEventId,
         CommandDedupKey? DedupKey,
-        bool EngineStillLoaded,
-        string PubStatus,
-        string PubGraphJson,
         ExecutionGraphSource? GraphSource,
         string PublishedPayload,
         AuditOrigin AuditOrigin);
 
-    /// <summary>
-    /// persist 直前の live Engine / 既存 DB 終端を優先し、キャプチャ済み Running で上書きしない。
-    /// </summary>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="request">Resume 開始時に撮った投影。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>tx に書く投影。</returns>
-    private async Task<WaitResumePersistRequest> RefreshWaitResumePersistRequestAsync(
-        ICoreUnitOfWork uow,
-        WaitResumePersistRequest request,
-        CancellationToken ct)
-    {
-        var (liveStatus, liveGraphJson) = projection.BuildProjectionFromEngineForQueue(request.ExecutionId);
-        if (liveStatus is not null && liveGraphJson is not null)
-        {
-            return request with
-            {
-                EngineStillLoaded = true,
-                PubStatus = liveStatus,
-                PubGraphJson = liveGraphJson,
-            };
-        }
-
-        var row = await executions.GetByExecutionIdAsync(uow, request.ExecutionId, ct).ConfigureAwait(false);
-        var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, request.ExecutionId, ct).ConfigureAwait(false);
-        if (row is not null
-            && ExecutionProjectionStatuses.IsTerminal(row.Status)
-            && snapshot is not null
-            && !string.IsNullOrWhiteSpace(snapshot.GraphJson))
-        {
-            return request with
-            {
-                EngineStillLoaded = false,
-                PubStatus = row.Status,
-                PubGraphJson = snapshot.GraphJson,
-            };
-        }
-
-        return request with { EngineStillLoaded = false };
-    }
-
-    /// <summary>Wait Resume 後の投影・checkpoint・event_store・dedup を同一 tx で永続化する。</summary>
+    /// <summary>再開を適用した後の実行の記録・event_store・dedup を同一 tx で永続化する。</summary>
     private async Task PersistWaitResumeSideEffectsAsync(
         WaitResumePersistRequest request,
         CancellationToken ct)
     {
+        // 断面を取ってからコミットするまでに、待機の保存に追い越されないようにする。
+        using var saveGate = await ExecutionCheckpointService.EnterSaveGateAsync(request.ExecutionId, ct).ConfigureAwait(false);
         await mutationPersistence.ExecuteSerializableWithRetryAsync(
             request.TenantId,
             request.ExecutionId,
             request.ClientEventId,
             async (uow, ctInner) =>
             {
-                var persist = await RefreshWaitResumePersistRequestAsync(uow, request, ctInner)
+                // 再試行のたびに Engine の今の断面から書く。既に終端なら待機と checkpoint には触れず、適用済みの再開の監査と冪等の記録だけを残す。
+                var result = await progressRecorder
+                    .RecordFromEngineAsync(uow, request.ExecutionId, request.GraphSource, request.NodeId, ctInner)
                     .ConfigureAwait(false);
-                // 既に終端なら false。待機と checkpoint には触れず、適用済みの再開の監査と冪等の記録だけを残す。
-                var projected = await projection.WriteProgressOrTerminalAsync(
-                        uow,
-                        persist.ExecutionId,
-                        persist.TenantId,
-                        persist.PubStatus,
-                        persist.PubGraphJson,
-                        persist.GraphSource,
-                        nodeIdToClear: persist.NodeId,
-                        ctInner)
-                    .ConfigureAwait(false);
-
-                // 既に終端なら状態を書いていないので、所有の行が無くても世代が違っても、監査と冪等の記録は残す。
-                if (projected)
-                    await lifecycle.EnsureOwnershipHeldAsync(uow, persist.ExecutionId, ctInner).ConfigureAwait(false);
-
-                if (projected && persist.EngineStillLoaded)
+                // 次の待機か Fork に着いた側が、先に保存して Engine を降ろしていた。その保存を正とし、状態は書き直さない。
+                if (result is ExecutionProgressResult.NotLoaded)
                 {
-                    if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(
-                            persist.ExecutionId,
-                            persist.PubStatus,
-                            persist.PubGraphJson,
-                            ctInner)
-                        .ConfigureAwait(false))
-                    {
-                        await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
-                                uow,
-                                persist.ExecutionId,
-                                persist.PubStatus,
-                                persist.GraphSource,
-                                ctInner)
-                            .ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await lifecycle.UpsertRuntimeCheckpointAsync(
-                                uow,
-                                persist.EngineId,
-                                persist.ExecutionId,
-                                ctInner)
-                            .ConfigureAwait(false);
-                    }
+                    await progressRecorder.EnsureResumeSavedAsync(uow, request.ExecutionId, request.NodeId, ctInner)
+                        .ConfigureAwait(false);
                 }
 
                 await eventStore
                     .AppendAsync(
                         uow,
-                        persist.ExecutionId,
+                        request.ExecutionId,
                         EventStoreEventType.EventPublished,
-                        persist.PublishedPayload,
-                        persist.AuditOrigin,
+                        request.PublishedPayload,
+                        request.AuditOrigin,
                         ctInner)
                     .ConfigureAwait(false);
 
-                if (persist.DedupKey is { } saveKey)
+                if (request.DedupKey is { } saveKey)
                 {
                     var now = DateTime.UtcNow;
                     await dedup.SaveAsync(
@@ -603,9 +513,9 @@ internal sealed class ExecutionWaitEventService(
                 var nowUtc = DateTime.UtcNow;
                 await eventDeliveryDedup.TryUpdateStatusAsync(
                     uow,
-                    persist.TenantId,
-                    persist.ExecutionId,
-                    persist.ClientEventId,
+                    request.TenantId,
+                    request.ExecutionId,
+                    request.ClientEventId,
                     new EventDeliveryDedupStatusUpdate(
                         EventDeliveryDedupStatuses.Applied,
                         nowUtc,
@@ -614,40 +524,6 @@ internal sealed class ExecutionWaitEventService(
                     ctInner).ConfigureAwait(false);
             },
             ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Wait Resume 後の投影断面を Engine または DB（Unload 済み）から解決する。
-    /// </summary>
-    /// <returns>
-    /// Engine がメモリ上に残っているとき <c>engineStillLoaded</c> は true。
-    /// </returns>
-    private async Task<(bool EngineStillLoaded, string Status, string GraphJson)>
-        ResolveProjectionAfterWaitResumeAsync(Guid executionId, CancellationToken ct)
-    {
-        var (projectedStatus, projectedGraphJson) = projection.BuildProjectionFromEngineForQueue(executionId);
-        if (projectedStatus is not null && projectedGraphJson is not null)
-        {
-            return (true, projectedStatus, projectedGraphJson);
-        }
-
-        var unloadedSnapshot = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt),
-                ct)
-            .ConfigureAwait(false);
-        var unloadedRow = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => executions.GetByExecutionIdAsync(uow, executionId, innerCt),
-                ct)
-            .ConfigureAwait(false);
-        if (unloadedSnapshot is null
-            || unloadedRow is null
-            || string.IsNullOrWhiteSpace(unloadedSnapshot.GraphJson))
-        {
-            throw new InvalidOperationException(
-                $"Cannot project execution '{executionId:D}': engine snapshot is missing after Resume unload.");
-        }
-
-        return (false, unloadedRow.Status, unloadedSnapshot.GraphJson);
     }
 
     /// <summary>

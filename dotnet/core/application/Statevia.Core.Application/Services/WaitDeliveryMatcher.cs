@@ -48,8 +48,8 @@ internal sealed record WaitDeliveryMatch(
 /// イベント名は前後の空白を落として大文字・小文字を区別しない（route table の比較と同じ）。
 /// イベント送信は、アクティブな待機がちょうど 1 つで、許可イベントがちょうど 1 つで、名前が一致するときだけ照合する
 /// （<c>wait-cancel.md</c> の互換シムの表）。</para>
-/// <para>渡す待機の行は、受け付けでは永続化した待機（<c>execution_waits</c>）、Worker では checkpoint から載せた実行グラフから
-/// 取り出した待機（<c>ExecutionOperationalProjectionSync.ListActiveDurableWaits</c>）。どちらも許可イベントのある待機だけが入る。</para>
+/// <para>渡す待機の行は、受け付けでは永続化した待機（<c>execution_waits</c>）、Worker では checkpoint から載せた Engine の待機
+///（<see cref="CheckpointWaitRows"/>）。どちらも許可イベントのある待機だけが入る。</para>
 /// </remarks>
 internal static class WaitDeliveryMatcher
 {

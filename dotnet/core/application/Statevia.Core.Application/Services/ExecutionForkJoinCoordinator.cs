@@ -15,10 +15,11 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executions">executions / snapshot 永続化。</param>
 /// <param name="checkpointStore">runtime checkpoint。</param>
 /// <param name="executor">トランザクション実行。</param>
-/// <param name="lifecycle">checkpoint upsert。</param>
 /// <param name="engineSession">Engine Load / hydrate。</param>
 /// <param name="projection">投影オーケストレータ。</param>
-/// <param name="checkpoints">checkpoint 寿命・破棄。</param>
+/// <param name="progressRecorder">合流を適用した後の、親の実行の記録。</param>
+/// <param name="terminalRecorder">合流の失敗で親を終端にする記録。</param>
+/// <param name="checkpointProjector">Checkpoint の行を消す前の、グラフへの反映。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="terminalWriteGuard">親を終端にする前の確かめ。</param>
 /// <param name="ownership">Worker 所有トラッカー（親の所有の世代を控える）。</param>
@@ -32,10 +33,11 @@ internal sealed class ExecutionForkJoinCoordinator(
     IExecutionRepository executions,
     IExecutionCheckpointStore checkpointStore,
     ICoreTransactionExecutor executor,
-    ExecutionLifecycleCommandService lifecycle,
     ExecutionEngineSession engineSession,
     ExecutionProjectionOrchestrator projection,
-    ExecutionCheckpointService checkpoints,
+    ExecutionProgressRecorder progressRecorder,
+    ExecutionTerminalRecorder terminalRecorder,
+    ExecutionCheckpointProjector checkpointProjector,
     ILogger<ExecutionForkJoinCoordinator> logger,
     ExecutionTerminalWriteGuard terminalWriteGuard,
     ExecutionOwnershipTracker ownership,
@@ -255,7 +257,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         }
     }
 
-    /// <summary>Join 失敗／キャンセルを親投影へ伝播し、未終端（Running）の兄弟の子実行を取り消す。</summary>
+    /// <summary>Join 失敗／キャンセルで親を終端にし、未終端（Running）の兄弟の子実行を取り消す。</summary>
     /// <remarks>
     /// <para>兄弟の取り消しは親 Cancel と同じカスケード（Cancel work item の enqueue）を使う。取り消された兄弟の終端通知で
     /// 親の Join が再評価されても、親は既に終端なので <see cref="HandleChildCompletedResumeAsync"/> の入口で何もしない。</para>
@@ -266,7 +268,8 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// 終端は失敗か取り消しなので、output・states・vars は渡さない。分岐の子でなければ通知は何もしない。</para>
     /// <para>親を終端にする前に、親の行をロックして終端の前の確かめをする（<see cref="ExecutionTerminalWriteGuard.TryLockForTerminalWriteAsync"/>）。
     /// 既に終端なら状態も通知も変えない。所有を失っていれば例外になり、何も書かない。
-    /// 状態は <see cref="ExecutionProjectionOrchestrator.WriteProjectionAsync"/> で書き、親の待機と実行カーソルも終端に合わせて消す。</para>
+    /// 親の待機も終端に合わせて消す。</para>
+    /// <para>グラフは、読んだものを書き戻さない（読んだ後に進んだグラフを戻さないため）。まだ反映していない Checkpoint があるときだけ、それを反映する。</para>
     /// </remarks>
     /// <param name="childCoordinator">兄弟の取り消しと、外側の親への通知に使う Fork 子協調。</param>
     /// <param name="parentExecutionId">親 execution。</param>
@@ -288,13 +291,10 @@ internal sealed class ExecutionForkJoinCoordinator(
             .CascadeCancelToRunningChildrenAsync(parentExecutionId, ct)
             .ConfigureAwait(false);
 
-        var snapshot = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => executions.GetSnapshotByExecutionIdAsync(uow, parentExecutionId, innerCt),
-                ct)
-            .ConfigureAwait(false);
-        var graphJson = snapshot?.GraphJson ?? """{"nodes":[],"edges":[]}""";
         var ownerGeneration = ownership.GetGenerationOrNull(parentExecutionId);
 
+        // Checkpoint を消すと、追いつきがグラフを直せない。反映していない保存があれば、消す前に反映する。
+        await checkpointProjector.ProjectBeforeDiscardAsync(parentExecutionId, ct).ConfigureAwait(false);
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
@@ -305,24 +305,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                         return;
                     }
 
-                    await projection.WriteProjectionAsync(
-                            uow,
-                            parentExecutionId,
-                            tenantId,
-                            failureStatus,
-                            graphJson,
-                            source: null,
-                            nodeIdToClear: null,
-                            innerCt)
-                        .ConfigureAwait(false);
-
-                    await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
-                            uow,
-                            parentExecutionId,
-                            failureStatus,
-                            source: null,
-                            innerCt)
-                        .ConfigureAwait(false);
+                    await terminalRecorder.RecordStatusAsync(uow, parentExecutionId, failureStatus, innerCt).ConfigureAwait(false);
+                    await checkpointStore.DeleteAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false);
 
                     await childCoordinator
                         .NotifyChildTerminalAsync(
@@ -341,7 +325,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         engine.Unload(parentExecutionId.ToString());
     }
 
-    /// <summary>Join 充足時に親 Engine で物理 Join を完了し投影を更新する。</summary>
+    /// <summary>Join 充足時に親 Engine で物理 Join を完了し、実行の記録を書いて投影を積む。</summary>
     private async Task CompleteParentPhysicalJoinAsync(
         Guid parentExecutionId,
         ExecutionRow execution,
@@ -364,7 +348,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 .ToList();
         }
 
-        lifecycle.EnsureSessionStillOwned(parentExecutionId, graphSource);
+        ownership.EnsureSessionStillOwned(parentExecutionId, graphSource);
         engine.CompletePhysicalJoin(
             engineId,
             evaluation.JoinState,
@@ -377,11 +361,24 @@ internal sealed class ExecutionForkJoinCoordinator(
             evaluation.JoinState,
             ct).ConfigureAwait(false);
 
-        // Join 直後に Wait へ進むと SuspendHandler が PersistCheckpointAndUnload する。
-        // Unload 後は GetSnapshot が null になり得る。checkpoint に Wait / 終端が進んでいれば冪等完了。
+        ExecutionProgressResult result;
+        using (await ExecutionCheckpointService.EnterSaveGateAsync(parentExecutionId, ct).ConfigureAwait(false))
+        {
+            // 合流の間に親の終端がコミットされたら、何も書かない。待機に着いていれば休止として保存する。
+            result = await executor.ExecuteReadCommittedAsync(
+                    (uow, innerCt) => progressRecorder.RecordFromEngineAsync(
+                        uow,
+                        parentExecutionId,
+                        graphSource,
+                        resolvedWaitNodeId: null,
+                        innerCt),
+                    ct)
+                .ConfigureAwait(false);
+        }
+
+        // Join 直後に Wait へ進むと、待機に着いた側が先に保存して Unload することがある。checkpoint に Wait / 終端が進んでいれば冪等完了。
         // Join が startedJoins 等で無動作のまま Unload された場合は再試行する。
-        var (status, graphJson) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
-        if (status is null || graphJson is null)
+        if (result is ExecutionProgressResult.NotLoaded)
         {
             if (!await HasPhysicalJoinProgressAfterUnloadAsync(parentExecutionId, ct).ConfigureAwait(false))
             {
@@ -397,57 +394,6 @@ internal sealed class ExecutionForkJoinCoordinator(
                 execution.TenantId);
             return;
         }
-
-        await executor.ExecuteReadCommittedAsync(
-                async (uow, innerCt) =>
-                {
-                    // Settlement 待機後〜tx 開始前に Wait Persist が進んでいることがあるので直前に再取得。
-                    var (freshStatus, freshGraph) = projection.BuildProjectionFromEngineForQueue(parentExecutionId);
-                    var writeStatus = freshStatus ?? status;
-                    var writeGraph = freshGraph ?? graphJson;
-
-                    // 合流の間に親の終端がコミットされたら、何も書かない。終端を書くときは、所有を書く前に確かめる。
-                    if (!await projection.WriteProgressOrTerminalAsync(
-                                uow,
-                                parentExecutionId,
-                                execution.TenantId,
-                                writeStatus,
-                                writeGraph,
-                                graphSource,
-                                nodeIdToClear: null,
-                                innerCt)
-                            .ConfigureAwait(false))
-                    {
-                        return;
-                    }
-
-                    await lifecycle.EnsureOwnershipHeldAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false);
-
-                    if (await checkpoints.ShouldDiscardRuntimeCheckpointAsync(
-                                parentExecutionId,
-                                writeStatus,
-                                writeGraph,
-                                innerCt)
-                            .ConfigureAwait(false))
-                    {
-                        // 待機が残っていないのに所有を手放していたら、この後の終端を記録できない。
-                        lifecycle.EnsureSessionStillOwned(parentExecutionId, graphSource);
-                        await checkpoints.DiscardOrRefreshRuntimeCheckpointAsync(
-                                uow,
-                                parentExecutionId,
-                                writeStatus,
-                                graphSource,
-                                innerCt)
-                            .ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await lifecycle.UpsertRuntimeCheckpointAsync(uow, engineId, parentExecutionId, innerCt)
-                            .ConfigureAwait(false);
-                    }
-                },
-                ct)
-            .ConfigureAwait(false);
 
         await projection.EnqueueAsync(parentExecutionId, ct).ConfigureAwait(false);
     }

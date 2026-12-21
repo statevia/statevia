@@ -194,9 +194,5 @@ internal sealed class ExecutionService(
 
     /// <inheritdoc />
     public Task UpdateProjectionAsync(Guid executionId, CancellationToken ct) =>
-        projection.UpdateProjectionAsync(
-            executionId,
-            checkpoints.ShouldDiscardRuntimeCheckpointAsync,
-            lifecycle.UpsertRuntimeCheckpointAsync,
-            ct);
+        projection.UpdateProjectionAsync(executionId, ct);
 }
