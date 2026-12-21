@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.14.1 |
+| Version | 1.15.0 |
 | 更新日 | 2026-12-21 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.15.0（2026-12-21）**: 待機・再開・recovery・合流の記録から、グラフの書き込みを外した。グラフの書き込みが失敗しても、実行の状態・待機・checkpoint は残り、実行は進む。待機は checkpoint から作る。`Running` の実行の checkpoint は消さない。再開とキャンセルの前に、投影を待つのをやめた。
 
 **Version 1.14.1（2026-12-21）**: 失敗などで Engine に残った実行は、同じ Worker が次の世代で取り直したときだけ続きに使い、そうでなければ降ろして、保存済みの checkpoint から載せ直すようにした。
 
@@ -104,7 +106,9 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 ## Wait と cursor
 
-`execution_cursors` と `execution_waits`（EventWait の durable wait）は、executions 更新と**同一トランザクション**で同期します。cursor は投影キューと checkpoint 永続化が重なっても PK の原子 upsert で 1 行に収束します。read-model の GET は cursor に依存せず、グラフスナップショットを正とします。
+`execution_waits`（EventWait の durable wait）は、実行の状態・checkpoint と**同一トランザクション**で書きます。中身は checkpoint の待機から作り、グラフからは作りません。待機に着いたとき、待機がある間のノードの完了、再開・recovery・合流の記録で書き、再開した待機と終端の実行の待機は消します。
+
+グラフ（`execution_graph_snapshots`）は表示用の投影で、このトランザクションには入れません。コミットの後に投影が書くので、待機に着いた直後や再開した直後は、画面のグラフが実行の状態より少し遅れることがあります。グラフの書き込みが失敗し続けても、待機・再開・分岐・合流は進み、実行は終端になります。グラフを実行の記録と一緒に書くのは、開始の最初のグラフ（開始の work item を取り直したときに、開始済みかを見分けるため）と、checkpoint の無い実行を終端にするとき（開始前の Cancel、開始できなかった実行、中断）だけです。
 
 `execution_work_items` の kind は **Start / Resume / Cancel** です（Delay 期限も `Resume` + `mode=event`）。複数の API プロセスは PostgreSQL の `FOR UPDATE SKIP LOCKED` により同一項目を同時処理しません。未完了 item が無い Claim は EXISTS のみで、空の UPDATE トランザクションは開きません。1 ワーカープロセスは `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで Start / Resume を同時処理し、Cancel は独立ループです。同一プロセスが Engine に載荷済みなら Cancel は先に Engine `CancelAsync`（Action CT と次遷移抑制）を呼び、その後 AwaitLoad を IRQ します。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長します。非 Wait Running が無い無進捗が `NoProgressTimeout` を超えると Unload し work item を Complete します（実行行は当面 Running）。保存版の Restore 不能など直らない失敗は Release せず Complete し、未載荷の Start / Resume なら投影を `Failed` にします。未分類例外は `MaxAttempts`（既定 20）で止めます。ただし **開始済み Resume**（非空 graph または正当な runtime checkpoint）の未分類上限は投影を `Failed` にせず checkpoint を残し、既存の `restartLost` を立てます。所有獲得失敗は上限に含めず、claim で増えた `attempts` を戻して Release します。所有を取る前の例外（テナントの解決や所有の獲得での DB の障害など）も同じく上限に含めず、実行を `Failed` にも `restartLost` にもせずに戻します（ログ `70019`）。回数の上限は無く、5 秒ごとに試し直し、そのたびにログ `70019` が出ます。毎回同じ例外になる場合（DB の障害ではなくデータの不整合など）は止まらないので、同じ work item の `70019` が続くときは原因を調べてください。`Failed` や `restartLost` を書けるのは、所有を持つ Worker だけです。投影キューは現状グローバル直列です。
 
@@ -114,7 +118,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - **延長・checkpoint の保存・解除**: 手元の世代と DB の世代が一致するときだけ書く。一致しなければ何も書かず、失敗として返す
 - **recovery**: `ExecutionOwnershipRecoveryHostedService` が、lease の切れた所有を `FOR UPDATE SKIP LOCKED` で取り、同じ文で所有者を外して世代を 1 上げ、`Resume mode=recovery` を enqueue します（Wait イベントは消費しない）
 
-ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の状態・グラフ・投影を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき、`restartLost` を立てるとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。これらの経路では、所有を持ち続けている間に世代が変わっても、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。Engine に載っている実行の Cancel と、Worker が見つけた終端の記録も、書き込みのトランザクションの最初に、実行の行と所有の行をこの順でロックして確かめます。
+ハートビートが失敗した Worker はローカル実行を即停止します。所有中の Worker が実行の記録（実行の状態・待機・checkpoint）を書く経路（Wait・物理 Join での保存、キュー済みの開始、合流した親の更新、recovery の復元、待機の再開・イベント送信の適用、開始前の実行を `Cancelled` か `Failed` にするとき、`restartLost` を立てるとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき）は、同じトランザクションの中で、コミットの前に世代を確かめて所有の行をロックします。世代が変わっていれば（ほかの Worker が引き継いだ後なら）トランザクションをまるごと戻し、ローカル実行を捨てて work item を試行回数に数えずに戻します（ログ `70016`）。これらの経路では、所有を持ち続けている間に世代が変わっても、引き継いだ Worker の記録が元の Worker の書き込みで上書きされることはありません。Engine に載っている実行の Cancel と、Worker が見つけた終端の記録も、書き込みのトランザクションの最初に、実行の行と所有の行をこの順でロックして確かめます。
 
 - Worker の Cancel は、処理の入口で所有の世代を控えます。所有が無ければ、子への Cancel の連鎖も Engine の変更もせずに、work item を試行回数に数えずに戻します（ログ `70016`）。
 - 実行が終端でなく世代が一致すれば、終端を書きます。終端でないのに世代が違うか、所有の行が無ければ、所有を失ったものとして何も書きません。
@@ -125,7 +129,8 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 - 終端の記録は、実行の状態、待機の削除、終端の checkpoint、親への通知を、1 つのトランザクションで書きます。グラフは書きません。記録が済んだら Engine から降ろし、終端の checkpoint からの投影をキューに積みます。投影は、最後のグラフを書いたトランザクションで checkpoint の行を消します。その前にプロセスが止まっても、追いつきが仕上げます。
 - Cancel を記録した後に、動いていた Action のノードが終わることがあります。Worker は、所有を手放す前に、動いているノードと、取り消しで閉じている途中の待機が終わるのを最長 3 秒待ち、終端の checkpoint を取り直して、その結果も最後のグラフに残します。取り消しに応じない Action が 3 秒を過ぎても動いていれば、結果が分からないので、そのノードは未完了のまま残ります（ログ `30035`）。同じ所有の間に別の経路が違う終端（合流の失敗の `Failed` など）を書いていたら、取り直さず、先に書かれた終端とグラフを残します。
 - 失敗などで所有を手放した後も Engine に残った実行は、同じ Worker がすぐ次の世代で取り直したときだけ続きに使います。間に別の所有が入っていれば降ろし、保存済みの checkpoint から載せ直します（ログ `30037`）。取り直されないまま 10 分を過ぎたものは、Worker が 1 分ごとの掃除で降ろします。残っている間に待機に着いたときは、手放したときの世代のままなら保存し、別の所有が入っていれば何も書かずに降ろします。途中の進みは投影しません。
-- 投影キューからの投影の更新が所有を失っていたときは、失敗に数えずに終えます（ログ `70408`）。Engine と所有の後始末は、その実行の処理枠に任せます。
+- 待機の再開を適用した後、次の待機や Fork に着いた側が先に保存して Engine を降ろしていれば、その保存を正とし、状態は書き直しません。降りた Engine の保存済みの checkpoint や、まだ動いている Engine が、再開した待機を未完了のまま持っていれば、再開の結果はどこにも残っていないので、適用済みとは記録せず、保存済みの断面からやり直します（ログ `30040`）。
+- 合流の失敗と、Fork の展開の上限で親を終端にするときは、読んだグラフを書き戻しません。まだグラフに反映していない checkpoint があれば、終端を書く前に反映します。反映に失敗しても、ログ（`30039`）に残して終端にします。このときグラフは古いまま残ります。
 
 開始前の Cancel では、同じトランザクションで、実行が終端でないことと、正当な runtime checkpoint が無いことも確かめ直します。開始前でなくなっていれば何も書かず、終端ならその扱いに、動いていれば Engine に載せてから行う Cancel に進みます（ログ `30030`）。
 
@@ -135,15 +140,14 @@ DelayWait 期限は `DelayWaitSchedulerHostedService` が `FOR UPDATE SKIP LOCKE
 
 ## runtime checkpoint 寿命表
 
-内容の保持理由は次の 2 つのみ（Application: `RuntimeCheckpointRetainReasons`）。
+内容を保存するのは、次のどちらかのときだけです（Application: `ExecutionProgressRecorder.IsPausePointAsync`）。
 
-| 保持理由 | 意味 |
+| 保存する理由 | 意味 |
 | --- | --- |
-| `PendingWaits` | グラフ上に Engine durable Wait がある |
+| `PendingWaits` | Engine に未完了の durable Wait がある |
 | `PendingPhysicalJoin` | 親に未終端の物理分岐（`execution_branches.status=Running`）がある |
 
-- **内容破棄候補**: 実行が終端で最後のグラフを書き終えた、または Running かつ上記理由が空。
-- **OwnedLease（Worker 所有）は同列にしない**。行を消すのは、実行が終端のときの次の 3 つだけで、どれも Engine の今の状態では決めない。(1) 終端のグラフを checkpoint から書いた投影（持ち主がいなくて、読んだ後に保存し直されていないとき）。(2) 終端の実行の所有を手放すとき（世代が一致し、中身を保存していないとき。所有の獲得が作った空の行を残さないため）。(3) Engine の終端ではない終端（開始前の Cancel、開始できなかった実行、中断、合流の失敗、展開の上限）を、グラフごと書いたトランザクション。終端の実行に残る行は、必ず終端の checkpoint になる。Running かつ所有中は lease 用 seed 行を残し、runtime JSON は refresh しない。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
+- **OwnedLease（Worker 所有）は同列にしない**。行を消すのは、実行が終端のときの次の 3 つだけで、どれも Engine の今の状態では決めない。(1) 終端のグラフを checkpoint から書いた投影（持ち主がいなくて、読んだ後に保存し直されていないとき）。(2) 終端の実行の所有を手放すとき（世代が一致し、中身を保存していないとき。所有の獲得が作った空の行を残さないため）。(3) Engine の終端ではない終端（開始前の Cancel、開始できなかった実行、中断、合流の失敗、展開の上限）を書いたトランザクション。終端の実行に残る行は、必ず終端の checkpoint になる。`Running` の間は行を消さない。行は所有の情報も持つので、消えると、所有を失ったのと見分けられないため。待機から再開した後は、次に保存するまで前の断面のまま残る（途中で止まったら、その待機から進め直す）。durable Wait / 物理 Join が無いステップ完了では KeepLoaded の checkpoint 書き込みを省略する。
 
 Hosted Fork の詳細は [fork-join.md](../specifications/execution/fork-join.md)。
 

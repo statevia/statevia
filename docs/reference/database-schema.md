@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.35 |
-| 更新日 | 2026-12-20 |
+| Version | 1.36 |
+| 更新日 | 2026-12-21 |
+
+**Version 1.36（2026-12-21）**: `execution_waits` を Checkpoint の待機から作るようにした。`execution_cursors` への書き込みをやめた。終端でない実行の `execution_runtime_checkpoints` の行は消さない。列は変えていない。
 
 **Version 1.35（2026-12-20）**: `execution_graph_snapshots.projected_seq`・`owner_generation` を書くようにした。列は変えていない。
 
@@ -103,7 +105,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | executions | ExecutionSpace | 実行インスタンスの projection（状態・版固定・キャンセル要求） |
 | event_store | ExecutionSpace | イベントソース（append-only、execution 単位で seq 付与） |
 | execution_graph_snapshots | ExecutionSpace | 実行グラフのスナップショット（projection） |
-| execution_cursors | ExecutionSpace | 現在位置の operational projection（read-model 正本外） |
+| execution_cursors | ExecutionSpace | 現在位置の operational projection（read-model 正本外）。新しい行は書かない |
 | execution_waits | ExecutionSpace | durable wait（EventWait / CallbackWait / DelayWait）の永続化 |
 | execution_wait_subscriptions | ExecutionSpace | Wait の subscribe 購読行（topic / correlation 厳密一致） |
 | execution_branches | ExecutionSpace | Fork 物理子の親子リンク正本（親 Join 集約用） |
@@ -139,7 +141,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | `executions.definition_version_id` | 開始時に固定した版（execution correctness） |
 | `event_store` / `execution_graph_snapshots` | 実行履歴・グラフの durable 正（既存方針） |
 | `execution_cursors` | **operational projection**（分散スケジューラ向け現在位置。GET 正本ではない） |
-| `execution_waits` | **durable wait** のみ（初版: EventWait） |
+| `execution_waits` | **durable wait** のみ（初版: EventWait）。実行の記録。Checkpoint の待機から作る |
 
 ### 1.2 Platform テーブルと QueryFilter
 
@@ -381,7 +383,7 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 
 **インデックス:** `lease_until`（期限切れ所有スキャン）。ステップ完了・heartbeat 更新は `owner_generation` 一致条件付き。
 
-**行の寿命:** 終端になった実行の行には、最後のグラフを作るための終端の Checkpoint が残り、投影がグラフを書いた同じトランザクションで消す。開始前の Cancel や合流の失敗のように、グラフごと終端を書くトランザクションは、その場で消す。終端の実行の work item が所有を取って何もせずに手放すときも、世代が一致し、中身を保存していない行（連番 0）なら消す。終端でない実行で所有を手放すときは、`owner_worker_id` と `lease_until` だけを NULL にして行を残す。
+**行の寿命:** 終端になった実行の行には、最後のグラフを作るための終端の Checkpoint が残り、投影がグラフを書いた同じトランザクションで消す。開始前の Cancel や合流の失敗のように、Engine の終端を通らずに終端を書くトランザクションは、その場で消す。終端でない実行の行は消さない。終端の実行の work item が所有を取って何もせずに手放すときも、世代が一致し、中身を保存していない行（連番 0）なら消す。終端でない実行で所有を手放すときは、`owner_worker_id` と `lease_until` だけを NULL にして行を残す。
 
 ### 2.10.3 execution_work_items
 
