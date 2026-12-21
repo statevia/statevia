@@ -18,6 +18,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="projection">投影オーケストレータ。</param>
 /// <param name="checkpoints">checkpoint 寿命・Persist+Unload。</param>
 /// <param name="terminalRecorder">終端の記録と仕上げ。</param>
+/// <param name="leftoverEngines">所有を手放した後に残った Engine の後始末。</param>
 /// <param name="logger">構造化ログ。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
@@ -31,6 +32,7 @@ internal sealed class ExecutionOwnershipService(
     ExecutionProjectionOrchestrator projection,
     ExecutionCheckpointService checkpoints,
     ExecutionTerminalRecorder terminalRecorder,
+    LeftoverEngineCleaner leftoverEngines,
     ILogger<ExecutionOwnershipService> logger)
 {
     /// <summary>Worker が 1 Load を待つときのポーリング間隔。</summary>
@@ -60,6 +62,8 @@ internal sealed class ExecutionOwnershipService(
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaseDuration, TimeSpan.Zero);
 
+        // 残った Engine の保存の途中で世代を上げると、その保存が捨てられる。終わるのを待ってから獲得する。
+        using var saveGate = await ExecutionCheckpointService.EnterSaveGateAsync(executionId, ct).ConfigureAwait(false);
         var leaseUntil = DateTime.UtcNow.Add(leaseDuration);
         var acquired = await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
@@ -85,7 +89,10 @@ internal sealed class ExecutionOwnershipService(
         if (acquired is null)
             return null;
 
+        // 続きに使えない Engine は、新しい世代を登録する前に降ろす。後だと、古い断面が新しい世代の扱いで保存されうる。
+        leftoverEngines.UnloadUnlessContinuous(executionId, acquired.OwnerGeneration);
         ownership.Set(executionId, workerId, acquired.OwnerGeneration, acquired.CheckpointSeq);
+        _ = ownership.TakeLeftoverEngineGeneration(executionId);
         return acquired.OwnerGeneration;
     }
 
@@ -135,9 +142,10 @@ internal sealed class ExecutionOwnershipService(
             return;
         }
 
+        var released = false;
         try
         {
-            await executor.ExecuteReadCommittedAsync(
+            released = await executor.ExecuteReadCommittedAsync(
                 (uow, innerCt) => checkpointStore.TryClearOwnershipAsync(
                     uow,
                     executionId,
@@ -147,8 +155,27 @@ internal sealed class ExecutionOwnershipService(
         }
         finally
         {
-            ownership.TryClear(executionId, generation);
+            ReleaseLocalSession(executionId, generation, released);
         }
+    }
+
+    /// <summary>このプロセスの所有の登録を消し、載ったままの Engine を残すか降ろすかを決める。</summary>
+    /// <remarks>
+    /// 自分の世代のまま DB の所有を手放せたら、Engine を残す。この Worker がすぐ取り直したときに続きに使える。
+    /// 手放せなかったら、別の所有が入ったか、手放せたか分からないので降ろす。
+    /// </remarks>
+    private void ReleaseLocalSession(Guid executionId, long ownerGeneration, bool released)
+    {
+        var engineId = executionId.ToString();
+        var loaded = engine.GetSnapshot(engineId) is not null;
+        if (loaded && released)
+        {
+            ownership.ClearLeavingEngine(executionId, ownerGeneration, DateTime.UtcNow);
+            return;
+        }
+
+        if (ownership.TryClear(executionId, ownerGeneration) && loaded)
+            engine.Unload(engineId);
     }
 
     /// <summary>
@@ -198,6 +225,7 @@ internal sealed class ExecutionOwnershipService(
     public Task AbandonLocalOwnedSessionAsync(Guid executionId)
     {
         ownership.Clear(executionId);
+        _ = ownership.TakeLeftoverEngineGeneration(executionId);
         var engineId = executionId.ToString();
         try
         {

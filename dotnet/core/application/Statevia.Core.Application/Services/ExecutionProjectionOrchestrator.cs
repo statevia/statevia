@@ -224,6 +224,7 @@ internal sealed class ExecutionProjectionOrchestrator(
     /// <remarks>
     /// Engine が終端に着いていれば何もしない。終端は、所有を持つ Worker のセッションが記録し（<see cref="ExecutionTerminalRecorder"/>）、
     /// Engine を降ろした後に、保存した終端の Checkpoint からの投影を積む。親への通知も終端の記録が行う。
+    /// 所有を手放した後に残った Engine の進みも投影しない。ほかの Worker が引き継いでいれば、待機とグラフを古い内容で上書きするため。
     /// </remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="shouldDiscardRuntimeCheckpointAsync">checkpoint 破棄候補判定。</param>
@@ -239,9 +240,11 @@ internal sealed class ExecutionProjectionOrchestrator(
         ArgumentNullException.ThrowIfNull(shouldDiscardRuntimeCheckpointAsync);
         ArgumentNullException.ThrowIfNull(upsertRuntimeCheckpointAsync);
 
+        // 出どころを控える前に判定する。後だと、その間に取り直されたときに、古いグラフを条件なしで書く。
+        var isLeftover = ownership.IsLeftoverEngine(executionId);
         var graphSource = GetGraphSourceOrNull(executionId);
         var (status, graphJson) = BuildProjectionFromEngineForQueue(executionId);
-        if (status is null || graphJson is null)
+        if (isLeftover || status is null || graphJson is null)
         {
             await checkpointProjector.ProjectAsync(executionId, ct).ConfigureAwait(false);
             return;

@@ -135,6 +135,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 // 合流済みかは、投影ではなく Checkpoint から載せた Engine のグラフで判定する（child.completed 再送の冪等）。
                 // 投影は合流の後の Action が終わる前に合流済みになるが、Checkpoint は合流の前の断面のまま残る。
                 // 投影で判定すると、合流の後に止まった Worker を引き継いだときに何もせず終え、実行が取り残される。
+                ownership.MarkJoining(parentExecutionId, forkNodeId);
                 await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(parentExecutionId, execution, ct)
                     .ConfigureAwait(false);
                 if (IsPhysicalJoinAlreadyCompleted(

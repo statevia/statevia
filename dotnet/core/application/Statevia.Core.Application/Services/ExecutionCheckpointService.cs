@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
-using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace Statevia.Core.Application.Services;
@@ -11,7 +10,7 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para><see cref="ExecutionService"/> Facade から委譲される。HTTP / Worker 契約は変更しない。</para>
-/// <para>同一実行の Persist+Unload は <c>PersistUnloadGates</c> で直列化し、古い Fork Unload の上書きを防ぐ。</para>
+/// <para>同一実行の Persist+Unload は <see cref="PerExecutionGate"/> で直列化し、古い Fork Unload の上書きを防ぐ。</para>
 /// <para>寿命表に基づく破棄判定もここに集約し、投影 / Wait Resume からフックとして利用する。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
@@ -36,11 +35,19 @@ internal sealed class ExecutionCheckpointService(
     ILogger<ExecutionCheckpointService> logger,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
-    /// <summary>
-    /// 同一実行の <see cref="PersistCheckpointAndUnloadCoreAsync"/> を直列化し、
-    /// 古い Fork Unload が新しい Wait 断面を上書きしないようにする。
-    /// </summary>
-    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> PersistUnloadGates = new();
+    /// <summary>同じ実行の「保存して降ろす」処理と、所有の獲得を 1 つずつに並べるゲート。</summary>
+    /// <remarks>
+    /// 古い Fork 展開の断面で、新しい待機の断面を上書きしない。
+    /// 保存の途中で同じ Worker が所有を取り直すと、世代が合わずに保存が捨てられ、やり直されないので、獲得もこのゲートの中で行う。
+    /// </remarks>
+    private static readonly PerExecutionGate SaveGate = new();
+
+    /// <summary>保存して降ろす処理と重ならないように、所有の獲得の前に入る。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>破棄するとゲートから抜ける。</returns>
+    public static Task<IDisposable> EnterSaveGateAsync(Guid executionId, CancellationToken ct) =>
+        SaveGate.EnterAsync(executionId, ct);
 
     /// <summary>
     /// ステップ完了時に checkpoint を保存する（Unload しない）。
@@ -50,7 +57,7 @@ internal sealed class ExecutionCheckpointService(
     /// durable Wait も物理 Join も無いときは書かない。
     /// 短寿命の同一 claim 終端では seed lease 行以上の runtime JSON 往復を作らない。
     /// </para>
-    /// <para>Worker 所有中は世代付き upsert（fencing 失敗時はログのみ）。所有外は通常 upsert。</para>
+    /// <para>所有中と、所有を手放した後に残った Engine は、その世代が DB と一致するときだけ保存する（一致しなければログのみ）。どちらでもなければ通常 upsert。</para>
     /// <para>Engine ID が GUID でない、または export が null のときは no-op。</para>
     /// </remarks>
     /// <param name="engineExecutionId">Engine 辞書キー。</param>
@@ -65,6 +72,7 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
+        var engineGeneration = ownership.GetEngineGenerationOrNull(executionId);
         var checkpoint = engine.ExportCheckpoint(engineExecutionId);
         if (checkpoint is null)
             return;
@@ -89,7 +97,7 @@ internal sealed class ExecutionCheckpointService(
                 if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
                     return;
 
-                if (ownership.TryGet(executionId, out _, out var generation))
+                if (engineGeneration is { } generation)
                 {
                     var ok = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
                             uow,
@@ -266,40 +274,9 @@ internal sealed class ExecutionCheckpointService(
         string nodeId,
         CancellationToken ct)
     {
-        var gate = PersistUnloadGates.GetOrAdd(executionId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            await PersistCheckpointAndUnloadUnderGateAsync(engineExecutionId, executionId, nodeId, ct)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            gate.Release();
-            TryRemoveIdlePersistUnloadGate(executionId, gate);
-        }
-    }
-
-    /// <summary>
-    /// 待ちが無い Persist+Unload ゲートを辞書から除去し Dispose する。
-    /// </summary>
-    /// <remarks>
-    /// <see cref="ConcurrentDictionary{TKey,TValue}.TryRemove(KeyValuePair{TKey,TValue})"/> で
-    /// 値一致時のみ除去し、除去後に待ちがある場合は再登録して Dispose しない。
-    /// </remarks>
-    private static void TryRemoveIdlePersistUnloadGate(Guid executionId, SemaphoreSlim gate)
-    {
-        if (!PersistUnloadGates.TryRemove(new KeyValuePair<Guid, SemaphoreSlim>(executionId, gate)))
-            return;
-
-        // Release 後に他スレッドが同一ゲートを待ち始めた場合は戻して生きたままにする。
-        if (gate.CurrentCount != 1)
-        {
-            _ = PersistUnloadGates.TryAdd(executionId, gate);
-            return;
-        }
-
-        gate.Dispose();
+        using var gate = await SaveGate.EnterAsync(executionId, ct).ConfigureAwait(false);
+        await PersistCheckpointAndUnloadUnderGateAsync(engineExecutionId, executionId, nodeId, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>ゲート取得後の Persist + Unload 本体。</summary>
@@ -309,7 +286,15 @@ internal sealed class ExecutionCheckpointService(
         string nodeId,
         CancellationToken ct)
     {
+        // 合流のために親を載せ直すと、Fork 展開の通知がもう一度出る。子はもうそろっているので、待機として保存せず、所有も手放さない。
+        if (ownership.IsJoining(executionId, nodeId))
+        {
+            logger.SkipForkExpansionPersistWhileJoining(executionId, nodeId);
+            return;
+        }
+
         // 断面を取る前に控える（取った後だと、控えた値より古いグラフになり得る）。
+        var engineGeneration = ownership.GetEngineGenerationOrNull(executionId);
         var graphSource = projection.GetGraphSourceOrNull(executionId);
         var checkpoint = engine.ExportCheckpoint(engineExecutionId);
         if (checkpoint is null)
@@ -349,7 +334,7 @@ internal sealed class ExecutionCheckpointService(
 
         var json = JsonSerializer.Serialize(checkpoint, JsonSerializerProfiles.CamelCase);
         var updatedAt = DateTime.UtcNow;
-        var (fenceLost, skippedStalePersist, alreadyTerminal) = await PersistCheckpointDocumentUnderTransactionAsync(
+        var (fenceLost, skippedStalePersist, alreadyTerminal, keepsEngine) = await PersistCheckpointDocumentUnderTransactionAsync(
                 new CheckpointDocumentPersistRequest(
                     executionId,
                     nodeId,
@@ -358,7 +343,8 @@ internal sealed class ExecutionCheckpointService(
                     updatedAt,
                     status,
                     graphJson,
-                    graphSource),
+                    graphSource,
+                    engineGeneration),
                 ct)
             .ConfigureAwait(false);
 
@@ -378,17 +364,15 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
-        // 開始時の断面が空でも、書き込み中に Join と次 Wait が進む。
-        // Unload 直前にもう一度見て、進んでいればエンジンを残す。
-        // 欠落した Wait は後から足さない。世代不一致のときは他 Worker が正本なので破棄する。
-        if (!fenceLost && ShouldSkipForkExpansionUnloadAfterWrite(engineExecutionId, executionId, nodeId))
+        // 保存の間に Engine が先へ進んでいれば、所有も Engine も残す。世代不一致のときは他 Worker が正本なので破棄する。
+        if (!fenceLost && keepsEngine)
             return;
 
         // fencing 喪失時もローカル所有と Engine は必ず破棄する（docs/concepts/durability.md）。
         // DB の owner 列は触らない: TryUpsert 失敗は世代不一致＝他 Worker が正本のまま残すため。
         // メモリだけ Clear するのは「このプロセスが所有を主張しなくなる」ための意図的な非対称である。
         // 保存の間に同じ Worker の別の work item が所有を取り直していたら、所有も Engine もその処理のものなので触らない。
-        if (graphSource is not null && !ownership.TryClear(executionId, graphSource.OwnerGeneration))
+        if (engineGeneration is { } clearedGeneration && !ownership.TryClear(executionId, clearedGeneration))
         {
             logger.SkipUnloadOwnershipReacquired(executionId, nodeId);
             return;
@@ -417,7 +401,8 @@ internal sealed class ExecutionCheckpointService(
         DateTime UpdatedAt,
         string? Status,
         string? GraphJson,
-        ExecutionGraphSource? GraphSource);
+        ExecutionGraphSource? GraphSource,
+        long? EngineGeneration);
 
     /// <summary>
     /// 保存済みの checkpoint より進んでいない断面なら、保存を飛ばすことをログに残して <see langword="true"/> を返す。
@@ -487,18 +472,19 @@ internal sealed class ExecutionCheckpointService(
     /// Persist ゲート内トランザクション: 投影更新・checkpoint Upsert・所有クリア。
     /// </summary>
     /// <remarks>
-    /// 所有を持っているときは、実行の状態・グラフ・Operational Projection を書いた後に、世代付きの Checkpoint の保存をする。
+    /// 所有を持っているか、手放した後に残った Engine なら、実行の状態・グラフ・Operational Projection を書いた後に、世代付きの Checkpoint の保存をする。
     /// 0 行（所有を失った）なら <see cref="ExecutionOwnershipLostException"/> でトランザクション全体をロールバックし、fencing 喪失として返す。
     /// 所有を失った Worker が、新しい持ち主の進めた実行の記録を古い断面で上書きしないため。
     /// 所有の行のロックを書き込みの後に取るのは、投影の更新（<c>executions</c> → 所有の行）とロックの順序をそろえ、デッドロックを避けるためである。
     /// </remarks>
-    /// <returns>fencing 喪失、stale skip、実行が既に終端だったことの有無。後の 2 つでは何も書かない。</returns>
-    private async Task<(bool FenceLost, bool SkippedStalePersist, bool AlreadyTerminal)> PersistCheckpointDocumentUnderTransactionAsync(
+    /// <returns>fencing 喪失、stale skip、実行が既に終端だったことの有無（後の 2 つでは何も書かない）と、Engine が先へ進んでいたので所有を手放さなかったか。</returns>
+    private async Task<(bool FenceLost, bool SkippedStalePersist, bool AlreadyTerminal, bool KeepsEngine)> PersistCheckpointDocumentUnderTransactionAsync(
         CheckpointDocumentPersistRequest request,
         CancellationToken ct)
     {
         var skippedStalePersist = false;
         var alreadyTerminal = false;
+        var keepsEngine = false;
         bool fenceLost;
         try
         {
@@ -513,10 +499,9 @@ internal sealed class ExecutionCheckpointService(
                     if (skippedStalePersist)
                         return false;
 
-                    var owned = ownership.TryGet(request.ExecutionId, out _, out var generation);
                     await WriteCapturedProgressAsync(uow, request, innerCt).ConfigureAwait(false);
 
-                    if (owned)
+                    if (request.EngineGeneration is { } generation)
                     {
                         var upserted = await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
                                 uow,
@@ -534,10 +519,22 @@ internal sealed class ExecutionCheckpointService(
                             throw ExecutionOwnershipLostException.ForGeneration(request.ExecutionId, generation);
                         }
 
-                        await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)
-                            .ConfigureAwait(false);
+                        // Engine を残すなら、持ち主も残す。動いているのに持ち主がいないと、ほかの Worker が引き継げてしまう。
+                        keepsEngine = ShouldKeepEngine(request.ExecutionId, request.NodeId);
+                        if (!keepsEngine)
+                        {
+                            await checkpointStore.TryClearOwnershipAsync(uow, request.ExecutionId, generation, innerCt)
+                                .ConfigureAwait(false);
+                        }
+
                         return false;
                     }
+
+                    // どの世代の Engine か分からない断面で、ほかの持ち主の記録を上書きしない。
+                    var existing = await checkpointStore.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
+                        .ConfigureAwait(false);
+                    if (existing?.OwnerWorkerId is not null)
+                        throw ExecutionOwnershipLostException.ForGeneration(request.ExecutionId, existing.OwnerGeneration);
 
                     await checkpointStore.UpsertAsync(
                         uow,
@@ -549,19 +546,7 @@ internal sealed class ExecutionCheckpointService(
                             UpdatedAt = request.UpdatedAt
                         },
                         innerCt).ConfigureAwait(false);
-
-                    var existing = await checkpointStore.GetByExecutionIdAsync(uow, request.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (existing?.OwnerWorkerId is not null)
-                    {
-                        await checkpointStore.TryClearOwnershipAsync(
-                                uow,
-                                request.ExecutionId,
-                                existing.OwnerGeneration,
-                                innerCt)
-                            .ConfigureAwait(false);
-                    }
-
+                    keepsEngine = ShouldKeepEngine(request.ExecutionId, request.NodeId);
                     return false;
                 },
                 ct).ConfigureAwait(false);
@@ -571,26 +556,24 @@ internal sealed class ExecutionCheckpointService(
             fenceLost = true;
         }
 
-        return (fenceLost, skippedStalePersist, alreadyTerminal);
+        return (fenceLost, skippedStalePersist, alreadyTerminal, keepsEngine);
     }
 
     /// <summary>
-    /// DB 書き込み後の断面が Fork 展開より進んでいれば Unload しない。
+    /// 保存の間に Engine が Fork 展開より先へ進んだか、既に降ろされていて、Engine と所有を残すか。
     /// </summary>
     /// <remarks>
     /// 開始時の Export では空でも、トランザクション中に Join と次 Wait が進む。
     /// そのエンジンを破棄しない。既に Wait が無い Join 済み実行を decide まで進める修復はしない。
-    /// Export が null のときも Unload しない（既に破棄済み）。
+    /// Export が null のとき（既に破棄済み）も、所有と Engine に触らない。
+    /// 所有を外す前に、同じトランザクションの中で判定する。
     /// </remarks>
-    /// <param name="engineExecutionId">Engine 辞書キー。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="nodeId">Persist 要求元の Fork ノード ID。</param>
-    /// <returns>Unload をスキップするとき true。</returns>
-    private bool ShouldSkipForkExpansionUnloadAfterWrite(
-        string engineExecutionId,
-        Guid executionId,
-        string nodeId)
+    /// <returns>Engine と所有を残すとき true。</returns>
+    private bool ShouldKeepEngine(Guid executionId, string nodeId)
     {
+        var engineExecutionId = executionId.ToString();
         var latest = engine.ExportCheckpoint(engineExecutionId);
         if (latest is null)
         {

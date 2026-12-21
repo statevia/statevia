@@ -676,7 +676,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// Engine から runtime checkpoint を export し永続化する。
     /// </summary>
     /// <remarks>
-    /// Worker 所有中は世代付き upsert。所有外は通常 upsert。export が null のときは false。
+    /// 所有中と、所有を手放した後に残った Engine は、その世代が DB と一致するときだけ保存する。どちらでもなければ通常 upsert。export が null のときは false。
     /// </remarks>
     /// <param name="uow">単位作業（UoW）。</param>
     /// <param name="engineExecutionId">Engine 上の実行 ID 文字列。</param>
@@ -689,6 +689,7 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid executionId,
         CancellationToken ct)
     {
+        var engineGeneration = ownership.GetEngineGenerationOrNull(executionId);
         var checkpoint = engine.ExportCheckpoint(engineExecutionId);
         if (checkpoint is null)
         {
@@ -698,7 +699,7 @@ internal sealed class ExecutionLifecycleCommandService(
 
         var json = JsonSerializer.Serialize(checkpoint, JsonSerializerProfiles.CamelCase);
         var updatedAt = DateTime.UtcNow;
-        if (ownership.TryGet(executionId, out _, out var generation))
+        if (engineGeneration is { } generation)
         {
             return await checkpointStore.TryUpsertRuntimeWithGenerationAsync(
                     uow,

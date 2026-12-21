@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -5058,6 +5059,7 @@ public sealed class ExecutionServiceTests
             projection,
             checkpointService,
             terminalRecorder,
+            new LeftoverEngineCleaner(engine, ownership, NullLogger<LeftoverEngineCleaner>.Instance),
             NullLogger<ExecutionOwnershipService>.Instance);
         var recovery = new ExecutionRecoveryService(
             engine,
@@ -9513,10 +9515,10 @@ public sealed class ExecutionServiceTests
     }
 
     /// <summary>
-    /// この Worker が所有を持たないまま Wait を保存したとき、文書に残った他の所有者の記録は、その世代で解除する。
+    /// どの所有で動かした Engine か分からない断面は、ほかの持ち主がいれば保存せず、持ち主も外さずに、Engine だけを降ろす。
     /// </summary>
     [Fact]
-    public async Task PersistCheckpointAndUnloadAsync_WhenNotOwnedAndDocumentHasOwner_ClearsStoredOwnership()
+    public async Task PersistCheckpointAndUnloadAsync_WhenNotOwnedAndDocumentHasOwner_KeepsStoredOwnership()
     {
         // Arrange
         var executionId = Guid.Parse("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3");
@@ -9543,9 +9545,9 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
-        Assert.Equal(1, checkpointStore.UpsertCalls);
-        Assert.Equal(1, checkpointStore.ClearOwnershipCalls);
-        Assert.Equal(5, checkpointStore.LastClearedOwnerGeneration);
+        Assert.Equal(0, checkpointStore.UpsertCalls);
+        Assert.Equal(0, checkpointStore.ClearOwnershipCalls);
+        Assert.Equal(1, engine.UnloadCalls);
     }
 
     /// <summary>
@@ -10133,6 +10135,216 @@ public sealed class ExecutionServiceTests
         Assert.Equal(1, checkpointStore.UpsertCalls);
         Assert.NotNull(engine.GetSnapshot(executionId.ToString()));
         Assert.Contains("cycle.decide", engine.GetSnapshot(executionId.ToString())!.ActiveStates);
+    }
+
+    /// <summary>保存の間に Engine が Fork より先へ進んでいたら、Engine を残すので、Checkpoint は保存しても所有は手放さない。</summary>
+    [Fact]
+    public async Task PersistCheckpointAndUnloadAsync_WhenEngineProgressedDuringSave_KeepsOwnership()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        var engineId = scenario.ExecutionId.ToString();
+        scenario.Engine.SnapshotToReturn = RunningDecideSnapshot(engineId);
+        scenario.Engine.CheckpointReads.Enqueue(CreateForkExpansionCheckpoint(engineId, "fork-1", joinCompleted: false));
+        scenario.Engine.CheckpointReads.Enqueue(CreateForkExpansionCheckpoint(engineId, "fork-1", joinCompleted: true));
+
+        // Act
+        await scenario.Service.PersistCheckpointAndUnloadAsync(scenario.ExecutionId, "fork-1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            (1, 0, 0),
+            (scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.ClearOwnershipCalls, scenario.Engine.UnloadCalls));
+        Assert.Equal(1, scenario.Ownership.GetGenerationOrNull(scenario.ExecutionId));
+    }
+
+    /// <summary>合流を処理している Fork の展開の通知がもう一度届いても、保存せず、所有も Engine も残す。別の Fork なら待機として保存する。</summary>
+    /// <param name="notifiedForkNodeId">通知が届いた Fork の元ノード。</param>
+    /// <param name="expectedSaves">保存の回数。所有を手放す回数と、降ろす回数も同じ。</param>
+    [Theory]
+    [InlineData("fork-1", 0)]
+    [InlineData("fork-2", 1)]
+    public async Task PersistCheckpointAndUnloadAsync_WhileJoiningFork_SkipsOnlyThatFork(string notifiedForkNodeId, int expectedSaves)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        var engineId = scenario.ExecutionId.ToString();
+        scenario.Engine.SnapshotToReturn = RunningDecideSnapshot(engineId);
+        scenario.Engine.CheckpointToExport = CreateForkExpansionCheckpoint(engineId, notifiedForkNodeId, joinCompleted: false);
+        scenario.Ownership.MarkJoining(scenario.ExecutionId, "fork-1");
+
+        // Act
+        await scenario.Service.PersistCheckpointAndUnloadAsync(scenario.ExecutionId, notifiedForkNodeId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            (expectedSaves, expectedSaves, expectedSaves),
+            (scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.ClearOwnershipCalls, scenario.Engine.UnloadCalls));
+    }
+
+    /// <summary>前のセッションが残した Engine は、すぐ次の世代で取り直したときだけ続きに使う。間に別の所有が入っていれば降ろす。</summary>
+    /// <param name="nextGeneration">取り直した世代。前のセッションの世代は 1。</param>
+    /// <param name="expectedUnloads">降ろす回数。</param>
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(3, 1)]
+    public async Task BeginOwnedSessionAsync_WhenEngineLeftOver_ReusesOnlyConsecutiveGeneration(long nextGeneration, int expectedUnloads)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Engine.SnapshotToReturn = RunningDecideSnapshot(scenario.ExecutionId.ToString());
+        await scenario.Service.EndOwnedSessionAsync(scenario.ExecutionId, CancellationToken.None);
+        scenario.Checkpoints.AcquireGenerationToReturn = nextGeneration;
+
+        // Act
+        await scenario.Service.BeginOwnedSessionAsync(
+            scenario.ExecutionId, "worker-1", TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedUnloads, scenario.Engine.UnloadCalls);
+    }
+
+    /// <summary>所有を手放した後に残った Engine が待機に着いたら、手放した世代のままのときだけ保存する。別の所有が入っていれば何も残さず降ろす。</summary>
+    /// <param name="stillSameGeneration">DB の世代が、手放したときのままか。</param>
+    /// <param name="expectedClears">持ち主を外す回数。</param>
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task PersistCheckpointAndUnloadAsync_WhenEngineLeftOver_SavesOnlyWithItsGeneration(bool stillSameGeneration, int expectedClears)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: false);
+        var engineId = scenario.ExecutionId.ToString();
+        scenario.Engine.SnapshotToReturn = RunningDecideSnapshot(engineId);
+        scenario.Engine.CheckpointToExport = CreateCheckpointWithPendingWait(engineId);
+        scenario.Checkpoints.GenerationUpsertResult = stillSameGeneration;
+        scenario.Ownership.ClearLeavingEngine(scenario.ExecutionId, 1, DateTime.UtcNow);
+
+        // Act
+        await scenario.Service.PersistCheckpointAndUnloadAsync(scenario.ExecutionId, "node-1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            (1, 0, expectedClears, 1),
+            (scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.ClearOwnershipCalls, scenario.Engine.UnloadCalls));
+    }
+
+    /// <summary>残った Engine の Fork 展開を保存している途中に同じ Worker が取り直しても、保存が終わってから世代が上がり、断面は失われない。</summary>
+    [Fact]
+    public async Task BeginOwnedSessionAsync_WhileLeftoverForkIsBeingSaved_WaitsForSave()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: false);
+        var engineId = scenario.ExecutionId.ToString();
+        scenario.Engine.SnapshotToReturn = RunningDecideSnapshot(engineId);
+        scenario.Engine.CheckpointToExport = CreateForkExpansionCheckpoint(engineId, "fork-1", joinCompleted: false);
+        scenario.Checkpoints.AcquireGenerationToReturn = 2;
+        scenario.Ownership.ClearLeavingEngine(scenario.ExecutionId, 1, DateTime.UtcNow);
+        Task<long?>? reacquire = null;
+        var acquiresDuringSave = -1;
+        scenario.Executions.BeforeLock = _ =>
+        {
+            reacquire ??= scenario.Service.BeginOwnedSessionAsync(
+                scenario.ExecutionId, "worker-1", TimeSpan.FromSeconds(30), CancellationToken.None);
+            acquiresDuringSave = scenario.Checkpoints.AcquireCalls;
+        };
+
+        // Act
+        await scenario.Service.PersistCheckpointAndUnloadAsync(scenario.ExecutionId, "fork-1", CancellationToken.None);
+        var generation = await reacquire!;
+
+        // Assert
+        Assert.Equal((0, 1, 1), (acquiresDuringSave, scenario.Checkpoints.GenerationUpsertCalls, scenario.Engine.UnloadCalls));
+        Assert.Equal(2, generation);
+    }
+
+    /// <summary>所有を手放した後に残った Engine の途中の進みは投影しない。</summary>
+    [Fact]
+    public async Task UpdateProjectionAsync_WhenEngineLeftOver_DoesNotWriteProgress()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: false);
+        scenario.Engine.SnapshotToReturn = RunningDecideSnapshot(scenario.ExecutionId.ToString());
+        scenario.Engine.GraphJsonToReturn = RunningPersistScenario.WaitingGraph;
+        scenario.Engine.CheckpointToExport = CreateCheckpointWithPendingWait(scenario.ExecutionId.ToString());
+        scenario.Checkpoints.DocumentById = null;
+        scenario.Ownership.ClearLeavingEngine(scenario.ExecutionId, 1, DateTime.UtcNow);
+
+        // Act
+        await scenario.Service.UpdateProjectionAsync(scenario.ExecutionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal((0, 0), (scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.GenerationUpsertCalls));
+    }
+
+    /// <summary>Worker の定期の掃除は、上限より長く残った Engine だけを降ろす。</summary>
+    [Fact]
+    public async Task SweepLeftoverEngines_UnloadsOnlyExpired()
+    {
+        // Arrange
+        var expired = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        var engine = new FakeExecutionEngine { SnapshotToReturn = RunningDecideSnapshot(expired.ToString()) };
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.ClearLeavingEngine(expired, 1, DateTime.UtcNow.AddMinutes(-11));
+        ownership.ClearLeavingEngine(recent, 1, DateTime.UtcNow);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IExecutionEngine>(engine);
+        services.AddSingleton(ownership);
+        services.AddScoped<LeftoverEngineCleaner>();
+        await using var provider = services.BuildServiceProvider();
+        using var sut = new Statevia.Runtime.Services.ExecutionWorkItemWorkerHostedService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<Statevia.Runtime.Services.ExecutionWorkItemWorkerHostedService>.Instance,
+            new FixedIdGenerator(Guid.NewGuid()),
+            Microsoft.Extensions.Options.Options.Create(new Statevia.Runtime.Configuration.WorkerRuntimeOptions()),
+            Statevia.Runtime.Observability.NullUnexpectedExceptionReporter.Instance,
+            TimeProvider.System,
+            new Microsoft.Extensions.Hosting.Internal.ApplicationLifetime(
+                NullLogger<Microsoft.Extensions.Hosting.Internal.ApplicationLifetime>.Instance));
+
+        // Act
+        sut.SweepLeftoverEngines();
+
+        // Assert
+        Assert.Equal(1, engine.UnloadCalls);
+        Assert.Equal((false, true), (ownership.IsLeftoverEngine(expired), ownership.IsLeftoverEngine(recent)));
+    }
+
+    /// <summary>長く残った Engine の掃除は、控えのある実行だけを降ろす。所有を取り直した実行には触らない。</summary>
+    /// <param name="reacquired">掃除の前に、続きの世代で所有を取り直したか。</param>
+    /// <param name="expectedUnloads">降ろす回数。</param>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public void LeftoverEngineCleaner_Discard_UnloadsOnlyLeftover(bool reacquired, int expectedUnloads)
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var engine = new FakeExecutionEngine { SnapshotToReturn = RunningDecideSnapshot(executionId.ToString()) };
+        var ownership = new ExecutionOwnershipTracker();
+        var sut = new LeftoverEngineCleaner(engine, ownership, NullLogger<LeftoverEngineCleaner>.Instance);
+        ownership.ClearLeavingEngine(executionId, 1, DateTime.UtcNow.AddMinutes(-11));
+        var expired = sut.ListExpired();
+        if (reacquired)
+        {
+            ownership.Set(executionId, "worker-1", 2, checkpointSeq: 0);
+            _ = ownership.TakeLeftoverEngineGeneration(executionId);
+        }
+
+        // Act
+        sut.Discard(executionId);
+
+        // Assert
+        Assert.Equal([executionId], expired);
+        Assert.Equal(expectedUnloads, engine.UnloadCalls);
     }
 
     /// <summary>
