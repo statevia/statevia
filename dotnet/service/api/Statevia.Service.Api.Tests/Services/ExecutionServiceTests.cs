@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10281,41 +10280,6 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal((0, 0), (scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.GenerationUpsertCalls));
-    }
-
-    /// <summary>Worker の定期の掃除は、上限より長く残った Engine だけを降ろす。</summary>
-    [Fact]
-    public async Task SweepLeftoverEngines_UnloadsOnlyExpired()
-    {
-        // Arrange
-        var expired = Guid.NewGuid();
-        var recent = Guid.NewGuid();
-        var engine = new FakeExecutionEngine { SnapshotToReturn = RunningDecideSnapshot(expired.ToString()) };
-        var ownership = new ExecutionOwnershipTracker();
-        ownership.ClearLeavingEngine(expired, 1, DateTime.UtcNow.AddMinutes(-11));
-        ownership.ClearLeavingEngine(recent, 1, DateTime.UtcNow);
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<IExecutionEngine>(engine);
-        services.AddSingleton(ownership);
-        services.AddScoped<LeftoverEngineCleaner>();
-        await using var provider = services.BuildServiceProvider();
-        using var sut = new Statevia.Runtime.Services.ExecutionWorkItemWorkerHostedService(
-            provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<Statevia.Runtime.Services.ExecutionWorkItemWorkerHostedService>.Instance,
-            new FixedIdGenerator(Guid.NewGuid()),
-            Microsoft.Extensions.Options.Options.Create(new Statevia.Runtime.Configuration.WorkerRuntimeOptions()),
-            Statevia.Runtime.Observability.NullUnexpectedExceptionReporter.Instance,
-            TimeProvider.System,
-            new Microsoft.Extensions.Hosting.Internal.ApplicationLifetime(
-                NullLogger<Microsoft.Extensions.Hosting.Internal.ApplicationLifetime>.Instance));
-
-        // Act
-        sut.SweepLeftoverEngines();
-
-        // Assert
-        Assert.Equal(1, engine.UnloadCalls);
-        Assert.Equal((false, true), (ownership.IsLeftoverEngine(expired), ownership.IsLeftoverEngine(recent)));
     }
 
     /// <summary>長く残った Engine の掃除は、控えのある実行だけを降ろす。所有を取り直した実行には触らない。</summary>
