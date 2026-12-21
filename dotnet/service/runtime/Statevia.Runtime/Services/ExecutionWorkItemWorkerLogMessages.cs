@@ -313,4 +313,14 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Guid workItemId,
         Guid executionId,
         Guid? tenantId);
+
+    /// <summary>所有を手放した後に長く残っていた Engine を、定期の掃除で降ろせなかったことを記録する。</summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 70020,
+        Level = LogLevel.Warning,
+        Message = "A leftover engine for execution {ExecutionId} could not be unloaded")]
+    public static partial void LeftoverEngineDiscardFailed(this ILogger logger, Exception exception, Guid executionId);
 }

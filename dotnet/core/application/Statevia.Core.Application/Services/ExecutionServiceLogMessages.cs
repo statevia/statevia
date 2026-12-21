@@ -658,4 +658,27 @@ internal static partial class ExecutionServiceLogMessages
         Level = LogLevel.Information,
         Message = "Kept the engine loaded because ownership was reacquired while the checkpoint was saved. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void SkipUnloadOwnershipReacquired(this ILogger logger, Guid executionId, string nodeId);
+
+    /// <summary>
+    /// 前の所有が残した古い Engine を降ろしたことを記録する。実行は保存済みの Checkpoint から続く。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 30037,
+        Level = LogLevel.Warning,
+        Message = "Unloaded a stale engine left by an earlier ownership. ExecutionId={executionId}")]
+    public static partial void UnloadedStaleEngine(this ILogger logger, Guid executionId);
+
+    /// <summary>
+    /// 合流を処理している Fork の展開の通知がもう一度届いたので、待機として保存しなかったことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">Fork の元ノードの ID。</param>
+    [LoggerMessage(
+        EventId = 30038,
+        Level = LogLevel.Information,
+        Message = "Skipped the repeated Fork expansion checkpoint because its join is in progress. ExecutionId={executionId} NodeId={nodeId}")]
+    public static partial void SkipForkExpansionPersistWhileJoining(this ILogger logger, Guid executionId, string nodeId);
 }

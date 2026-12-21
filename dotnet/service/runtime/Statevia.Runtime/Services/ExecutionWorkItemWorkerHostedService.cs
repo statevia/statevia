@@ -60,6 +60,9 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
+    // 残った Engine を見に行く間隔。上限（10 分）に対して十分に短ければよい。
+    private static readonly TimeSpan LeftoverEngineSweepInterval = TimeSpan.FromMinutes(1);
+
     // 所有の解放と work item の Release の上限。打ち切りのトークンは発火済みなので、別の上限で止まらないようにする。
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(10);
     private static readonly IReadOnlyList<string> LifecycleKinds =
@@ -96,7 +99,8 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     _worker.CancelConcurrency,
                     cancelInFlight,
                     item => ProcessCancelSlotAsync(item, drain.AbortToken),
-                    stopCts.Token))
+                    stopCts.Token),
+                RunLeftoverEngineSweepLoopAsync(stopCts.Token))
             .ConfigureAwait(false);
 
         var lifecycleTasks = lifecycleInFlight.Values.Where(static task => !task.IsCompleted).ToList();
@@ -133,6 +137,55 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         await claimCts.CancelAsync().ConfigureAwait(false);
         await cancelClaimLoop.ConfigureAwait(false);
         await Task.WhenAll(cancelInFlight.Values.Select(ObserveSlotAsync)).ConfigureAwait(false);
+    }
+
+    /// <summary>所有を手放した後に長く残っている Engine を、定期的に降ろす。停止の合図で例外を出さずに戻る。</summary>
+    /// <remarks>work item の処理の中では行わない。ほかのテナントの実行を降ろすログが、処理中のテナントのログに混ざるため。</remarks>
+    private async Task RunLeftoverEngineSweepLoopAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await Task.Delay(LeftoverEngineSweepInterval, stoppingToken)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (!stoppingToken.IsCancellationRequested)
+                SweepLeftoverEngines();
+        }
+    }
+
+    /// <summary>長く残っている Engine を 1 回降ろす。このプロセスで処理中の実行は飛ばす。</summary>
+    internal void SweepLeftoverEngines()
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var cleaner = scope.ServiceProvider.GetRequiredService<LeftoverEngineCleaner>();
+            foreach (var executionId in cleaner.ListExpired().Where(_localSessions.TryEnter))
+                DiscardLeftoverEngine(cleaner, executionId);
+        }
+#pragma warning disable CA1031 // 掃除は次の回にやり直せるので、例外種別を問わず記録して続ける
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.WorkerIterationFailed(exception);
+        }
+    }
+
+    private void DiscardLeftoverEngine(LeftoverEngineCleaner cleaner, Guid executionId)
+    {
+        try
+        {
+            cleaner.Discard(executionId);
+        }
+#pragma warning disable CA1031 // 1 件の失敗で、残りの実行を降ろすのをやめない
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.LeftoverEngineDiscardFailed(exception, executionId);
+        }
+        finally
+        {
+            _localSessions.Exit(executionId);
+        }
     }
 
     /// <summary>通常時の取得。kind だけで絞る。</summary>

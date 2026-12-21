@@ -7,8 +7,7 @@ namespace Statevia.Core.Application.Services;
 /// <para>実行 ID ごとに <see cref="SemaphoreSlim"/> を 1 つ持ち、入っている処理と待っている処理が無くなったら破棄する。
 /// 使い終えたゲートを残さないので、実行の数だけ辞書が育つことはない。</para>
 /// <para>並べるのはこのプロセスの中だけである。別の Worker のプロセスとの排他は、実行の所有と work item の lease が受け持つ。</para>
-/// <para>ゲートはインスタンスごとに別の単位である。<see cref="ExecutionCheckpointService"/> の Checkpoint の保存と Unload の直列化は、
-/// 同じ考え方の別の実装（<c>PersistUnloadGates</c>）で、このクラスにはまだ寄せていない。</para>
+/// <para>ゲートはインスタンスごとに別の単位である。</para>
 /// </remarks>
 internal sealed class PerExecutionGate
 {

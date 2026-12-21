@@ -6,11 +6,13 @@ using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Services;
+using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Runtime.Configuration;
 using Statevia.Runtime.Observability;
 using Statevia.Runtime.Services;
 using Statevia.Service.Api.Tests.Infrastructure;
+using System.Reflection;
 using System.Text.Json;
 
 namespace Statevia.Service.Api.Tests.Services;
@@ -2276,6 +2278,122 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             Attempts = 0,
             CreatedAt = DateTime.UtcNow
         };
+    }
+
+    /// <summary>定期の掃除は、上限より長く残った Engine だけを降ろす。</summary>
+    [Fact]
+    public async Task SweepLeftoverEngines_UnloadsOnlyExpired()
+    {
+        // Arrange
+        var expired = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.ClearLeavingEngine(expired, 1, DateTime.UtcNow.AddMinutes(-11));
+        ownership.ClearLeavingEngine(recent, 1, DateTime.UtcNow);
+        var (engine, unloads) = UnloadRecordingEngine.Create();
+        await using var provider = BuildSweepProvider(engine, ownership);
+        using var sut = CreateSut(provider);
+
+        // Act
+        sut.SweepLeftoverEngines();
+
+        // Assert
+        Assert.Equal([expired.ToString()], unloads.Attempted);
+        Assert.True(ownership.IsLeftoverEngine(recent));
+    }
+
+    /// <summary>1 件を降ろせなくても、残りの実行を降ろす。</summary>
+    [Fact]
+    public async Task SweepLeftoverEngines_WhenOneUnloadFails_ContinuesWithOthers()
+    {
+        // Arrange
+        var failing = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.ClearLeavingEngine(failing, 1, DateTime.UtcNow.AddMinutes(-11));
+        ownership.ClearLeavingEngine(other, 1, DateTime.UtcNow.AddMinutes(-11));
+        var (engine, unloads) = UnloadRecordingEngine.Create();
+        unloads.FailingExecutionId = failing.ToString();
+        await using var provider = BuildSweepProvider(engine, ownership);
+        using var sut = CreateSut(provider);
+
+        // Act
+        sut.SweepLeftoverEngines();
+
+        // Assert
+        Assert.Equal(
+            new[] { failing.ToString(), other.ToString() }.Order(),
+            unloads.Attempted.Order());
+    }
+
+    /// <summary>掃除の準備に失敗しても例外を漏らさない。漏れると Worker のループごと止まる。</summary>
+    [Fact]
+    public async Task SweepLeftoverEngines_WhenCleanerCannotBeResolved_DoesNotThrow()
+    {
+        // Arrange
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        using var sut = CreateSut(provider);
+
+        // Act
+        var exception = Record.Exception(sut.SweepLeftoverEngines);
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    private static ServiceProvider BuildSweepProvider(IExecutionEngine engine, ExecutionOwnershipTracker ownership)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(engine);
+        services.AddSingleton(ownership);
+        services.AddScoped<LeftoverEngineCleaner>();
+        return services.BuildServiceProvider();
+    }
+
+    /// <summary>どの実行も載っていると答え、降ろす呼び出しを記録するフェイクの Engine。</summary>
+#pragma warning disable CA1852 // DispatchProxy は実行時に派生型を作るので、sealed にできない
+    internal class UnloadRecordingEngine : DispatchProxy
+#pragma warning restore CA1852
+    {
+        /// <summary>降ろそうとした実行。失敗したものも含む。</summary>
+        public List<string> Attempted { get; } = [];
+
+        /// <summary>降ろすときに例外にする実行。</summary>
+        public string? FailingExecutionId { get; set; }
+
+        /// <summary>Engine と、その記録を作る。</summary>
+        internal static (IExecutionEngine Engine, UnloadRecordingEngine Recorder) Create()
+        {
+            var engine = Create<IExecutionEngine, UnloadRecordingEngine>();
+            return (engine, (UnloadRecordingEngine)(object)engine);
+        }
+
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            var executionId = (string)args![0]!;
+            switch (targetMethod!.Name)
+            {
+                case nameof(IExecutionEngine.GetSnapshot):
+                    return new ExecutionSnapshot
+                    {
+                        ExecutionId = executionId,
+                        WorkflowName = "wf",
+                        ActiveStates = [],
+                        IsCompleted = false,
+                        IsCancelled = false,
+                        IsFailed = false
+                    };
+                case nameof(IExecutionEngine.Unload):
+                    Attempted.Add(executionId);
+                    return executionId == FailingExecutionId
+                        ? throw new InvalidOperationException("unload failed")
+                        : true;
+                default:
+                    throw new NotSupportedException(targetMethod.Name);
+            }
+        }
     }
 
     private static ServiceProvider BuildProvider(

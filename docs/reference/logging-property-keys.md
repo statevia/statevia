@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.15 |
-| 更新日 | 2026-12-20 |
+| Version | 1.16 |
+| 更新日 | 2026-12-21 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.16（2026-12-21）**: 前の所有が残した古い Engine を降ろしたログ（`30037`、Warning）と、合流を処理している Fork の展開の通知がもう一度届いたので保存しなかったログ（`30038`、Information）と、長く残った Engine を定期の掃除で降ろせなかったログ（`70020`、Warning）を足した。キーは既存の `ExecutionId`・`NodeId` を使う。
 
 **Version 1.15（2026-12-20）**: 所有を手放した後に Engine が終端に着いていたので、終端を書かずに Engine から降ろしたログ（`30034`、Warning）と、取り消しに応じない Action が残ったまま終端を記録したログ（`30035`、Warning）、待機の保存の間に同じ Worker が所有を取り直したので Engine を残したログ（`30036`、Information）を足した。キーは既存の `ExecutionId`・`ElapsedMs`・`NodeId` を使う。`30017` は、終端の実行のグラフを書いたときにも出る。
 
