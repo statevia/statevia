@@ -157,6 +157,38 @@ internal sealed class ExecutionWaitEventService(
     }
 
     /// <summary>
+    /// 再開の work item を適用する前に、checkpoint から載せた Engine の待機に、再開する待機がまだ残っているかを確かめる。
+    /// </summary>
+    /// <remarks>
+    /// 残っていなければ、照合の結果をログに残して <see langword="false"/> を返す。呼び出し側は配送の判定も EventPublished も残さずに終える。
+    /// </remarks>
+    /// <param name="execution">再開する実行（Worker の文脈で読み直したもの）。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="nodeId">Wait ノード ID。</param>
+    /// <param name="eventName">Resume イベント名。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>待機がまだ残っていれば <see langword="true"/>。</returns>
+    private async Task<bool> IsResumeWaitStillActiveAsync(
+        ExecutionRow execution,
+        Guid tenantId,
+        string nodeId,
+        string eventName,
+        CancellationToken ct)
+    {
+        var executionId = execution.ExecutionId;
+        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
+        var activeWaits = engine.ExportCheckpoint(executionId.ToString()) is { } loaded
+            ? CheckpointWaitRows.Create(executionId, loaded, DateTime.UtcNow)
+            : [];
+        var match = WaitDeliveryMatcher.MatchResume(activeWaits, nodeId, eventName);
+        if (match.IsMatched)
+            return true;
+
+        logger.ResumeSkippedWaitNoLongerActive(executionId, tenantId, nodeId, eventName, match.Outcome);
+        return false;
+    }
+
+    /// <summary>
     /// Wait ノードを Resume する。子 Wait リダイレクトと <c>child.completed</c> Join コールバックを含む。
     /// </summary>
     /// <remarks>HTTP の文脈では受け付けだけを行い（<c>Resume</c> の work item を積む）、Worker の文脈で Engine に適用する。</remarks>
@@ -248,18 +280,10 @@ internal sealed class ExecutionWaitEventService(
         // 照合は、checkpoint から載せた Engine の待機（止まった後に再開し直す起点）で行う。待機の行は適用した時点で消えるが、
         // Action の途中で Worker が止まると checkpoint は待機の位置のままなので、取り直した同じ work item で待機から再開し直す必要がある。
         // 物理子終端の予約イベントは待機を持たないので照合しない。
-        if (!string.Equals(eventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal))
+        if (!string.Equals(eventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal)
+            && !await IsResumeWaitStillActiveAsync(execution, tenantId, nodeId, eventName, ct).ConfigureAwait(false))
         {
-            await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
-            var activeWaits = engine.ExportCheckpoint(uuid.Value.ToString()) is { } loaded
-                ? CheckpointWaitRows.Create(uuid.Value, loaded, DateTime.UtcNow)
-                : [];
-            var match = WaitDeliveryMatcher.MatchResume(activeWaits, nodeId, eventName);
-            if (!match.IsMatched)
-            {
-                logger.ResumeSkippedWaitNoLongerActive(uuid.Value, tenantId, nodeId, eventName, match.Outcome);
-                return;
-            }
+            return;
         }
 
         var clientEventId = ClientEventIdResolver.FromIdempotencyKey(idempotencyKey, idGenerator);
