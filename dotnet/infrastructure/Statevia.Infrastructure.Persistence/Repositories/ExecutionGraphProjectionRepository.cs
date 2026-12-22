@@ -94,6 +94,11 @@ internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository ex
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// 実行の状態は <c>executions</c> と主キーで結合して読む。<c>EXISTS</c> を OR でつなぐと、Checkpoint が多いときに
+    /// PostgreSQL が <c>executions</c> を全件読む計画（hashed SubPlan）を選び、1 回の時間が実行の総数に比例して延びるため。
+    /// Checkpoint の行には必ず実行の行があるので、結合しても対象は変わらない。
+    /// </remarks>
     public async Task<IReadOnlyList<Guid>> ListLaggingExecutionIdsAsync(
         ICoreUnitOfWork uow,
         LaggingProjectionQuery query,
@@ -106,16 +111,20 @@ internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository ex
             .Where(c => c.UpdatedAt < query.UpdatedBeforeUtc
                 && c.OwnerWorkerId == null
                 && !excluded.Contains(c.ExecutionId)
-                && c.CheckpointSeq > 0
-                && (db.ExecutionGraphSnapshots.IgnoreQueryFilters().Any(s => s.ExecutionId == c.ExecutionId
-                        && s.ProjectedSeq < c.CheckpointSeq
-                        && s.OwnerGeneration <= c.OwnerGeneration)
-                    || db.Executions.IgnoreQueryFilters().Any(e => e.ExecutionId == c.ExecutionId
-                        && (e.Status == ExecutionProjectionStatuses.Completed
-                            || e.Status == ExecutionProjectionStatuses.Failed
-                            || e.Status == ExecutionProjectionStatuses.Cancelled))))
-            .OrderBy(c => c.UpdatedAt)
-            .Select(c => c.ExecutionId)
+                && c.CheckpointSeq > 0)
+            .Join(
+                db.Executions.IgnoreQueryFilters(),
+                c => c.ExecutionId,
+                e => e.ExecutionId,
+                (c, e) => new { Checkpoint = c, e.Status })
+            .Where(x => x.Status == ExecutionProjectionStatuses.Completed
+                || x.Status == ExecutionProjectionStatuses.Failed
+                || x.Status == ExecutionProjectionStatuses.Cancelled
+                || db.ExecutionGraphSnapshots.IgnoreQueryFilters().Any(s => s.ExecutionId == x.Checkpoint.ExecutionId
+                    && s.ProjectedSeq < x.Checkpoint.CheckpointSeq
+                    && s.OwnerGeneration <= x.Checkpoint.OwnerGeneration))
+            .OrderBy(x => x.Checkpoint.UpdatedAt)
+            .Select(x => x.Checkpoint.ExecutionId)
             .Take(query.Limit)
             .ToListAsync(ct)
             .ConfigureAwait(false);
