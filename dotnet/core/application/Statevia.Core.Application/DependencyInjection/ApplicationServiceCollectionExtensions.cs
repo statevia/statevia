@@ -36,6 +36,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<ExecutionIdempotencyService>();
         services.AddScoped<ExecutionTerminalWriteGuard>();
         services.AddScoped<ExecutionTerminalRecorder>();
+        services.AddScoped<ExecutionProgressRecorder>();
         services.AddScoped<ExecutionCheckpointProjector>();
         services.AddScoped<ExecutionProjectionOrchestrator>();
         services.AddScoped<ExecutionLifecycleCommandService>();

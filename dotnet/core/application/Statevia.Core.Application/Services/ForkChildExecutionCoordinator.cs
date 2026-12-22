@@ -25,6 +25,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="eventStore">イベントストア。</param>
 /// <param name="terminalWriteGuard">親を Failed にする前の確かめ。</param>
 /// <param name="checkpointStore">Failed にした親の Checkpoint の削除。</param>
+/// <param name="checkpointProjector">Checkpoint を消す前の、未反映のグラフの反映。</param>
 /// <param name="ownership">Worker 所有トラッカー（親の所有の世代を控える）。</param>
 /// <param name="options">展開リトライ設定。</param>
 /// <param name="logger">ログ。</param>
@@ -43,6 +44,7 @@ public sealed class ForkChildExecutionCoordinator(
     IEventStoreRepository eventStore,
     ExecutionTerminalWriteGuard terminalWriteGuard,
     IExecutionCheckpointStore checkpointStore,
+    ExecutionCheckpointProjector checkpointProjector,
     ExecutionOwnershipTracker ownership,
     IOptions<ForkChildExpansionOptions> options,
     ILogger<ForkChildExecutionCoordinator> logger) : IForkChildExecutionCoordinator
@@ -603,6 +605,9 @@ public sealed class ForkChildExecutionCoordinator(
 
         var now = DateTime.UtcNow;
         var ownerGeneration = ownership.GetGenerationOrNull(request.ParentExecutionId);
+
+        // Checkpoint を消すと、追いつきがグラフを直せない。反映していない保存があれば、消す前に反映する。
+        await checkpointProjector.ProjectBeforeDiscardAsync(request.ParentExecutionId, ct).ConfigureAwait(false);
         await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
@@ -622,21 +627,8 @@ public sealed class ForkChildExecutionCoordinator(
                     if (!writesParent)
                         return;
 
-                    var snapshot = await executions.GetSnapshotByExecutionIdAsync(
-                            uow,
-                            request.ParentExecutionId,
-                            innerCt)
-                        .ConfigureAwait(false);
-                    var graphJson = snapshot?.GraphJson ?? """{"nodes":[],"edges":[]}""";
-
                     await executions
-                        .UpdateExecutionAndSnapshotAsync(
-                            uow,
-                            request.ParentExecutionId,
-                            ExecutionProjectionStatuses.Failed,
-                            graphJson,
-                            source: null,
-                            innerCt)
+                        .WriteTerminalStatusAsync(uow, request.ParentExecutionId, ExecutionProjectionStatuses.Failed, innerCt)
                         .ConfigureAwait(false);
 
                     // Engine の終端ではないので、残っている Checkpoint は古い断面。残すと、追いつきがこのグラフを上書きする。

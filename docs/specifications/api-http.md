@@ -465,7 +465,7 @@ HTTP の実行ステータスは次の契約の値だけを使う。DB の `exec
 
 - **待機中**（`waiting = true`）: 実行ステータスが `ACTIVE` で、自身または子孫の物理子 Execution（`execution_branches` でたどる）が、人や外部の入力を待つ Wait（`EventWait` / `CallbackWait`）を `execution_waits` に 1 つ以上持つ。期限で自動に再開する `DelayWait` だけの実行は待機中にしない
 - **要対応**: 待機中、または `FAILED`。`FAILED` は期間で区切らない。期間は `startedFrom` / `startedTo` で指定する
-- `waiting` は投影（`execution_waits`）から読む。Worker の投影が遅れる間は、グラフ（§3.4）や Wait 一覧（§3.4.1。グラフのスナップショットが正本）より遅れて変わることがある
+- `waiting` は実行の記録（`execution_waits`）から読む。グラフ（§3.4）と Wait 一覧（§3.4.1。グラフのスナップショットが正本）は投影なので、`waiting` より少し遅れて変わることがある
 - `POST /v1/executions` の 201 の `waiting` は常に `false`（開始直後は投影が無い）
 
 #### 3.2.3 実行の件数

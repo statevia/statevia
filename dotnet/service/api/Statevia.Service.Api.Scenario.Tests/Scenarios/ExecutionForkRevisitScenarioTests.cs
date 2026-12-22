@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Statevia.Service.Api.Scenario.Tests.Infrastructure;
 using Xunit.Abstractions;
 
@@ -47,7 +48,7 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
         // Arrange
         SkipIfDockerUnavailable();
         using var arrangement = await ArrangeAsync();
-        var started = await StartAsync(arrangement);
+        var started = (await StartAsync(arrangement)).DisplayId;
         var firstWait = await ExecutionSettleProbe.WaitUntilAsync(
             arrangement.Client,
             started,
@@ -73,6 +74,50 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
             started,
             snapshot => snapshot.Status == CompletedStatus,
             "status=COMPLETED");
+    }
+
+    /// <summary>
+    /// グラフの書き込みが失敗し続けても、分岐・合流・待機・再開は進み、実行は終端になる。
+    /// </summary>
+    /// <remarks>開始の最初のグラフだけは開始の記録と一緒に書くので、2 回目以降のグラフの更新をデータベースのトリガーで失敗させる。</remarks>
+    [SkippableFact]
+    public async Task Resume_WhenGraphWritesFail_StillCompletes()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        using var arrangement = await ArrangeAsync();
+        await using var db = CreateDbContext();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION scenario_reject_graph() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''graph write rejected by scenario''; END';
+            CREATE TRIGGER scenario_reject_graph BEFORE UPDATE ON execution_graph_snapshots
+            FOR EACH ROW WHEN (OLD.graph_json::text LIKE '%nodeId%') EXECUTE FUNCTION scenario_reject_graph();
+            """);
+        try
+        {
+            // Act
+            var started = await StartAsync(arrangement);
+            var firstWaitNodeId = await WaitForPersistedWaitAsync(started.ExecutionId, previousNodeId: null);
+            await ResumeAsync(arrangement, started.DisplayId, firstWaitNodeId, "Again");
+            var secondWaitNodeId = await WaitForPersistedWaitAsync(started.ExecutionId, firstWaitNodeId);
+            await ResumeAsync(arrangement, started.DisplayId, secondWaitNodeId, "Done");
+            var completed = await ExecutionSettleProbe.WaitUntilAsync(
+                arrangement.Client,
+                started.DisplayId,
+                snapshot => snapshot.Status == CompletedStatus,
+                "status=COMPLETED",
+                acceptLaggingGraph: true);
+
+            // Assert
+            Assert.False(completed.GraphUpToDate);
+            Assert.DoesNotContain(completed.Nodes, node => node.NodeName == JoinStateName);
+        }
+        finally
+        {
+            await db.Database.ExecuteSqlRawAsync("""
+                DROP TRIGGER scenario_reject_graph ON execution_graph_snapshots;
+                DROP FUNCTION scenario_reject_graph();
+                """);
+        }
     }
 
     /// <summary>
@@ -141,18 +186,41 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
         return new Arrangement(client, definition.GetProperty("displayId").GetString()!);
     }
 
-    /// <summary>実行を開始し、表示 ID を返す。</summary>
+    /// <summary>実行を開始し、表示 ID と実行 ID を返す。</summary>
     /// <param name="arrangement">クライアントと定義。</param>
-    /// <returns>実行の表示 ID。</returns>
-    private static async Task<string> StartAsync(Arrangement arrangement)
+    /// <returns>実行の表示 ID と実行 ID。</returns>
+    private static async Task<(string DisplayId, Guid ExecutionId)> StartAsync(Arrangement arrangement)
     {
         using var response = await arrangement.Client.PostAsJsonAsync(
             "/v1/executions",
             new { definitionId = arrangement.DefinitionId, input = (object?)null });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return body.GetProperty("displayId").GetString()!;
+        return (body.GetProperty("displayId").GetString()!, body.GetProperty("resourceId").GetGuid());
     }
+
+    /// <summary>グラフを読まずに、永続化された待機（<c>execution_waits</c>）が新しいノードで 1 件になるのを待ち、そのノード ID を返す。</summary>
+    private async Task<string> WaitForPersistedWaitAsync(Guid executionId, string? previousNodeId)
+    {
+        var deadline = DateTime.UtcNow + ExecutionSettleProbe.DefaultTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            await using var db = CreateDbContext();
+            var nodeIds = await db.ExecutionWaits.IgnoreQueryFilters().AsNoTracking()
+                .Where(wait => wait.ExecutionId == executionId)
+                .Select(wait => wait.NodeId)
+                .ToListAsync();
+            if (nodeIds is [var nodeId] && nodeId != previousNodeId)
+                return nodeId;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+        }
+
+        throw new TimeoutException($"待機が保存されなかった: {executionId:D}");
+    }
+
+    private CoreDbContext CreateDbContext() =>
+        new(new DbContextOptionsBuilder<CoreDbContext>().UseNpgsql(Fixture.ConnectionString).Options);
 
     /// <summary>待機のノードを再開し、受け付けられたことを確かめる。</summary>
     /// <param name="arrangement">クライアントと定義。</param>

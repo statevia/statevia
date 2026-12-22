@@ -3,9 +3,11 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 1.3 |
-| 更新日 | 2026-09-27 |
+| Version | 1.4 |
+| 更新日 | 2026-12-21 |
 | 関連 | [overview.md](overview.md), [data-integration.md](../specifications/data-integration.md) |
+
+**Version 1.4（2026-12-21）**: 実行の記録（`ExecutionProgressRecorder` / `ExecutionTerminalRecorder`）と、グラフだけを書く投影を分けた。
 
 **Version 1.3（2026-09-27）**: 定期実行は `ExecutionScheduleService` / `ExecutionScheduleDispatchService`。Start は Facade 経由。
 
@@ -38,7 +40,7 @@ flowchart LR
     Facade["ExecutionService<br/>IExecutionService Facade"]
     ExecDomains["Execution ドメインサービス<br/>Query / Lifecycle / WaitEvent / Checkpoint<br/>Ownership / Recovery / Projection"]
     CrossCut["横断<br/>AuthorizationGuard / EngineSession"]
-    ProjectionSync["ExecutionOperationalProjectionSync<br/>投影同期"]
+    Recorders["ExecutionProgressRecorder / ExecutionTerminalRecorder<br/>実行の記録"]
     ProjectionQueue["IExecutionProjectionUpdateQueue"]
     EngineCallback["Engine観測コールバック<br/>（目標）"]
     DefinitionService["DefinitionService<br/>定義版管理 + project 認可"]
@@ -53,8 +55,8 @@ flowchart LR
 
   subgraph DB["永続境界 (PostgreSQL via EF Core)"]
     DefinitionTables["definitions / definition_versions<br/>定義版の正本"]
-    ExecutionTables["executions / execution_graph_snapshots<br/>Read Model正本"]
-    CursorTables["execution_cursors / execution_waits<br/>Operational Projection"]
+    ExecutionTables["executions / execution_waits<br/>execution_runtime_checkpoints<br/>実行の記録"]
+    GraphTables["execution_graph_snapshots<br/>投影（表示用のグラフ）"]
     EventStore["event_store<br/>外部可視イベント履歴"]
     Dedup["command_dedup / event_delivery_dedup<br/>冪等・再送制御"]
   end
@@ -69,24 +71,23 @@ flowchart LR
   ExecDomains --> ExecutionModel
   ExecDomains --> GraphModel
   ExecDomains --> ProjectionQueue
-  ExecDomains --> ProjectionSync
+  ExecDomains --> Recorders
   DefinitionService --> DefinitionModel
 
   DefinitionService --> DefinitionTables
   ExecDomains --> ExecutionTables
-  ProjectionSync --> ExecutionTables
-  ProjectionSync --> CursorTables
+  Recorders --> ExecutionTables
+  ProjectionQueue --> GraphTables
   ExecDomains --> EventStore
   ExecDomains --> Dedup
 
   ExecutionModel --> WaitModel
   ExecutionModel -.状態変化通知（目標）.-> EngineCallback
   EngineCallback --> ProjectionQueue
-  ProjectionQueue --> ProjectionSync
 
   class DefinitionModel,ExecutionModel,GraphModel,WaitModel domain;
-  class Facade,ExecDomains,CrossCut,ProjectionSync,EngineCallback,ProjectionQueue,DefinitionService,ApiContract integration;
-  class DefinitionTables,ExecutionTables,CursorTables,EventStore,Dedup storage;
+  class Facade,ExecDomains,CrossCut,Recorders,EngineCallback,ProjectionQueue,DefinitionService,ApiContract integration;
+  class DefinitionTables,ExecutionTables,GraphTables,EventStore,Dedup storage;
   class UICommand,UIQuery external;
 ```
 
@@ -103,7 +104,9 @@ flowchart LR
 | `ExecutionCheckpointService` | Persist+Unload / KeepLoaded、Unload ゲート、世代フェンス |
 | `ExecutionOwnershipService` | Worker 所有セッションとローカル Load 待機 |
 | `ExecutionRecoveryService` | 所有喪失後の hydrate 再開（Wait 非消費） |
-| `ExecutionProjectionOrchestrator` | 投影更新の単一窓口（既存 queue を含む） |
+| `ExecutionProgressRecorder` | 終端でない実行の記録（実行の状態・待機・Checkpoint）。「休止」と「進行中の更新」 |
+| `ExecutionTerminalRecorder` | 終端の記録（実行の状態・待機の削除・終端の Checkpoint・親への通知） |
+| `ExecutionProjectionOrchestrator` | 投影更新の単一窓口（既存 queue を含む）。グラフだけを書く |
 | `ExecutionIdempotencyService` | command_dedup / event_delivery_dedup |
 | `ExecutionForkJoinCoordinator` | 親 Physical Join 完了/失敗と子完了 Resume。Facade からは見えない |
 | `ExecutionAuthorizationGuard` | 実行系入口の認可（read / write / mutation / 定義 Execute） |
@@ -119,9 +122,9 @@ flowchart LR
 - `Service API` は HTTP アダプタと Composition Root である。Execution のユースケースとトランザクション境界は `dotnet/core/application` が担い、Engine 結果を永続化モデルへ写像する。
 - HTTP / Worker 入口は `IExecutionService` Facade のみ。Repository / Auth / Engine は Facade が直接持たない。
 - 定期実行の HTTP と Dispatcher（Runtime の HostedService）はスケジュール用サービスへ入る。実行の開始はそこから Facade の Start。work item の kind は Start のまま。Dispatcher は Engine を呼ばない。
-- 投影更新の窓口は `ExecutionProjectionOrchestrator` である。operational sync の実処理は `ExecutionOperationalProjectionSync`。
+- 投影更新の窓口は `ExecutionProjectionOrchestrator` である。グラフだけを書き、Engine と実行の記録は変えない。
 - UI の正本は `GET /v1/executions*` が返す Read Model（`executions` / `execution_graph_snapshots`）である。
-- `execution_cursors` / `execution_waits` は運用用投影であり、Read API 正本とは分離される。
+- 実行の状態・待機・Checkpoint は、実行を進める判断の根拠になる記録で、`ExecutionProgressRecorder` と `ExecutionTerminalRecorder` が 1 つのトランザクションで書く。グラフの投影とは分ける。
 - `event_store` は外部可視イベント履歴、`command_dedup` / `event_delivery_dedup` は冪等制御の責務を持つ。
 
 ## 3. 現状と目標の切り分け

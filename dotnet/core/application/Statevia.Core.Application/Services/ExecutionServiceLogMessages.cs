@@ -244,17 +244,6 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void CheckpointUnloadedAfterStartSync(this ILogger logger, Guid executionId, Guid tenantId);
 
     /// <summary>
-    /// 永続化される待機があるのに Engine の checkpoint の書き出しが null を返し、checkpoint を保存できなかったことを記録する。
-    /// </summary>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
-    [LoggerMessage(
-        EventId = 30007,
-        Level = LogLevel.Warning,
-        Message = "ExportCheckpoint returned null while durable waits were present. ExecutionId={executionId}")]
-    public static partial void ExportCheckpointNullWithDurableWaits(this ILogger logger, string executionId);
-
-    /// <summary>
     /// Engine に載せたまま checkpoint を保存しようとしたが、Engine の実行 ID が Guid でなかったので保存を飛ばしたことを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
@@ -464,18 +453,6 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void UnloadAfterWaitAlreadyTerminal(this ILogger logger, Guid executionId, string nodeId);
 
     /// <summary>
-    /// 投影の同期の後で、実行を Engine から外した（Unload）ことを記録する。
-    /// </summary>
-    /// <remarks>書いた投影のステータスが終端なら checkpoint を削除してから外す。<c>Running</c> なら checkpoint を保存してから、所有していないときだけ外す。</remarks>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="executionId">実行 ID。</param>
-    [LoggerMessage(
-        EventId = 30020,
-        Level = LogLevel.Information,
-        Message = "Persisted runtime checkpoint and unloaded execution after projection-sync. ExecutionId={executionId}")]
-    public static partial void CheckpointUnloadedAfterProjectionSync(this ILogger logger, Guid executionId);
-
-    /// <summary>
     /// 進まない実行の見張り（no-progress watchdog）が、時間切れの実行を Engine から外したことを記録する。
     /// </summary>
     /// <remarks>外す前の checkpoint の保存は、待機か未完了の物理 Join があるときだけ行う。待機があるときは見張りの前に別の経路で保存して外すので、ここで保存するのはほぼ未完了の物理 Join があるときに限られる。</remarks>
@@ -681,4 +658,29 @@ internal static partial class ExecutionServiceLogMessages
         Level = LogLevel.Information,
         Message = "Skipped the repeated Fork expansion checkpoint because its join is in progress. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void SkipForkExpansionPersistWhileJoining(this ILogger logger, Guid executionId, string nodeId);
+
+    /// <summary>
+    /// Checkpoint を消す前のグラフの反映に失敗したので、グラフが古いまま実行を終端にすることを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">反映の失敗。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 30039,
+        Level = LogLevel.Error,
+        Message = "Failed to project the saved checkpoint before discarding it; the graph stays behind. ExecutionId={executionId}")]
+    public static partial void ProjectBeforeDiscardFailed(this ILogger logger, Exception exception, Guid executionId);
+
+    /// <summary>
+    /// 適用した再開が保存されていないので、適用済みと記録せずに、保存済みの待機からやり直すことを記録する。
+    /// </summary>
+    /// <remarks>続けて出るときは、Engine の実行の枠が埋まっていて、再開が進めていない可能性がある。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">再開した待機のノード ID。</param>
+    [LoggerMessage(
+        EventId = 30040,
+        Level = LogLevel.Warning,
+        Message = "The applied resume was not saved and will be applied again. ExecutionId={executionId} NodeId={nodeId}")]
+    public static partial void AppliedResumeNotSaved(this ILogger logger, Guid executionId, string nodeId);
 }

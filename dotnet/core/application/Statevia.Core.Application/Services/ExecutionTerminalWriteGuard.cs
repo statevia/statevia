@@ -23,7 +23,7 @@ public readonly record struct ExecutionTerminalWriteCheck(ExecutionTerminalWrite
 /// </summary>
 /// <remarks>
 /// <para>Worker が終端を書くすべての経路で、書き込みのトランザクションの最初（終端を書く前）に呼ぶ。
-/// Worker のセッションの終端の記録（<see cref="ExecutionTerminalRecorder"/>）、Worker の Cancel、キュー済みの開始と待機の再開の記録（<see cref="ExecutionProjectionOrchestrator.WriteProgressOrTerminalAsync"/>）、
+/// Worker のセッションの終端の記録（<see cref="ExecutionTerminalRecorder"/>）、Worker の Cancel、開始・再開・recovery・合流の記録（<see cref="ExecutionProgressRecorder.RecordProgressAsync"/>）、
 /// 開始前の実行を <c>Cancelled</c> か <c>Failed</c> にするとき、物理 Fork の親を合流の失敗や展開の上限で終端にするとき（<see cref="TryLockForTerminalWriteAsync"/>）。
 /// ロックの順序は <c>executions</c> → 所有の行（Checkpoint の行）で、ほかの経路とそろえる。終端の実行の行もロックする。</para>
 /// <para>判定の表:</para>

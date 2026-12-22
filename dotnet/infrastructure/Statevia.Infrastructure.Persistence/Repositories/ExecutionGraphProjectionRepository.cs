@@ -7,6 +7,46 @@ namespace Statevia.Infrastructure.Persistence.Repositories;
 internal sealed class ExecutionGraphProjectionRepository(IExecutionRepository executions) : IExecutionGraphProjectionRepository
 {
     /// <inheritdoc />
+    /// <remarks>グラフが同じでも世代は進める。前の持ち主の遅れた書き込みを、次から退けるため。</remarks>
+    public async Task<ExecutionGraphWriteResult> TryWriteGraphFromEngineAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        string graphJson,
+        ExecutionGraphSource? source,
+        CancellationToken ct)
+    {
+        if (!await executions.TryLockActiveAsync(uow, executionId, ct).ConfigureAwait(false))
+            return ExecutionGraphWriteResult.NotActive;
+
+        var snapshot = await uow.GetDb().ExecutionGraphSnapshots
+            .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
+            .ConfigureAwait(false);
+        if (snapshot is null)
+            return ExecutionGraphWriteResult.NotActive;
+
+        if (source is not null)
+        {
+            if (snapshot.OwnerGeneration > source.OwnerGeneration || snapshot.ProjectedSeq > source.CheckpointSeq)
+                return ExecutionGraphWriteResult.Superseded;
+
+            snapshot.OwnerGeneration = source.OwnerGeneration;
+        }
+        else if (snapshot.OwnerGeneration > 0)
+        {
+            // 所有を手放した直後の Engine など。どの世代か分からないグラフで、所有を持つ Worker のグラフを上書きしない。
+            return ExecutionGraphWriteResult.Superseded;
+        }
+
+        if (!string.Equals(snapshot.GraphJson, graphJson, StringComparison.Ordinal))
+        {
+            snapshot.GraphJson = graphJson;
+            snapshot.UpdatedAt = DateTime.UtcNow;
+        }
+
+        return ExecutionGraphWriteResult.Written;
+    }
+
+    /// <inheritdoc />
     /// <remarks>グラフが同じなら <c>graph_json</c> と <c>updated_at</c> は変えず、連番と世代だけを進める。</remarks>
     public async Task<bool> TryWriteGraphFromCheckpointAsync(
         ICoreUnitOfWork uow,

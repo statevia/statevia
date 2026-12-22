@@ -272,6 +272,23 @@ public sealed class ExecutionProjectionCatchUpTests
         Assert.Equal(expected, progress!.IsUpToDate);
     }
 
+    /// <summary>Checkpoint を消す前の反映は、持ち主がいても、まだ反映していない保存をグラフに書き、Checkpoint は消さない。</summary>
+    [Fact]
+    public async Task ProjectBeforeDiscardAsync_WhenOwnedAndLagging_WritesGraphAndKeepsCheckpoint()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var graph = CreateGraph();
+        var executionId = await SeedAsync(db, new Seed { OwnerWorkerId = "worker-1", CheckpointJson = SerializeCheckpoint(graph) });
+
+        // Act
+        await CreateProjector(db).ProjectBeforeDiscardAsync(executionId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(graph.ExportJson(), (await ReadSnapshotAsync(db, executionId)).GraphJson);
+        Assert.True(await HasCheckpointAsync(db, executionId));
+    }
+
     private static ExecutionBranchRow NewBranch(Guid parentId, Guid childId) =>
         new()
         {
@@ -307,7 +324,8 @@ public sealed class ExecutionProjectionCatchUpTests
         return graph;
     }
 
-    private static string SerializeCheckpoint(ExecutionGraph graph) =>
+    /// <summary>グラフを 1 つ持つ Checkpoint の JSON を作る。</summary>
+    internal static string SerializeCheckpoint(ExecutionGraph graph) =>
         JsonSerializer.Serialize(
             new ExecutionRuntimeCheckpoint
             {

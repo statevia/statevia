@@ -107,6 +107,11 @@ public sealed class ForkChildExecutionCoordinatorGraphComposeTests
             new EventStoreRepository(new GuidIdGenerator()),
             new ExecutionTerminalWriteGuard(new ExecutionRepository(), new PostgresExecutionCheckpointStore()),
             new PostgresExecutionCheckpointStore(),
+            new ExecutionCheckpointProjector(
+                new PostgresExecutionCheckpointStore(),
+                new ExecutionGraphProjectionRepository(new ExecutionRepository()),
+                executor,
+                NullLogger<ExecutionCheckpointProjector>.Instance),
             new ExecutionOwnershipTracker(),
             Options.Create(new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 }),
             NullLogger<ForkChildExecutionCoordinator>.Instance);

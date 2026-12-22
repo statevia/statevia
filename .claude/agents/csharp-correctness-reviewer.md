@@ -33,7 +33,7 @@ model: opus
 
 ### 状態と並行性
 
-- Execution や State の状態遷移で、終端の状態（Completed / Failed / Cancelled）を上書きしないか。更新の条件に現在の状態を含めているか（過去に lost update があった `ExecutionRepository.UpdateExecutionAndSnapshotAsync` と同じ種類の問題）。
+- Execution や State の状態遷移で、終端の状態（Completed / Failed / Cancelled）を上書きしないか。更新の条件に現在の状態を含めているか（過去に、実行の状態の更新で lost update があった）。
 - 同じ要求が二度来たとき（再試行、`X-Idempotency-Key`）に二重に作られないか。
 - コミット境界が `ICoreTransactionExecutor` / `ICoreUnitOfWork` の決まり（`docs/development-guidelines.md` §3.1）に沿い、途中で失敗したときに半端な状態が残らないか。
 - `CancellationToken` を受けたら下まで渡しているか。`async void` や待たれない Task が無いか。

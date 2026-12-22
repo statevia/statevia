@@ -114,71 +114,44 @@ internal sealed class ExecutionRepository : IExecutionRepository
 
     /// <inheritdoc />
     /// <remarks>
-    /// <para>status は <c>ExecuteUpdate</c>（テナント query filter を無視する。Worker など未解決テナントでも ID 指定更新できるようにする）。</para>
-    /// <para>明示の Cancel 以外で <c>Running</c> を書くときは、「終端でない行だけ」の条件を UPDATE 自体に含める。
-    /// 読んでから書く判定にすると、READ COMMITTED では判定のあとにコミットした終端の投影を遅れた <c>Running</c> が上書きする
-    /// （投影キューと checkpoint の persist が並行するときに起きる）。PostgreSQL は行ロックを待ったあと条件を最新の行で評価し直すので、
-    /// 条件つき UPDATE なら並行しても終端を戻さない。</para>
-    /// <para>条件に合わず status を更新しなかったときは graph も書かない。status と graph の組を逆行させない。</para>
-    /// <para>status の UPDATE で executions の行ロックを取ってから snapshot を読むので、同じ実行への投影の書き込みはこの行ロックで直列になる。</para>
-    /// <para>グラフの世代と反映済みの連番も、この行ロックの後に読むので、ロックを待つ間にコミットされた投影を見て判定できる。</para>
-    /// <para>snapshot は Ordinal 比較で未変化なら UPDATE しない（TOAST 回避）。変化した graph は終端時も含めて必ず書く。</para>
+    /// <para>「終端でない行だけ」の条件を UPDATE 自体に含める。読んでから書く判定にすると、READ COMMITTED では、
+    /// 判定の後にコミットした終端を遅れた <c>Running</c> が上書きする。PostgreSQL は行ロックを待った後に条件を最新の行で評価し直すので、
+    /// 条件つきの UPDATE なら、並行しても終端を戻さない。</para>
+    /// <para>テナント query filter は無視する（Worker など、テナントが未解決でも ID 指定で更新できるようにする）。</para>
     /// </remarks>
-    public async Task<ExecutionProjectionWriteResult> UpdateExecutionAndSnapshotAsync(
+    public async Task<bool> TryMarkRunningAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var updatedRows = await uow.GetDb().Executions
+            .IgnoreQueryFilters()
+            .Where(x => x.ExecutionId == executionId
+                && !TerminalProjectionStatuses.Contains(x.Status))
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.Status, ExecutionProjectionStatuses.Running)
+                    .SetProperty(x => x.UpdatedAt, now),
+                ct)
+            .ConfigureAwait(false);
+        return updatedRows > 0;
+    }
+
+    /// <inheritdoc />
+    public async Task WriteTerminalStatusAndGraphAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string status,
         string graphJson,
-        ExecutionGraphSource? source,
         CancellationToken ct)
     {
-        var db = uow.GetDb();
-        var now = DateTime.UtcNow;
-
-        var guardsTerminal = string.Equals(status, ExecutionProjectionStatuses.Running, StringComparison.Ordinal);
-        var isCancelled = string.Equals(status, ExecutionProjectionStatuses.Cancelled, StringComparison.Ordinal);
-        var target = db.Executions
-            .IgnoreQueryFilters()
-            .Where(x => x.ExecutionId == executionId);
-        if (guardsTerminal)
-            target = target.Where(x => !TerminalProjectionStatuses.Contains(x.Status));
-
-        var updatedRows = await target
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(x => x.Status, status)
-                    .SetProperty(x => x.UpdatedAt, now)
-                    .SetProperty(x => x.CancelRequested, x => x.CancelRequested || isCancelled),
-                ct)
-            .ConfigureAwait(false);
-        if (guardsTerminal && updatedRows == 0)
-            return ExecutionProjectionWriteResult.AlreadyTerminal;
-
-        var snapshot = await db.ExecutionGraphSnapshots
+        await WriteTerminalStatusAsync(uow, executionId, status, ct).ConfigureAwait(false);
+        var snapshot = await uow.GetDb().ExecutionGraphSnapshots
             .FirstOrDefaultAsync(x => x.ExecutionId == executionId, ct)
             .ConfigureAwait(false);
-        if (snapshot is null)
-            return ExecutionProjectionWriteResult.Written;
+        if (snapshot is null || string.Equals(snapshot.GraphJson, graphJson, StringComparison.Ordinal))
+            return;
 
-        if (source is not null)
-        {
-            if (guardsTerminal
-                && (snapshot.OwnerGeneration > source.OwnerGeneration || snapshot.ProjectedSeq > source.CheckpointSeq))
-            {
-                return ExecutionProjectionWriteResult.StatusOnly;
-            }
-
-            // グラフが同じでも世代は進める。前の持ち主の遅れた書き込みを、次から退けるため。
-            snapshot.OwnerGeneration = Math.Max(snapshot.OwnerGeneration, source.OwnerGeneration);
-        }
-
-        if (!string.Equals(snapshot.GraphJson, graphJson, StringComparison.Ordinal))
-        {
-            snapshot.GraphJson = graphJson;
-            snapshot.UpdatedAt = now;
-        }
-
-        return ExecutionProjectionWriteResult.Written;
+        snapshot.GraphJson = graphJson;
+        snapshot.UpdatedAt = DateTime.UtcNow;
     }
 
     /// <inheritdoc />
@@ -247,7 +220,7 @@ internal sealed class ExecutionRepository : IExecutionRepository
     }
 
     /// <inheritdoc />
-    /// <remarks>テナント query filter を無視して ID 指定で更新する（<see cref="UpdateExecutionAndSnapshotAsync"/> と同じ）。
+    /// <remarks>テナント query filter を無視して ID 指定で更新する（<see cref="TryMarkRunningAsync"/> と同じ）。
     /// テナントの境界は、受け付けの入口がテナントを条件に実行を読んで確かめる。</remarks>
     public Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
