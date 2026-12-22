@@ -399,48 +399,6 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                     b.ToTable("execution_runtime_checkpoints", (string)null);
                 });
 
-            modelBuilder.Entity("Statevia.Core.Application.Contracts.Persistence.ExecutionCursorRow", b =>
-                {
-                    b.Property<Guid>("ExecutionId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("execution_id");
-
-                    b.Property<string>("CurrentNodeId")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)")
-                        .HasColumnName("current_node_id");
-
-                    b.Property<string>("CurrentRuntimeId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)")
-                        .HasColumnName("current_runtime_id");
-
-                    b.Property<string>("CurrentWorkerId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)")
-                        .HasColumnName("current_worker_id");
-
-                    b.Property<string>("State")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)")
-                        .HasColumnName("state");
-
-                    b.Property<Guid>("TenantId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("tenant_id");
-
-                    b.Property<DateTime>("UpdatedAt")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_at");
-
-                    b.HasKey("ExecutionId");
-
-                    b.HasIndex("TenantId");
-
-                    b.ToTable("execution_cursors", (string)null);
-                });
-
             modelBuilder.Entity("Statevia.Core.Application.Contracts.Persistence.ExecutionGraphSnapshotRow", b =>
                 {
                     b.Property<Guid>("ExecutionId")
@@ -1687,21 +1645,6 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ExecutionId")
                         .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Statevia.Core.Application.Contracts.Persistence.ExecutionCursorRow", b =>
-                {
-                    b.HasOne("Statevia.Core.Application.Contracts.Persistence.ExecutionRow", null)
-                        .WithMany()
-                        .HasForeignKey("ExecutionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.HasOne("Statevia.Infrastructure.Persistence.TenantRow", null)
-                        .WithMany()
-                        .HasForeignKey("TenantId")
-                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

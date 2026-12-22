@@ -31,7 +31,6 @@ public static class PersistenceServiceCollectionExtensions
         services.AddScoped<IExecutionRepository, ExecutionRepository>();
         services.AddScoped<IExecutionGraphProjectionRepository, ExecutionGraphProjectionRepository>();
         services.AddScoped<IExecutionSummaryRepository, ExecutionSummaryRepository>();
-        services.AddScoped<IExecutionCursorRepository, ExecutionCursorRepository>();
         services.AddScoped<IExecutionWaitRepository, ExecutionWaitRepository>();
         services.AddScoped<IExecutionBranchRepository, ExecutionBranchRepository>();
         services.AddScoped<IExecutionWorkQueue, ExecutionWorkQueue>();

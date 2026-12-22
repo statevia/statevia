@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.19 |
-| 更新日 | 2026-12-20 |
+| Version | 1.20 |
+| 更新日 | 2026-12-22 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -96,10 +96,9 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 監査イベント（Event） | イベント | Execution に起きたことを `event_store` に残した記録。種別は 3 つだけ | `event_store.type` の値 `WorkflowStarted` / `WorkflowCancelled` / `EventPublished`（`EventStoreEventType`） | Fact ではない。`WorkflowCancelled` はキャンセルの処理が終わった後に残る。種別名の `Workflow` は旧語（[旧語として残る Workflow](#旧語として残る-workflow)）。管理操作の監査記録とは別 |
 | 監査記録 | 監査記録 | 管理操作を 1 件ずつ残したテナント単位の記録。業務の変更と同じトランザクションで書き、変更も削除もしない | `audit_records`、`AuditRecord`、操作名は `AuditOperations`（`api_key.issued` など） | 監査イベント（実行の記録）とは別。構造化ログ（アプリログ）とも別。UI で「監査ログ」と書かない |
 | 相関 ID | — | 1 つの外部要求から起きた監査イベントと監査記録をまとめる ID。HTTP の TraceId を使う | `correlation_id`、`CorrelationId` | 冪等キー（`X-Idempotency-Key`）とは別。本人の確認には使わない |
-| Read Model | — | UI と `GET /v1/executions*` が返す、表示用の正本 | `executions`、`execution_graph_snapshots` | Operational Projection とは別 |
+| Read Model | — | UI と `GET /v1/executions*` が返す、表示用の正本 | `executions`、`execution_graph_snapshots` | 実行の記録とは別 |
 | 実行の記録 | — | 実行を進める・再開する・終わらせる判断の根拠になる永続の記録。1 つのトランザクションで書く | `executions` の状態、`execution_waits`、`execution_runtime_checkpoints`、`execution_work_items`、`execution_branches` | 投影とは別。監査イベントとも別 |
 | 投影 | — | 実行の記録や Engine の状態から作る、表示用の写し。遅れることがあり、失っても作り直せる | `execution_graph_snapshots` | 実行の判断に使わない（例外は、開始の work item を取り直したときの「開始済みか」の判定） |
-| Operational Projection | — | Worker の運用のための投影。Read API の正本ではない。新しい行は書かない | `execution_cursors` | Read Model とは別。`execution_waits` は実行の記録 |
 | 保存の連番 | — | Checkpoint の中身を保存するたびに 1 増える番号。グラフがどの保存まで反映したかと比べる | `execution_runtime_checkpoints.checkpoint_seq`、`execution_graph_snapshots.projected_seq` | 所有の世代（`owner_generation`。所有を獲得するたびに増える）とは別 |
 | 追いつき（投影の） | — | グラフが保存済みの Checkpoint より遅れている実行を 30 秒ごとに見つけて、投影し直すこと | `ExecutionProjectionCatchUpHostedService`、ログ `70411`・`70412` | 所有の回復（lease の切れた実行を別の Worker が引き継ぐこと）とは別。実行は進めない |
 | work item | — | 実行の開始・再開・キャンセルを Worker へ配送する永続のキューの 1 件。lease つきで取り、終わると Complete する | `execution_work_items`、kind は `Start` / `Resume` / `Cancel`（`ExecutionWorkItemKinds`）、`IExecutionWorkQueue` | Command そのものではない（受け付けた Command を非同期に運ぶ入れ物）。監査イベントとも別 |

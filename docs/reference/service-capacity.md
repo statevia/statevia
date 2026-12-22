@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 0.16 |
-| 更新日 | 2026-09-18 |
+| Version | 0.17 |
+| 更新日 | 2026-12-22 |
 | 関連 | [capacity-load-testing.md](../guides/capacity-load-testing.md), [environment-variables.md](environment-variables.md), [data-integration.md](../specifications/data-integration.md), [wait-cancel.md](../specifications/execution/wait-cancel.md) |
 
 ---
+
+**Version 0.17（2026-12-22）**: 計測の表にある `execution_cursors` は 2026-12-22 に削除したと書いた。計測の値は変えていない。
 
 **Version 0.16（2026-09-18）**: D1 の終端 status 逆行禁止と persist 直前の live 再読込のあと、1×16・8 件を再計測して合格。Resume 8/8、投影エラー 0、Resume p95 約 696 ms。
 
@@ -137,6 +139,8 @@ C1 角はすべて Cancel 受理 128 / `Cancelled` 128、HTTP 5xx なし。`canc
 | 4 × 64 | 137 / 3.0 | 138 / 2.5 | 71 / 2.0 | 104 / 2.1 |
 
 ## L1 1×16 書き込み削減後（v0.7）
+
+この節と続く 2 つの節の表にある `execution_cursors` は、2026-12-22 に削除しました。値は計測した時点の記録です。
 
 v0.6 格子の 1 Worker × スロット 16 と同じセル（count 512、HTTP concurrency 16、`pg_stat_reset()` 直後）を、短寿命のプライマリ書き込み削減後に 1 回測りました。格子の他セルは再測していません。
 

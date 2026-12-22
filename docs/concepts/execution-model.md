@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.1 |
-| 更新日 | 2026-08-09 |
+| Version | 1.2 |
+| 更新日 | 2026-12-22 |
 | 関連 | [../specifications/execution/](../specifications/execution/), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md) |
 
 ---
@@ -33,7 +33,7 @@
 
 ### 5. Wait と Cancel
 
-EventWait など durable な待機は operational projection と整合します。キャンセルは協調的: 要求は Command として受理されますが、遷移はキャンセルが処理された**事実**まで保留されます。物理 Fork 下の分岐 Wait は子 execution へ配送し、親 Cancel は未終端子へカスケードします。
+EventWait など durable な待機は実行の記録（`execution_waits`）で、Checkpoint の待機から作ります。キャンセルは協調的: 要求は Command として受理されますが、遷移はキャンセルが処理された**事実**まで保留されます。物理 Fork 下の分岐 Wait は子 execution へ配送し、親 Cancel は未終端子へカスケードします。
 
 ### 6. 実行グラフの可視化
 

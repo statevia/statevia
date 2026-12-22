@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.17 |
-| 更新日 | 2026-12-21 |
+| Version | 1.18 |
+| 更新日 | 2026-12-22 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
 
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.18（2026-12-22）**: `execution_cursors` を削除した。
 
 **Version 1.17（2026-12-21）**: 待機・再開・合流の記録とグラフの投影を、別のトランザクションにした。グラフを一緒に書く例外を書いた。`execution_waits` は Checkpoint から作り、`execution_cursors` は書かない。
 
@@ -231,7 +233,6 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 - 途中失敗時はバッチ全体をロールバックし、再送時のべき等は本節の再送べき等に従う。
 - **Read Model の正本**: `executions` + `execution_graph_snapshots`。UI・SSE の正本は Read API / 投影済み JSON（§5.1）。終端後の GET graph は完了ノードを含む（HTTP 受理直後の空グラフは Worker 投影までの現行ギャップ）。
 - **`execution_waits`**: durable wait は初版 EventWait のみ。実行の記録であり、Checkpoint の待機から作る。グラフからは作らない。実行の状態・Checkpoint と同じトランザクションで書き、終端で消す。
-- **`execution_cursors`**: 書き込みをやめた。残っている行は終端で消す。読み手は無い。
 - 投影キューは HTTP 外のバックグラウンド処理のため、投影更新前に `executions.tenant_id` でテナント境界を設定してから repository を呼ぶ。execution 行が無いか、終端なら、Engine から作った途中のグラフは書かない。
 - **投影の元**: 実行が Engine に載っていれば Engine から、載っていなければ保存済みの Checkpoint から、グラフを作る。どちらから作るときもグラフだけを書き、実行の状態・待機・Checkpoint・所有は変えず、Engine も降ろさない。終端の実行なら、最後のグラフを書いた同じトランザクションで Checkpoint の行を消す。ほかの Worker が持ち主の実行は、Checkpoint から作らない。待機の保存と終端の記録の後は、Checkpoint からの投影を必ずキューに積む。
 - **終端**: 投影キューは終端を書かない。Engine が終端に着いていれば何もせず、所有を持つ Worker が実行の状態・待機の削除・終端の Checkpoint・親への通知を 1 つのトランザクションで記録するのに任せる（[durability.md](../concepts/durability.md)）。終端になった直後は、グラフが実行の状態より遅れることがある（`graphUpToDate` が `false`）。
