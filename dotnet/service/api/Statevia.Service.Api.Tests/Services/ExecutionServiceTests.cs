@@ -780,16 +780,6 @@ public sealed class ExecutionServiceTests
             _inner.TryGetProgressAsync(uow, executionId, ct);
     }
 
-    private sealed class FakeExecutionCursorRepository : IExecutionCursorRepository
-    {
-        public Task UpsertAsync(ICoreUnitOfWork uow, ExecutionCursorRow row, CancellationToken ct) => Task.CompletedTask;
-
-        public Task DeleteAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) => Task.CompletedTask;
-
-        public Task<ExecutionCursorRow?> GetByExecutionIdAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
-            Task.FromResult<ExecutionCursorRow?>(null);
-    }
-
     private sealed class FakeExecutionCheckpointStore : IExecutionCheckpointStore
     {
         public int UpsertCalls { get; private set; }
@@ -4972,9 +4962,8 @@ public sealed class ExecutionServiceTests
         var ownership = ownershipTracker ?? new ExecutionOwnershipTracker();
         var waits = waitRepo ?? new FakeExecutionWaitRepository();
         var terminalWriteGuard = new ExecutionTerminalWriteGuard(executions, checkpointStoreResolved);
-        var cursors = new FakeExecutionCursorRepository();
         var terminalRecorder = new ExecutionTerminalRecorder(
-            engine, executions, cursors, waits, checkpointStoreResolved, terminalWriteGuard, forkChildCoordinator);
+            engine, executions, waits, checkpointStoreResolved, terminalWriteGuard, forkChildCoordinator);
         var progressRecorder = new ExecutionProgressRecorder(
             engine,
             ownership,

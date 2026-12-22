@@ -90,10 +90,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string ApiKeyId = "api_key_id";
         public const string Description = "description";
         public const string Role = "role";
-        public const string CurrentNodeId = "current_node_id";
-        public const string CurrentRuntimeId = "current_runtime_id";
-        public const string CurrentWorkerId = "current_worker_id";
-        public const string State = "state";
         public const string NodeId = "node_id";
         public const string WaitKind = "wait_kind";
         public const string AllowedEvents = "allowed_events";
@@ -191,8 +187,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
     public DbSet<EventStoreRow> EventStore => Set<EventStoreRow>();
     /// <summary><c>execution_graph_snapshots</c>（実行グラフのスナップショット）テーブル。</summary>
     public DbSet<ExecutionGraphSnapshotRow> ExecutionGraphSnapshots => Set<ExecutionGraphSnapshotRow>();
-    /// <summary><c>execution_cursors</c> テーブル。</summary>
-    public DbSet<ExecutionCursorRow> ExecutionCursors => Set<ExecutionCursorRow>();
     /// <summary><c>execution_waits</c>（待機）テーブル。</summary>
     public DbSet<ExecutionWaitRow> ExecutionWaits => Set<ExecutionWaitRow>();
     /// <summary><c>execution_wait_subscriptions</c>（待機の購読）テーブル。</summary>
@@ -399,29 +393,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
             e.Property(x => x.ProjectedSeq).HasColumnName(Columns.ProjectedSeq);
             e.Property(x => x.OwnerGeneration).HasColumnName(Columns.OwnerGeneration);
-        });
-
-        // execution_cursors（operational projection）
-        modelBuilder.Entity<ExecutionCursorRow>(e =>
-        {
-            e.ToTable("execution_cursors");
-            e.HasKey(x => x.ExecutionId);
-            e.Property(x => x.ExecutionId).HasColumnName(Columns.ExecutionId);
-            e.Property(x => x.TenantId).HasColumnName(Columns.TenantId);
-            e.Property(x => x.CurrentNodeId).HasMaxLength(64).HasColumnName(Columns.CurrentNodeId);
-            e.Property(x => x.CurrentRuntimeId).HasMaxLength(128).HasColumnName(Columns.CurrentRuntimeId);
-            e.Property(x => x.CurrentWorkerId).HasMaxLength(128).HasColumnName(Columns.CurrentWorkerId);
-            e.Property(x => x.State).HasMaxLength(32).HasColumnName(Columns.State);
-            e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
-
-            e.HasOne<ExecutionRow>()
-                .WithMany()
-                .HasForeignKey(x => x.ExecutionId)
-                .OnDelete(DeleteBehavior.Cascade);
-            e.HasOne<TenantRow>()
-                .WithMany()
-                .HasForeignKey(x => x.TenantId)
-                .OnDelete(DeleteBehavior.Restrict);
         });
 
         // execution_waits（durable wait のみ。1 Wait = 1 行 + allowed_events jsonb）
@@ -782,10 +753,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
 
         modelBuilder.Entity<ExecutionRow>().HasQueryFilter(e =>
-            !_queryFilterOptions.IsEnabled ||
-            (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
-
-        modelBuilder.Entity<ExecutionCursorRow>().HasQueryFilter(e =>
             !_queryFilterOptions.IsEnabled ||
             (_tenantAccessor.IsResolved && e.TenantId == _tenantAccessor.TenantId));
 

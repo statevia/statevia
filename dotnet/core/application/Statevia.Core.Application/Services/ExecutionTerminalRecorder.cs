@@ -18,7 +18,6 @@ namespace Statevia.Core.Application.Services;
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="executions">実行の状態の書き込み。</param>
-/// <param name="executionCursors">実行カーソルの削除。</param>
 /// <param name="executionWaits">待機の削除。</param>
 /// <param name="checkpointStore">終端の Checkpoint の保存と所有の解除。</param>
 /// <param name="terminalWriteGuard">終端を書く前の確かめ。</param>
@@ -26,7 +25,6 @@ namespace Statevia.Core.Application.Services;
 internal sealed class ExecutionTerminalRecorder(
     IExecutionEngine engine,
     IExecutionRepository executions,
-    IExecutionCursorRepository executionCursors,
     IExecutionWaitRepository executionWaits,
     IExecutionCheckpointStore checkpointStore,
     ExecutionTerminalWriteGuard terminalWriteGuard,
@@ -127,7 +125,6 @@ internal sealed class ExecutionTerminalRecorder(
 
     private async Task ClearWaitsAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
-        await executionCursors.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
         await executionWaits.ReplaceWaitsAsync(uow, executionId, [], ct).ConfigureAwait(false);
     }
 
