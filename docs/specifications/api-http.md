@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.56 |
-| 更新日 | 2026-12-21 |
+| Version | 1.57 |
+| 更新日 | 2026-12-23 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -17,7 +17,7 @@
 - **MUST**: 定義版は immutable。`PUT /v1/definitions/{definitionId}` は新版 INSERT のみ（既存版の上書き禁止）。
 - **MUST**: 実行は開始時の `definition_version_id` に固定する。
 - **MUST**: 入力検証失敗は **422**、`error.code = VALIDATION_ERROR`（[data-integration.md](data-integration.md) §7）。
-- **MUST**: 実行ステータスは契約の値 `ACTIVE` / `COMPLETED` / `FAILED` / `CANCELED` / `UNKNOWN` で返す。投影の値（`Running` / `Cancelled` など）は返さない。一覧の `status` フィルタは `ACTIVE` / `COMPLETED` / `FAILED` / `CANCELED` だけを受け、それ以外は 422（§3.2.1）。
+- **MUST**: 実行ステータスは契約の値 `ACTIVE` / `COMPLETED` / `FAILED` / `CANCELED` / `UNKNOWN` で返す。内部の値（`Running` / `Cancelled` など）は返さない。一覧の `status` フィルタは `ACTIVE` / `COMPLETED` / `FAILED` / `CANCELED` だけを受け、それ以外は 422（§3.2.1）。
 - **MUST**: 定義名・イベント名・topic / 非空 key / resumeKey / 指定時の initialState は ASCII 識別子（先頭英字、以降英数字と `.` `_` `-`）。表示名（ユーザー / グループ / API キー / テナント）は ASCII ラベル（先頭末尾英数字。途中のみスペース可）。パスワードと実行 payload は文字種制限しない。既存の非 ASCII 識別子は GET では落ちず、次回 write で 422。
 - **SHOULD**: ミューテーションに `X-Idempotency-Key` を付与する（印字可能 ASCII。制御文字は 422）。
 - **SHOULD**: Start 時の `input` / state `output` を一覧・GET で既定返却しない（[io-log-masking.md](platform/io-log-masking.md)）。
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.57（2026-12-23）**: `executions.status` の値を「投影の値」ではなく「内部の値」と呼ぶ。`executions` は実行の記録で、投影ではないため。契約は変えていない。
 
 **Version 1.56（2026-12-21）**: 終端の実行の `graphUpToDate` と SSE の終了は、並列分岐の子孫もすべて終端になり、そのグラフも追いつくまで待つようにした。親の Cancel や合流の失敗では、子より先に親が終端になるため。
 
@@ -425,7 +427,7 @@ Request:
 
 - **`?limit=&offset=&status=&name=&definitionId=&projectId=&waiting=&needsAttention=&startedFrom=&startedTo=&sortBy=&sortOrder=`**（`limit` 必須）: 200 OK、`PagedResult<ExecutionResponse>`。
   - 対象は呼び出し元が Reader 以上の Project に属する定義の実行。`projectId` を付けるとその Project だけ。未所属は 0 件。実行リソース許可の外も件数から外す
-  - `status`: 実行ステータスの契約の値（`ACTIVE` / `COMPLETED` / `FAILED` / `CANCELED`。大文字小文字を区別する）。サーバーが投影の値に戻して `executions.status` 列と完全一致で絞る。空は絞り込まない
+  - `status`: 実行ステータスの契約の値（`ACTIVE` / `COMPLETED` / `FAILED` / `CANCELED`。大文字小文字を区別する）。サーバーが内部の値に戻して `executions.status` 列と完全一致で絞る。空は絞り込まない
   - `name`: `display_id` の部分一致（`Guid` 形式入力時は `execution_id` 完全一致も許容）
   - `definitionId`: Definition の displayId または UUID
   - `waiting`: `true` は待機中の実行だけ、`false` は待機中でない実行だけ。省略は絞り込まない（§3.2.2）
@@ -439,7 +441,7 @@ Request:
   - `items` / `totalCount` / `hasMore` は、`execution_branches.execution_id` に無いルート execution のみ。ネスト Fork の中間親も子 ID として除外する
 - 各 item は **`waiting`**（真偽値。§3.2.2）を持つ
 - `limit` 未指定・不正: **422**
-- `status` が許可値以外（投影の値 `Running` / `Cancelled` など、`UNKNOWN`、小文字を含む）: **422**（`field=status`、`message=status must be one of ACTIVE, COMPLETED, FAILED, CANCELED`）
+- `status` が許可値以外（内部の値 `Running` / `Cancelled` など、`UNKNOWN`、小文字を含む）: **422**（`field=status`、`message=status must be one of ACTIVE, COMPLETED, FAILED, CANCELED`）
 - `waiting` / `needsAttention` が `true` / `false` 以外: **422**（`field` は項目名）
 - `startedFrom` / `startedTo` の形式が不正（タイムゾーンが無い、日時でない）: **422**。`startedFrom` が `startedTo` 以上: **422**（`field=startedFrom`）
 - `sortBy` / `sortOrder` が許可値以外: **422**（`field=sortBy` / `sortOrder`、`message` に許可値）
@@ -447,15 +449,15 @@ Request:
 
 #### 3.2.1 実行ステータスの値
 
-HTTP の実行ステータスは次の契約の値だけを使う。DB の `executions.status`（投影の値）は変えず、応答を組み立てるときに変換する。ノードの状態（`ExecutionViewDto.nodes[*].status`）とは別の値の集合で、`FAILED` / `CANCELED` の綴りはそろえてある。
+HTTP の実行ステータスは次の契約の値だけを使う。DB の `executions.status`（内部の値）は変えず、応答を組み立てるときに変換する。ノードの状態（`ExecutionViewDto.nodes[*].status`）とは別の値の集合で、`FAILED` / `CANCELED` の綴りはそろえてある。
 
-| 契約の値 | 投影の値（`executions.status`） | 意味 | `status` フィルタ |
+| 契約の値 | 内部の値（`executions.status`） | 意味 | `status` フィルタ |
 | --- | --- | --- | --- |
 | `ACTIVE` | `Running` | 終端していない | 受ける |
 | `COMPLETED` | `Completed` | 正常に終わった | 受ける |
 | `FAILED` | `Failed` | 失敗で終わった | 受ける |
 | `CANCELED` | `Cancelled` | キャンセルで終わった | 受ける |
-| `UNKNOWN` | 上記以外 | 投影の値が想定外で判定できない | 受けない（投影に書かれる値ではなく、絞ると必ず 0 件のため） |
+| `UNKNOWN` | 上記以外 | 内部の値が想定外で判定できない | 受けない（DB に書かれる値ではなく、絞ると必ず 0 件のため） |
 
 使う場所: `ExecutionResponse.status`（一覧・取得・開始の 201）、`ExecutionViewDto.status`（§3.5）、タイムラインの `ExecutionStatusChanged` の `to`（§3.6。`ACTIVE` または `CANCELED`）。
 

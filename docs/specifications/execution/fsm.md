@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6 |
-| 更新日 | 2026-11-13 |
+| Version | 1.7 |
+| 更新日 | 2026-12-23 |
 | 関連 | [concepts/execution-model.md](../../concepts/execution-model.md), [wait-cancel.md](wait-cancel.md), [events-and-commands.md](events-and-commands.md), [../../reference/glossary.md](../../reference/glossary.md) |
 
 ---
@@ -18,6 +18,8 @@
 - **MUST**: 実行器の無い状態に遷移したら、`on.Failed` を辿らずに実行を Failed にする（下記「実行器の無い状態」）。
 
 背景は [execution-model](../../concepts/execution-model.md)、語の区別は [用語集](../../reference/glossary.md) を参照。
+
+**Version 1.7（2026-12-23）**: `executions.status` の値を「投影値」ではなく「内部の値」と呼ぶ。内部の値を書く主体を、Engine のスナップショットからの写しではなく、所有を持つ Worker の実行の記録に直した。
 
 **Version 1.6（2026-11-13）**: HTTP の実行ステータスを実装と一致させた。応答は契約の値（`ACTIVE` など）だけを返し、`status` フィルタは `UNKNOWN` を受けない。
 
@@ -107,9 +109,9 @@ Join 以外の状態は、`IStateExecutorFactory.GetExecutor` で実行器を取
 
 ### Execution
 
-Execution のライフサイクルは、内部の投影値と HTTP の値の二層で表す。
+Execution のライフサイクルは、内部の値と HTTP の値の二層で表す。
 
-| 投影（`executions.status`） | HTTP | 意味 |
+| 内部の値（`executions.status`） | HTTP | 意味 |
 | --- | --- | --- |
 | `Running` | `ACTIVE` | 終端していない |
 | `Completed` | `COMPLETED` | 正常に終わった |
@@ -117,7 +119,7 @@ Execution のライフサイクルは、内部の投影値と HTTP の値の二�
 | `Cancelled` | `CANCELED` | キャンセルで終わった |
 | `Unknown` / 想定外の値 | `UNKNOWN` | スナップショットが無いなど、判定できない。HTTP の `status` フィルタでは受けない |
 
-投影値は Engine のスナップショットから写し（`ExecutionProjectionOrchestrator.MapStatus`）、HTTP の値は応答を組み立てるときに `ExecutionStatusMapper`（Core.Application.Contracts）で変換する。HTTP に投影の値は出さない。一覧の `status` フィルタは契約の値を投影の値に戻して絞る（[api-http.md](../api-http.md) §3.2.1）。終端（`Completed` / `Failed` / `Cancelled`）からは戻らない。キャンセルの要求を受けたかどうかは、ステータスとは別の `cancel_requested` で持つ。
+内部の値は実行の記録で、所有を持つ Worker が書く。終端の値は、保存した Checkpoint があればその状態から決める（`ExecutionProjectionStatusMapping`）。HTTP の値は応答を組み立てるときに `ExecutionStatusMapper`（Core.Application.Contracts）で変換する。HTTP に内部の値は出さない。一覧の `status` フィルタは契約の値を内部の値に戻して絞る（[api-http.md](../api-http.md) §3.2.1）。終端（`Completed` / `Failed` / `Cancelled`）からは戻らない。キャンセルの要求を受けたかどうかは、ステータスとは別の `cancel_requested` で持つ。
 
 失敗とキャンセルが重なったときにどちらで終わるかは、上の「失敗事実と on.Failed」の順で決まる。キャンセルの受け付けと収束は [wait-cancel.md](wait-cancel.md) を正とする。
 

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.18 |
-| 更新日 | 2026-12-22 |
+| Version | 1.19 |
+| 更新日 | 2026-12-23 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
 
@@ -13,7 +13,7 @@
 ## Normative 要約
 
 - **MUST**: UI は状態を直接書き換えず、Command を API 経由で発行する。
-- **MUST**: HTTP read-model（`GET /v1/executions` / graph）は **DB projection**（`executions` / `execution_graph_snapshots`）を正とする。
+- **MUST**: HTTP read-model（`GET /v1/executions` / graph）は、実行の状態を実行の記録（`executions`）から、グラフを投影（`execution_graph_snapshots`）から読む。グラフは実行の状態より遅れることがあり、追いついたかは `graphUpToDate` で返す。
 - **MUST**: 実行の記録（`executions` の状態 / durable wait / Checkpoint）と `event_store` の更新は、該当ミューテーションの**同一トランザクション**内で整合させる。グラフスナップショットは表示用の投影で、このトランザクションに入れない（例外は §3.3）。
 - **MUST**: Engine は純粋ロジックとし、I/O は Service API が担当する。
 - **SHOULD**: Cancel / Publish 等は契約どおりの tx 分割と Serializable リトライを用いる。
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.19（2026-12-23）**: 実行の Read Model を、実行の状態（実行の記録）とグラフ（投影）に分けて書いた。`executions.status` の値を「投影の値」ではなく「内部の値」と呼ぶ。
 
 **Version 1.18（2026-12-22）**: `execution_cursors` を削除した。
 
@@ -83,7 +85,7 @@
 1. UI は「状態を直接書き換えない」
    - UIは **Command** を送るだけ
 
-2. UI が読むのは **Read Model**（投影）
+2. UI が読むのは **Read Model**（実行の状態は実行の記録、グラフは投影）
    - UI は Event を直接読む必要はない（監査画面は例外）
 
 3. Core は “ライブラリ” として Service API に組み込む（現状）
@@ -122,7 +124,7 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 }
 ```
 
-- **`status`**: 実行ステータスの契約の値。投影の値（`Running` / `Cancelled` など）は返さない（[api-http.md](api-http.md) §3.2.1）。
+- **`status`**: 実行ステータスの契約の値。内部の値（`Running` / `Cancelled` など）は返さない（[api-http.md](api-http.md) §3.2.1）。
 - キャンセルの要求を受けたかどうかは `status` ではなく `cancelRequested` で表す。要求を受けたときか、`CANCELED` で終わったときに `true` になり、その後は戻らない。
 - 要求と完了・失敗が行き違うと、`COMPLETED` や `FAILED` で `cancelRequested` が `true` の実行になる。実行の結果は `status` で判断する。
 

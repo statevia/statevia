@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.0 |
-| 更新日 | 2026-07-07 |
+| Version | 1.1 |
+| 更新日 | 2026-12-23 |
 | 関連 | [definition.md](definition.md), [../architecture/overview.md](../architecture/overview.md) |
 
 ---
@@ -39,7 +39,7 @@ Statevia は次の原則に基づいて設計されています。
 1. **定義を書く** — YAML でワークフローを記述し Service API に publish する
 2. **実行を開始する** — API が Engine を起動し、永続化とイベント記録を行う
 3. **Action で拡張する** — Module としてビジネスロジックを登録し、Policy に従って実行する
-4. **観測する** — UI や API で実行グラフ・状態を read-model として参照する
+4. **観測する** — UI や API で実行の状態と実行グラフを参照する。グラフは実行の記録から作る表示用の写し（投影）で、実行の状態より少し遅れることがある
 
 レイヤー構成の詳細は [architecture/overview.md](../architecture/overview.md)。最短手順は [guides/getting-started.md](../guides/getting-started.md)。
 

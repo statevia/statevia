@@ -5,7 +5,7 @@
 
 /**
  * 実行全体の状態（Service API の HTTP の契約の値）。
- * 投影の値（`Running` / `Cancelled` など）は API が返さない。`UNKNOWN` は投影の値が想定外のときだけ返る。
+ * 内部の値（`executions.status` の `Running` / `Cancelled` など）は API が返さない。`UNKNOWN` は内部の値が想定外のときだけ返る。
  */
 export type ExecutionStatus = "ACTIVE" | "COMPLETED" | "FAILED" | "CANCELED" | "UNKNOWN";
 
