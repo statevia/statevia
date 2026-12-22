@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.36 |
-| 更新日 | 2026-12-21 |
+| Version | 1.37 |
+| 更新日 | 2026-12-22 |
+
+**Version 1.37（2026-12-22）**: 書き手も読み手も無くなった `execution_cursors` を削除した（マイグレーション `DropExecutionCursors`）。Down は空のテーブルを作り直すだけ。古い版の Service API・Worker が残っているうちに当てない。
 
 **Version 1.36（2026-12-21）**: `execution_waits` を Checkpoint の待機から作るようにした。`execution_cursors` への書き込みをやめた。終端でない実行の `execution_runtime_checkpoints` の行は消さない。列は変えていない。
 
@@ -88,7 +90,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | `tenants.tenant_id` | uuid | 内部 FK・JWT クレーム `tenant_id`・セキュリティ系テーブルの `tenant_id` FK |
 | `tenant_key` | varchar(64) | SDK / CLI / `X-Tenant-Id`（HTTP 契約）。実行系 FK には使わない。ログイン失敗ロックは JWT 前のためこのキーで点取得する |
 
-実行系テーブル（`definitions` / `executions` / `execution_cursors` / `event_delivery_dedup` / レガシー `workflow_definitions`）の `tenant_id` は **`uuid` + FK → `tenants.tenant_id`**（マイグレーション `ExecutionTenantIdUuidFk`）。
+実行系テーブル（`definitions` / `executions` / `event_delivery_dedup` / レガシー `workflow_definitions`）の `tenant_id` は **`uuid` + FK → `tenants.tenant_id`**（マイグレーション `ExecutionTenantIdUuidFk`）。
 
 ---
 
@@ -105,7 +107,6 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | executions | ExecutionSpace | 実行インスタンスの projection（状態・版固定・キャンセル要求） |
 | event_store | ExecutionSpace | イベントソース（append-only、execution 単位で seq 付与） |
 | execution_graph_snapshots | ExecutionSpace | 実行グラフのスナップショット（projection） |
-| execution_cursors | ExecutionSpace | 現在位置の operational projection（read-model 正本外）。新しい行は書かない |
 | execution_waits | ExecutionSpace | durable wait（EventWait / CallbackWait / DelayWait）の永続化 |
 | execution_wait_subscriptions | ExecutionSpace | Wait の subscribe 購読行（topic / correlation 厳密一致） |
 | execution_branches | ExecutionSpace | Fork 物理子の親子リンク正本（親 Join 集約用） |
@@ -140,7 +141,6 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | `project_accesses` | project 認可の **truth**（呼び出し元 Principal の `reader` / `executor` / `publisher` / `admin`） |
 | `executions.definition_version_id` | 開始時に固定した版（execution correctness） |
 | `event_store` / `execution_graph_snapshots` | 実行履歴・グラフの durable 正（既存方針） |
-| `execution_cursors` | **operational projection**（分散スケジューラ向け現在位置。GET 正本ではない） |
 | `execution_waits` | **durable wait** のみ（初版: EventWait）。実行の記録。Checkpoint の待機から作る |
 
 ### 1.2 Platform テーブルと QueryFilter
@@ -304,18 +304,6 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | updated_at | timestamptz | NOT NULL | 更新日時 |
 | projected_seq | bigint | NOT NULL, 既定 0 | このグラフに反映済みの保存の連番（`execution_runtime_checkpoints.checkpoint_seq`）。保存済みの Checkpoint からグラフを作ったときだけ進め、小さくはしない |
 | owner_generation | bigint | NOT NULL, 既定 0 | このグラフを書いた持ち主の所有の世代。古い世代の持ち主が新しいグラフを上書きしないために使う。所有を持たない経路の書き込みでは変えない |
-
-### 2.10.1 execution_cursors
-
-| カラム | 型 | 制約 | 説明 |
-| --- | --- | --- | --- |
-| execution_id | uuid | PK, FK → executions, NOT NULL | 実行 ID |
-| tenant_id | uuid | FK → tenants, NOT NULL | テナント（内部 UUID） |
-| current_node_id | varchar(64) | NULL | 現在アクティブなグラフノード ID |
-| current_runtime_id | varchar(128) | NULL | 将来 RuntimeSpace 連携用 |
-| current_worker_id | varchar(128) | NULL | worker 識別子 |
-| state | varchar(32) | NOT NULL | Running / Completed 等 |
-| updated_at | timestamptz | NOT NULL | 更新日時 |
 
 ### 2.10.2 execution_waits
 
@@ -802,7 +790,7 @@ erDiagram
 - **executions.definition_version_id** → **definition_versions.definition_version_id**（実行開始時の版固定）。
 - **executions.definition_id** → **definitions.definition_id**（論理参照。版の正は `definition_version_id`）。
 - **event_store** / **execution_graph_snapshots** → **executions.execution_id**。
-- **operational / durable 実行系**（cursors / waits / checkpoints / work_items）は §3.3 を参照。
+- **durable 実行系**（waits / checkpoints / work_items）は §3.3 を参照。
 - **workflow_definitions** は図から省略（レガシー。バックフィル後は `definitions` / `definition_versions` が正）。
 
 ### 3.1 Platform（テナント・Principal・認可）
@@ -992,13 +980,12 @@ erDiagram
 - **project_accesses** は **認可 truth**（`reader` / `executor` / `publisher` / `admin`）。付与先は同一テナントの Principal。複合 PK は `(project_id, principal_id)`。
 - **definitions** の slug 一意性は **project 内**（`UNIQUE(project_id, slug) WHERE deleted_at IS NULL`）。`definitions.tenant_id` は内部 UUID。
 
-### 3.3 ExecutionSpace（operational / durable）
+### 3.3 ExecutionSpace（durable）
 
-実行の operational projection・durable wait・ランタイム checkpoint（所有・fencing）・ワークキュー。§3 の投影系（`event_store` 等）とは別に描く。
+durable wait・ランタイム checkpoint（所有・fencing）・ワークキュー。§3 の投影系（`event_store` 等）とは別に描く。
 
 ```mermaid
 erDiagram
-  executions ||--o| execution_cursors : "execution_id"
   executions ||--o{ execution_waits : "execution_id"
   executions ||--o| execution_runtime_checkpoints : "execution_id"
   executions ||--o{ execution_work_items : "execution_id"
@@ -1009,16 +996,6 @@ erDiagram
     uuid execution_id PK
     uuid tenant_id FK
     string status
-  }
-
-  execution_cursors {
-    uuid execution_id PK
-    uuid tenant_id FK
-    string current_node_id
-    string current_runtime_id
-    string current_worker_id
-    string state
-    timestamptz updated_at
   }
 
   execution_waits {
@@ -1073,7 +1050,6 @@ erDiagram
   }
 ```
 
-- **execution_cursors**: 現在位置の operational projection（GET 正本ではない）。
 - **execution_waits**: 1 Wait ノード = 1 行。複合 PK `(execution_id, node_id)`。
 - **execution_wait_subscriptions**: `(execution_id, node_id)` → `execution_waits` ON DELETE CASCADE。照合は `(topic, correlation_key)` 厳密一致。
 - **execution_runtime_checkpoints**: 文書キー = `execution_id`。`owner_worker_id` / `lease_until` / `owner_generation` で Worker 所有と fencing。Wait 中・未所有は所有者 NULL。
@@ -1177,6 +1153,7 @@ erDiagram
 | `20261206035310_AddTenantLimitOverrides` | `tenant_limit_overrides` を追加 |
 | `20261219105407_DeleteTerminalExecutionCheckpoints` | 終端の実行に残った、持ち主の無い `execution_runtime_checkpoints` の行を消す（データだけ。Down では戻さない） |
 | `20261219160311_AddProjectionSequenceColumns` | `execution_runtime_checkpoints.checkpoint_seq` と、`execution_graph_snapshots.projected_seq`・`owner_generation` を足す（いずれも bigint、既定 0） |
+| `20261222113300_DropExecutionCursors` | 書き手も読み手も無くなった `execution_cursors` を削除。Down は空のテーブルを作り直すだけ。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版は終端の記録で `execution_cursors` の行を消すので、表が無いと終端を記録できない） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.21 |
-| 更新日 | 2026-12-19 |
+| Version | 1.22 |
+| 更新日 | 2026-12-22 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.22（2026-12-22）**: 表を消すマイグレーションを当てる順番を書いた。
 
 **Version 1.21（2026-12-19）**: 停止の猶予に足す後片付けの時間を 30 秒から 50 秒に直した。
 
@@ -42,6 +44,7 @@
 - Docker / Docker Compose が利用できること
 - リポジトリルートに **`.env`** があること（初回は `cp .env.example .env`）。`POSTGRES_*` は compose の `postgres` / `service-api` で共有する
 - 初回は **EF Core マイグレーション**で DB スキーマを作成する（`service-api` コンテナ起動前または起動後にホストから実行する運用が一般的）
+- 既存の DB を更新するとき、表を消すマイグレーション（例: `DropExecutionCursors`）は、Service API と Worker をすべて新しい版に入れ替えてから当てる。古い版が残っていると、消した表を使う処理が失敗する
 
 ## 起動
 
