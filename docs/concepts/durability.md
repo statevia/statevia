@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.15.0 |
-| 更新日 | 2026-12-21 |
+| Version | 1.16.0 |
+| 更新日 | 2026-12-23 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.16.0（2026-12-23）**: 何が正本かを、実行の記録（実行の状態・待機・checkpoint・work item）と投影（グラフ）に分けて書いた。削除した `execution_cursors` の記述を外し、Cancel の受理と終端の記録の分担を書き直した。
 
 **Version 1.15.0（2026-12-21）**: 待機・再開・recovery・合流の記録から、グラフの書き込みを外した。グラフの書き込みが失敗しても、実行の状態・待機・checkpoint は残り、実行は進む。待機は checkpoint から作る。`Running` の実行の checkpoint は消さない。再開とキャンセルの前に、投影を待つのをやめた。
 
@@ -47,15 +49,16 @@
 
 **Version 1.5.6（2026-09-08）**: 暫定容量指針と負荷計測ガイドへの導線を追加。
 
-Statevia は実行の進行を **PostgreSQL** 上の projection と **event_store** で支えます。Engine 自体はインメモリで動きますが、Service API がトランザクション境界を持ち、開始・キャンセル・publish 等のミューテーションを durable に記録します。Wait で停止した実行はランタイムチェックポイントから hydrate でき、非同期の再開要求は耐久ワークキューで配送します。
+Statevia は実行の進行を **PostgreSQL** 上の実行の記録と **event_store** で支えます。Engine 自体はインメモリで動きますが、Service API がトランザクション境界を持ち、開始・キャンセル・publish 等のミューテーションを durable に記録します。Wait で停止した実行はランタイムチェックポイントから hydrate でき、非同期の再開要求は耐久ワークキューで配送します。
 
 チェックポイント本体は Application の **`IExecutionCheckpointStore`**（文書キー = `executionId`）経由でのみ扱います。現行実装は Postgres テーブル `execution_runtime_checkpoints` ですが、契約は RDB 行ではなく文書ストアとして定義しており、将来 MongoDB / DynamoDB 等へ差し替え可能な境界にしています。
 
 ## 何が正本か
 
-- **実行の read-model**（一覧・GET execution・GET graph）: `executions` と `execution_graph_snapshots` 等の DB projection
+- **実行の状態**（一覧・GET execution）: 実行の記録（`executions`）。待機（`execution_waits`）・checkpoint・work item も実行の記録で、実行を進める判断はこれだけを根拠にします
+- **実行グラフ**（GET graph）: 投影（`execution_graph_snapshots`）。実行の記録から作る表示用の写しで、実行の状態より遅れることがあります。追いついたかは `GET /v1/executions/{executionId}` の `graphUpToDate` で分かります
 - **定義**: `definitions` / `definition_versions`（immutable 版）
-- **イベント履歴**: `event_store` への append（同一トランザクション内で projection と整合）
+- **イベント履歴**: `event_store` への append（同一トランザクション内で実行の記録と整合）
 - **Hosted Fork の親子リンク / Join 充足**: `execution_branches`（親の durable Wait ではない）
 
 in-process の `GetSnapshot` はデバッグやコールバック経路向けであり、HTTP API の正本ではありません。
@@ -64,9 +67,9 @@ in-process の `GetSnapshot` はデバッグやコールバック経路向けで
 
 ## 開始とミューテーション
 
-**Start** の受理は、ReadCommitted の 1 トランザクションで executions・空のグラフのスナップショット・event_store の `WorkflowStarted`・開始の work item（と必要なら command_dedup）をまとめて commit します。カーソルと wait はこの時点では書かず、受理のあと Worker が queued Start を処理して、グラフと一緒に書きます（durable Wait が無ければ書きません）。再 claim 時に非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しません（開始をやり直すと、最初の待機までの Action がもう一度動くため）。空グラフかつ checkpoint なしなら Start します。非空 graph で、正当な checkpoint が無く、同一プロセスにも載っておらず、完了済みの待機のノードも無い実行は、最初の待機より前でプロセスが止まった実行として `Failed` にします（次節）。それ以外は Complete のみです。
+**Start** の受理は、ReadCommitted の 1 トランザクションで executions・空のグラフのスナップショット・event_store の `WorkflowStarted`・開始の work item（と必要なら command_dedup）をまとめて commit します。待機はこの時点では書かず、受理のあと Worker が queued Start を処理し、待機に着いたときに実行の記録として書きます（durable Wait が無ければ書きません）。再 claim 時に非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しません（開始をやり直すと、最初の待機までの Action がもう一度動くため）。空グラフかつ checkpoint なしなら Start します。非空 graph で、正当な checkpoint が無く、同一プロセスにも載っておらず、完了済みの待機のノードも無い実行は、最初の待機より前でプロセスが止まった実行として `Failed` にします（次節）。それ以外は Complete のみです。
 
-**Cancel / Publish** 等は受信記録（tx1）と Serializable リトライ付きの投影更新（tx2）に分かれる経路があります。詳細な順序とフィールドは Specification を参照してください。
+**Cancel** の受理は、Cancel を受け付けたフラグ（`cancel_requested`）と Cancel の work item を 1 つのトランザクションで書き、実行の状態とグラフは書きません。受理は所有を持たないので、書くと、並行する Worker が書いた終端を古い状態に戻しうるためです。終端は、work item を処理した、所有を持つ Worker が実行の記録として書きます（「待機とグラフ」の節の所有の説明）。待機の再開も、受理の後は work item を通して Worker が記録します。詳細な順序とフィールドは Specification を参照してください。
 
 ## プロセスが止まったとき
 
@@ -104,7 +107,7 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 待機の後や合流の後で途中だった Action がもう一度動く経路があるので、外部に副作用を残す Action は冪等に作るか、適用済みかを確かめてから処理してください（[Action と Module の「Action が 2 回動く場合」](actions.md#action-が-2-回動く場合)）。
 
-## Wait と cursor
+## 待機とグラフ
 
 `execution_waits`（EventWait の durable wait）は、実行の状態・checkpoint と**同一トランザクション**で書きます。中身は checkpoint の待機から作り、グラフからは作りません。待機に着いたとき、待機がある間のノードの完了、再開・recovery・合流の記録で書き、再開した待機と終端の実行の待機は消します。
 

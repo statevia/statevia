@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 0.17 |
-| 更新日 | 2026-12-22 |
+| Version | 0.18 |
+| 更新日 | 2026-12-23 |
 | 関連 | [capacity-load-testing.md](../guides/capacity-load-testing.md), [environment-variables.md](environment-variables.md), [data-integration.md](../specifications/data-integration.md), [wait-cancel.md](../specifications/execution/wait-cancel.md) |
 
 ---
+
+**Version 0.18（2026-12-23）**: 実行の記録とグラフ（投影）を別のトランザクションにした後の L1、Worker の引き継ぎ、待機中 1 万件での追いつきを測った。受理と完了の読み方を、終端は Worker が記録すると直した。
 
 **Version 0.17（2026-12-22）**: 計測の表にある `execution_cursors` は 2026-12-22 に削除したと書いた。計測の値は変えていない。
 
@@ -225,6 +227,43 @@ L1 の 1 回目は 300 s タイムアウト（JSON なし）。再走で 512/512
 
 v0.15 の D1 は、API 再起動後にグラフ snapshot が Completed でも `executions.status` が Running のままでタイムアウトしました。v0.16 は終端 status を Running で上書きせず、persist 直前に live 投影を取り直します。HEAD `e9cbf5f9` に未コミットのその修正を載せた API イメージで測っています。
 
+## 実行の記録と投影の分離の後（v0.18）
+
+実行の状態・待機・checkpoint（実行の記録）と、グラフ（投影）を別のトランザクションで書くようにした後に測りました。参照構成は split-runtime（1 Worker × スロット 16、`CancelConcurrency` 1）です。
+
+### L1
+
+512 件、HTTP concurrency 16。分離の前（git `b0b235be`）と後（git `6d8e1467`）を交互に 8 回ずつ測りました。
+
+| 項目 | 分離の前 | 分離の後 |
+| --- | --- | --- |
+| 計測ツールの完了レート（中央値、範囲） | 70.4 exec/s（58.5〜74.3） | 61.1 exec/s（39.1〜67.0） |
+| Start 受理 p95 | 162 ms | 198 ms |
+| DB で見た、全件が終端に着くまでのレート | 73.6 exec/s | 89.8 exec/s |
+| DB で見た、最後のグラフまでのレート | 73.6 exec/s | 75.6 exec/s |
+| 完了 p95（DB の `executions.updated_at - started_at`） | 3350 ms | 2340 ms |
+| グラフ p95（DB の `execution_graph_snapshots.updated_at - started_at`） | 3350 ms | 3620 ms |
+
+- 実行が終端に着く速さは上がり、グラフは少し後から追いつきます。
+- 計測ツールの完了レートが下がったのは、`GET /v1/executions/{executionId}` が 1 回あたり約 2.6 ms 重くなったためです（`graphUpToDate` の計算の分）。ツールは 512 件を 1 件ずつ順に問い合わせるので、終端の検知がその分遅れます。終端の実行に順に 512 回問い合わせると、分離の前は 5.7〜5.9 s、後は 6.8〜7.2 s でした。
+
+### Worker の引き継ぎ
+
+Worker を 2 台にし、10 秒の Action の実行を 24 件始めて、3 秒後に 1 台を止めました。
+
+| 止め方 | 結果 | 最後のグラフまで |
+| --- | --- | --- |
+| 強制終了（`docker kill`） | 24 件すべてが終端に着き、グラフも追いついた。止めた Worker の 8 件は `Failed`（最初の待機より前で止まった実行。[durability.md](../concepts/durability.md)） | 約 58 s（lease が切れてから引き継ぐ） |
+| 通常の停止（`docker stop`） | 24 件すべてが `Completed` | 約 39 s |
+
+### 待機中 1 万件
+
+待機 1 つの定義で 1 万件を開始しました（110 s、エラー 0）。グラフが遅れている実行は開始の直後に 2308 件あり、20 s 後には 0 件になりました。
+
+グラフの追いつき（30 s ごと）が遅れた実行を探す問い合わせは、遅れの無い状態で 1 回 120〜150 ms でした。このとき `executions` を全件読んでいたため、実行の総数に比例して延びる形でした。git `37ff4fe4` で `executions` を主キーで引く形にし、同じ条件の実行計画で 131 ms から 10〜12 ms になりました（持ち主のいない checkpoint 2736 件、`executions` 約 17 万件）。
+
+測った後の 1 万件の Cancel は、受理が 20.6 s（エラー 0）で、Worker が約 1 時間で順にすべて `Cancelled` にしました。
+
 ## 履歴: Phase 0（プロセス同居）
 
 Version 0.4 までの参照構成は `phase0-single-api`（既定 compose、Worker / Scheduler は API プロセス内、`MaxConcurrency` 既定 1）でした。2026-09-08〜09 の `ref-dev` 要約:
@@ -237,7 +276,7 @@ Version 0.4 までの参照構成は `phase0-single-api`（既定 compose、Work
 
 ## スケールの読み方
 
-- **受理 ≠ 完了。** `POST /v1/executions` の 201 はキュー投入です。完了は Worker の claim と投影更新の後です。
+- **受理 ≠ 完了。** `POST /v1/executions` の 201 はキュー投入です。完了は、Worker が claim して処理し、終端を記録した後です。グラフはその後に追いつきます（`GET /v1/executions/{executionId}` の `graphUpToDate`）。
 - **L1O 占有。** builtin `sleep` 500ms でスロットを握ります（CPU は焼きません）。1×16・512 件の完了レートは約 7.5 exec/s で、理論上限（約 32 exec/s）を下回ります。work item poll 1s と終端待ちが乗ります。noop の L1 書き込み天井とは別物です。
 - **Wait / Resume。** 滞留中の実行は Running のまま waits を持ちます。再開の正本は `POST /v1/executions/{id}/nodes/{nodeId}/resume` です。GET `/waits` はグラフ snapshot です。WAITING が揃わないと L2 ウェーブはタイムアウトします。
 - **DelayWait。** 期限検知の poll（既定 5s）が下限になります。現行の HTTP Definition では DelayWait を定義できないため、期限〜Resume の実測セルは未計測です。
