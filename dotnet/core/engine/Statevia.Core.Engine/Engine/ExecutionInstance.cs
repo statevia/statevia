@@ -1,4 +1,5 @@
 using Statevia.Core.Engine.Abstractions;
+using Statevia.Core.Engine.Definition;
 using Statevia.Core.Engine.ExecutionGraphs;
 using Statevia.Core.Engine.FSM;
 using Statevia.Core.Engine.Join;
@@ -42,6 +43,21 @@ public sealed class ExecutionInstance : IDisposable
     private readonly ConcurrentDictionary<Guid, byte> _appliedPublishClientEventIds = new();
     private readonly ConcurrentDictionary<Guid, byte> _appliedCancelClientEventIds = new();
     private readonly CancellationTokenSource _actionCts = new();
+    private string? _graphHash;
+    private long _checkpointSeq;
+
+    /// <summary>定義の GraphHash。同じ定義を何度も計算し直さないよう、最初に使うときに計算して持つ。</summary>
+    internal string GraphHash => _graphHash ??= GraphHasher.Compute(Definition);
+
+    /// <summary>Checkpoint の連番（実行ごとに単調増加）。</summary>
+    internal long CheckpointSeq => Interlocked.Read(ref _checkpointSeq);
+
+    /// <summary>
+    /// Checkpoint の連番を 1 増やし、増やした後の値を返す。Host が Checkpoint を取り出す契機（ノード完了・待機への到着）の前に呼ぶ。
+    /// </summary>
+    /// <remarks>ステップを導入するまでの暫定の呼び出し位置。ステップの導入後は、ステップごとに 1 回だけ呼ぶ。</remarks>
+    /// <returns>増やした後の連番。</returns>
+    internal long AdvanceCheckpointSeq() => Interlocked.Increment(ref _checkpointSeq);
 
     /// <summary>end 到達で完了したか。</summary>
     public bool IsCompleted { get; private set; }
@@ -325,34 +341,45 @@ public sealed class ExecutionInstance : IDisposable
                     StartedJoins = []
                 };
 
+            var graphData = Graph.ExportCheckpoint();
             return new ExecutionRuntimeCheckpoint
             {
                 SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
                 ExecutionId = ExecutionId,
                 DefinitionName = Definition.Name,
+                GraphHash = GraphHash,
+                CheckpointSeq = CheckpointSeq,
+                Phase = CheckpointFactory.DerivePhase(IsCompleted || IsCancelled || IsFailed, graphData.Nodes),
                 IsCompleted = IsCompleted,
                 IsCancelled = IsCancelled,
                 IsFailed = IsFailed,
-                ActiveStates = _activeStates.ToList(),
-                StateAttempts = new Dictionary<string, int>(_stateAttempts, StringComparer.OrdinalIgnoreCase),
-                StateOutputs = _stateOutputs.ToDictionary(
-                    kv => kv.Key,
-                    kv => CheckpointJson.ToElement(kv.Value),
-                    StringComparer.OrdinalIgnoreCase),
-                AppliedPublishClientEventIds = _appliedPublishClientEventIds.Keys.ToList(),
-                AppliedCancelClientEventIds = _appliedCancelClientEventIds.Keys.ToList(),
+                ActiveStates = _activeStates.Order(StringComparer.Ordinal).ToList(),
+                StateAttempts = _stateAttempts
+                    .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase),
+                StateOutputs = _stateOutputs
+                    .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                    .ToDictionary(
+                        kv => kv.Key,
+                        kv => CheckpointJson.ToElement(kv.Value),
+                        StringComparer.OrdinalIgnoreCase),
+                AppliedPublishClientEventIds = _appliedPublishClientEventIds.Keys.Order().ToList(),
+                AppliedCancelClientEventIds = _appliedCancelClientEventIds.Keys.Order().ToList(),
                 Context = Context.ExportCheckpoint(),
-                Graph = Graph.ExportCheckpoint(),
+                Graph = graphData,
                 Join = joinData,
                 PendingWaits = pendingWaits,
                 BranchScopes = ExportBranchScopesUnlocked(),
-                NodeBranchScopeIds = _nodeBranchScopes.ToDictionary(kv => kv.Key, kv => kv.Value.Id, StringComparer.Ordinal)
+                NodeBranchScopeIds = _nodeBranchScopes
+                    .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value.Id, StringComparer.Ordinal)
             };
         }
     }
 
     private List<CheckpointBranchScope> ExportBranchScopesUnlocked() =>
         _liveBranchScopes.Values
+            .OrderBy(scope => scope.Id, StringComparer.Ordinal)
             .Select(scope => new CheckpointBranchScope
             {
                 Id = scope.Id,
@@ -428,6 +455,7 @@ public sealed class ExecutionInstance : IDisposable
         ArgumentNullException.ThrowIfNull(checkpoint);
         lock (_lock)
         {
+            Interlocked.Exchange(ref _checkpointSeq, checkpoint.CheckpointSeq);
             IsCompleted = checkpoint.IsCompleted;
             IsCancelled = checkpoint.IsCancelled;
             IsFailed = checkpoint.IsFailed;

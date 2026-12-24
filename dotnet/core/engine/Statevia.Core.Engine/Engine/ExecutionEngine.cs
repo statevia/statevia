@@ -92,6 +92,11 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
 
     private void NotifySuspend(string executionId, string nodeId)
     {
+        if (_instances.TryGetValue(executionId, out var instance))
+        {
+            instance.AdvanceCheckpointSeq();
+        }
+
         var handler = _suspendHandler;
         if (handler is null)
         {
@@ -333,17 +338,8 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(checkpoint);
-        if (checkpoint.SchemaVersion != ExecutionRuntimeCheckpoint.CurrentSchemaVersion)
-        {
-            throw new InvalidOperationException(
-                $"Unsupported checkpoint schema version {checkpoint.SchemaVersion}.");
-        }
-
-        if (!string.Equals(definition.Name, checkpoint.DefinitionName, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                $"Definition name mismatch: checkpoint='{checkpoint.DefinitionName}', provided='{definition.Name}'.");
-        }
+        // ステップを導入するまでは、遷移の前の断面（完了したノードに出辺が無い）も書き出すので、閉じたステップは要求しない。
+        CheckpointFactory.ValidateForRestore(checkpoint, definition, GraphHasher.Compute(definition), requireClosedSteps: false);
 
         var executionId = checkpoint.ExecutionId;
         if (_instances.ContainsKey(executionId))
@@ -802,6 +798,11 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// </summary>
     private async Task NotifyNodeCompletedAsync(string executionId)
     {
+        if (_instances.TryGetValue(executionId, out var instance))
+        {
+            instance.AdvanceCheckpointSeq();
+        }
+
         var handler = _nodeCompletedHandler;
         if (handler is null)
         {

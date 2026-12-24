@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Statevia.Core.Engine.Abstractions;
 
@@ -7,12 +8,16 @@ namespace Statevia.Core.Engine.Abstractions;
 /// </summary>
 /// <remarks>
 /// <para>Engine は永続化を知らない。ホストが JSON 等で保存し、Import 時に復元する。</para>
-/// <para><see cref="SchemaVersion"/> で後方互換マイグレーションを行う。</para>
+/// <para>
+/// 形式の版は 2。<see cref="CheckpointSeq"/>（実行ごとに単調増加する Engine の連番）、<see cref="GraphHash"/>（定義の要約）、
+/// <see cref="Phase"/> と、ノードごとの状態（<see cref="CheckpointGraphNode.State"/>）を持つ。版 1 は読まない。
+/// </para>
+/// <para>所有の世代・Worker ID・Unload の有無のような Host の都合は入れない（所有は Checkpoint と同じテーブルの列に置く）。</para>
 /// </remarks>
 public sealed class ExecutionRuntimeCheckpoint
 {
-    /// <summary>チェックポイント JSON スキーマ版（現行は 1）。</summary>
-    public const int CurrentSchemaVersion = 1;
+    /// <summary>チェックポイント JSON スキーマ版（現行は 2）。</summary>
+    public const int CurrentSchemaVersion = 2;
 
     /// <summary>スキーマ版。</summary>
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
@@ -22,6 +27,18 @@ public sealed class ExecutionRuntimeCheckpoint
 
     /// <summary>定義名（Import 時の <see cref="CompiledWorkflowDefinition.Name"/> と照合）。</summary>
     public required string DefinitionName { get; init; }
+
+    /// <summary>
+    /// コンパイル済みの定義の要約（<c>GraphHasher</c> の値）。Restore のとき、実行が固定した定義の版を再コンパイルした結果と照合する。
+    /// </summary>
+    /// <remarks>空は未設定で、Restore は拒否する。</remarks>
+    public string GraphHash { get; init; } = string.Empty;
+
+    /// <summary>この Checkpoint の連番。実行ごとに単調に増え、古い断面で新しい保存を上書きしない判定に使う（Engine が採番する）。</summary>
+    public long CheckpointSeq { get; init; }
+
+    /// <summary>実行のフェーズ。</summary>
+    public ExecutionPhase Phase { get; init; } = ExecutionPhase.Running;
 
     /// <summary>終端フラグ。</summary>
     public bool IsCompleted { get; init; }
@@ -181,8 +198,32 @@ public sealed class CheckpointGraphNode
     /// </summary>
     public CheckpointNodeFailure? Failure { get; init; }
 
-    /// <summary>試行回数。</summary>
+    /// <summary>試行回数（Occurrence。同じ State を何回目に通るか。1 始まり）。</summary>
     public int Attempt { get; init; }
+
+    /// <summary>
+    /// 同じ論理的な呼び出しを Action に届けた回数。Action を呼ぶノードは 1 以上で、再発行のたびに 1 増える。完了したノードは最後の値を保つ。Wait のノードは 0。
+    /// </summary>
+    public int DeliveryCount { get; init; }
+
+    /// <summary>
+    /// ノードの状態。完了時刻の有無とノード種別から決まる（保存する値ではない）。
+    /// </summary>
+    [JsonIgnore]
+    public NodeState State
+    {
+        get
+        {
+            if (CompletedAt is not null)
+            {
+                return NodeState.Completed;
+            }
+
+            return string.Equals(NodeType, "Wait", StringComparison.OrdinalIgnoreCase)
+                ? NodeState.Waiting
+                : NodeState.Dispatched;
+        }
+    }
 
     /// <summary>ワーカー ID。</summary>
     public string? WorkerId { get; init; }
