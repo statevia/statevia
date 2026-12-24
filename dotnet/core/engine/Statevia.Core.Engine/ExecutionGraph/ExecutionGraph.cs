@@ -34,14 +34,18 @@ public sealed class ExecutionGraph
 
     private readonly List<ExecutionNode> _nodes = [];
     private readonly List<ExecutionEdge> _edges = [];
-    private readonly object _lock = new();
+    private ExecutionLock _sync = new();
     private Func<string>? _nodeIdCandidateFactory;
+
+    /// <summary>実行ごとの排他を、実行が持つ 1 つに差し替える（作った直後、使う前に 1 回だけ呼ぶ）。</summary>
+    /// <param name="sync">実行が持つ排他。</param>
+    internal void ShareLock(ExecutionLock sync) => _sync = sync;
 
     /// <summary>ノード一覧のスナップショットを返します。</summary>
     /// <returns>呼び出し時点のノードのコピー。</returns>
     public IReadOnlyList<ExecutionNode> GetNodesSnapshot()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             return _nodes.ToList();
         }
@@ -51,7 +55,7 @@ public sealed class ExecutionGraph
     /// <returns>呼び出し時点の辺のコピー。</returns>
     public IReadOnlyList<ExecutionEdge> GetEdgesSnapshot()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             return _edges.ToList();
         }
@@ -78,7 +82,7 @@ public sealed class ExecutionGraph
         string? workerId = null,
         WaitNodeGraphMetadata? wait = null)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var nodeId = AllocateUniqueNodeIdUnlocked();
             _nodes.Add(new ExecutionNode
@@ -145,7 +149,7 @@ public sealed class ExecutionGraph
     /// <param name="failure"><c>Failed</c> のときの失敗理由（任意）。</param>
     public void CompleteNode(string nodeId, string fact, object? output, NodeFailure? failure = null)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var node = FindNodeUnlocked(nodeId);
             if (node != null)
@@ -166,7 +170,7 @@ public sealed class ExecutionGraph
     /// <param name="diagnostics">条件遷移の診断。null なら診断を消す。</param>
     public void SetNodeConditionRouting(string nodeId, ConditionRoutingDiagnostics? diagnostics)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var node = FindNodeUnlocked(nodeId);
             if (node is not null)
@@ -182,7 +186,7 @@ public sealed class ExecutionGraph
     /// <param name="type">辺の種類。</param>
     public void AddEdge(string fromNodeId, string toNodeId, EdgeType type)
     {
-        lock (_lock) { _edges.Add(new ExecutionEdge { From = fromNodeId, To = toNodeId, Type = type }); }
+        using (_sync.Enter()) { _edges.Add(new ExecutionEdge { From = fromNodeId, To = toNodeId, Type = type }); }
     }
 
     /// <summary>
@@ -192,7 +196,7 @@ public sealed class ExecutionGraph
     public void ImportFromCheckpoint(CheckpointGraphData data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        lock (_lock)
+        using (_sync.Enter())
         {
             _nodes.Clear();
             _edges.Clear();
@@ -236,7 +240,7 @@ public sealed class ExecutionGraph
     /// <returns>グラフの断面。</returns>
     public CheckpointGraphData ExportCheckpoint()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             return new CheckpointGraphData
             {
@@ -274,7 +278,7 @@ public sealed class ExecutionGraph
     /// <returns>実行グラフの JSON。</returns>
     public string ExportJson()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             return JsonSerializer.Serialize(new { nodes = _nodes, edges = _edges }, JsonOptions);
         }

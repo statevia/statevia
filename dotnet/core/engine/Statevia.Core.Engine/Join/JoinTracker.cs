@@ -15,7 +15,7 @@ public sealed class JoinTracker : IJoinTracker
     private readonly Dictionary<string, Dictionary<string, string>> _joinSourceNodeIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IJoinCompletionPolicy> _completionPolicies = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _startedJoins = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _lock = new();
+    private ExecutionLock _sync = new();
 
     /// <summary>
     /// コンパイル済み定義の Join テーブルに基づきトラッカーを構築する。
@@ -33,10 +33,14 @@ public sealed class JoinTracker : IJoinTracker
         }
     }
 
+    /// <summary>実行ごとの排他を、実行が持つ 1 つに差し替える（作った直後、使う前に 1 回だけ呼ぶ）。</summary>
+    /// <param name="sync">実行が持つ排他。</param>
+    internal void ShareLock(ExecutionLock sync) => _sync = sync;
+
     /// <inheritdoc />
     public string? RecordFact(string stateName, string fact, object? output, string? nodeId = null)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             foreach (var (joinState, allOf) in _joinTable)
             {
@@ -80,7 +84,7 @@ public sealed class JoinTracker : IJoinTracker
     /// <inheritdoc />
     public IReadOnlyDictionary<string, object?> GetJoinInputs(string joinStateName)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             if (!_joinStateResults.TryGetValue(joinStateName, out var results))
             {
@@ -93,7 +97,7 @@ public sealed class JoinTracker : IJoinTracker
     /// <inheritdoc />
     public IReadOnlyList<string> GetJoinSourceNodeIds(string joinStateName)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             if (!_joinTable.TryGetValue(joinStateName, out var dependencies)
                 || !_joinSourceNodeIds.TryGetValue(joinStateName, out var sourceNodeIds))
@@ -117,7 +121,7 @@ public sealed class JoinTracker : IJoinTracker
     /// <inheritdoc />
     public bool TryBeginJoinExecution(string joinStateName)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             if (_startedJoins.Contains(joinStateName))
             {
@@ -137,7 +141,7 @@ public sealed class JoinTracker : IJoinTracker
     public void ResetForPhysicalJoinReentry(string joinStateName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(joinStateName);
-        lock (_lock)
+        using (_sync.Enter())
         {
             _startedJoins.Remove(joinStateName);
             _joinStateResults.Remove(joinStateName);
@@ -152,7 +156,7 @@ public sealed class JoinTracker : IJoinTracker
     /// <returns>実行可能なら <see langword="true"/>。</returns>
     public bool IsJoinReadyToExecute(string joinStateName)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             if (_startedJoins.Contains(joinStateName))
                 return false;
@@ -175,7 +179,7 @@ public sealed class JoinTracker : IJoinTracker
     /// <returns>Join の追跡状態の断面。</returns>
     public CheckpointJoinData ExportCheckpoint()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var results = new Dictionary<string, IReadOnlyDictionary<string, CheckpointJoinObserved>>(
                 StringComparer.OrdinalIgnoreCase);
@@ -212,7 +216,7 @@ public sealed class JoinTracker : IJoinTracker
     public void ImportFromCheckpoint(CheckpointJoinData data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        lock (_lock)
+        using (_sync.Enter())
         {
             _joinStateResults.Clear();
             _joinSourceNodeIds.Clear();

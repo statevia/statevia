@@ -144,7 +144,7 @@ public sealed class CheckpointFactoryTests
 
         // Assert
         var exception = Assert.Throws<CheckpointVersionNewerException>(act);
-        Assert.False(exception is CheckpointInvalidException);
+        Assert.False(typeof(CheckpointInvalidException).IsInstanceOfType(exception));
     }
 
     /// <summary>GraphHash が、渡された定義をコンパイルした結果と違うときは、恒久的な失敗として拒否する。</summary>

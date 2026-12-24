@@ -10,9 +10,9 @@ namespace Statevia.Core.Engine.Engine;
 /// <param name="forkNodeId">Fork に到達したノードの ID（エピソードの相関キー。Hosted の forkNodeId と同じ）。</param>
 /// <param name="joinState">対になる Join の状態名（<c>join.all</c> が Fork の枝の集合と一致するもの）。</param>
 /// <param name="parent">外側の枝の範囲。最外の Fork では null（実行の Context）。</param>
-internal sealed class InProcessForkEpisode(string forkNodeId, string joinState, InProcessBranchScope? parent)
+/// <param name="sync">実行が持つ排他。</param>
+internal sealed class InProcessForkEpisode(string forkNodeId, string joinState, InProcessBranchScope? parent, ExecutionLock sync)
 {
-    private readonly object _lock = new();
     private readonly List<InProcessBranchScope> _arrivals = [];
 
     /// <summary>Fork に到達したノードの ID。</summary>
@@ -31,7 +31,7 @@ internal sealed class InProcessForkEpisode(string forkNodeId, string joinState, 
     /// <returns>初めての到着なら true。既に到着済みなら false。</returns>
     public bool TryArrive(InProcessBranchScope scope)
     {
-        lock (_lock)
+        using (sync.Enter())
         {
             if (_arrivals.Contains(scope))
                 return false;
@@ -44,7 +44,7 @@ internal sealed class InProcessForkEpisode(string forkNodeId, string joinState, 
     /// <returns>到着順の枝の範囲。</returns>
     public IReadOnlyList<InProcessBranchScope> GetArrivals()
     {
-        lock (_lock)
+        using (sync.Enter())
         {
             return _arrivals.ToList();
         }
@@ -55,7 +55,7 @@ internal sealed class InProcessForkEpisode(string forkNodeId, string joinState, 
     /// <returns>到着順。</returns>
     public int? GetArrivalOrder(InProcessBranchScope scope)
     {
-        lock (_lock)
+        using (sync.Enter())
         {
             var index = _arrivals.IndexOf(scope);
             return index < 0 ? null : index;

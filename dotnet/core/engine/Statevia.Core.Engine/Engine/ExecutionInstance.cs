@@ -23,12 +23,33 @@ public sealed class ExecutionInstance : IDisposable
     /// <summary>事実駆動 FSM。</summary>
     public required IFsm Fsm { get; init; }
     /// <summary>Join トラッカー。</summary>
-    public required IJoinTracker JoinTracker { get; init; }
+    public required IJoinTracker JoinTracker
+    {
+        get => _joinTracker;
+        init
+        {
+            _joinTracker = value;
+            (value as JoinTracker)?.ShareLock(_sync);
+        }
+    }
     /// <summary>実行グラフ（観測用）。</summary>
-    public required ExecutionGraph Graph { get; init; }
+    public required ExecutionGraph Graph
+    {
+        get => _graph;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _graph = value;
+            value.ShareLock(_sync);
+        }
+    }
 
     /// <summary>実行時データの Execution Context（パス評価根）。</summary>
-    public WorkflowExecutionContext Context { get; private set; } = WorkflowExecutionContext.Create(null);
+    public WorkflowExecutionContext Context
+    {
+        get => _context;
+        private set => _context = Bind(value);
+    }
 
     // Engine 単体の Fork で、Join がまだ成立していない枝の範囲（ID → 範囲）。
     private readonly Dictionary<string, InProcessBranchScope> _liveBranchScopes = new(StringComparer.Ordinal);
@@ -39,12 +60,31 @@ public sealed class ExecutionInstance : IDisposable
     private readonly Dictionary<string, object?> _stateOutputs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _stateAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activeStates = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _lock = new();
+    private readonly ExecutionLock _sync = new();
     private readonly ConcurrentDictionary<Guid, byte> _appliedPublishClientEventIds = new();
     private readonly ConcurrentDictionary<Guid, byte> _appliedCancelClientEventIds = new();
     private readonly CancellationTokenSource _actionCts = new();
+    private IJoinTracker _joinTracker = null!;
+    private ExecutionGraph _graph = null!;
+    private WorkflowExecutionContext _context;
     private string? _graphHash;
     private long _checkpointSeq;
+
+    /// <summary>実行の排他に結び付けた空の Context で、実行インスタンスを生成する。</summary>
+    public ExecutionInstance()
+    {
+        _context = Bind(WorkflowExecutionContext.Create(null));
+    }
+
+    /// <summary>この実行の記録を触る処理が入る排他（グラフ・Join・Context・枝の範囲・状態の集合で 1 つ）。</summary>
+    internal ExecutionLock Sync => _sync;
+
+    // Context を実行の排他に結び付ける。
+    private WorkflowExecutionContext Bind(WorkflowExecutionContext context)
+    {
+        context.ShareLock(_sync);
+        return context;
+    }
 
     /// <summary>定義の GraphHash。同じ定義を何度も計算し直さないよう、最初に使うときに計算して持つ。</summary>
     internal string GraphHash => _graphHash ??= GraphHasher.Compute(Definition);
@@ -106,7 +146,7 @@ public sealed class ExecutionInstance : IDisposable
     internal void SetOutput(string stateName, object? output, InProcessBranchScope? scope)
     {
         var context = ContextOf(scope);
-        lock (_lock)
+        using (_sync.Enter())
         {
             _stateOutputs[stateName] = output;
             context.SetStateOutput(stateName, output);
@@ -137,11 +177,11 @@ public sealed class ExecutionInstance : IDisposable
         IReadOnlyList<string> branchHeads)
     {
         var outer = ContextOf(parent);
-        var episode = new InProcessForkEpisode(forkNodeId, joinState, parent);
+        var episode = new InProcessForkEpisode(forkNodeId, joinState, parent, _sync);
         var scopes = branchHeads
-            .Select(head => new InProcessBranchScope($"{forkNodeId}:{head}", episode, head, outer.CreateBranchCopy()))
+            .Select(head => new InProcessBranchScope($"{forkNodeId}:{head}", episode, head, Bind(outer.CreateBranchCopy())))
             .ToList();
-        lock (_lock)
+        using (_sync.Enter())
         {
             foreach (var scope in scopes)
             {
@@ -159,7 +199,7 @@ public sealed class ExecutionInstance : IDisposable
     {
         if (scope is null)
             return;
-        lock (_lock)
+        using (_sync.Enter())
         {
             _nodeBranchScopes[nodeId] = scope;
         }
@@ -170,7 +210,7 @@ public sealed class ExecutionInstance : IDisposable
     /// <returns>枝の範囲。範囲の外のノードは null。</returns>
     internal InProcessBranchScope? GetNodeScope(string nodeId)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             return _nodeBranchScopes.GetValueOrDefault(nodeId);
         }
@@ -180,7 +220,7 @@ public sealed class ExecutionInstance : IDisposable
     /// <param name="episode">成立したエピソード。</param>
     internal void CompleteInProcessFork(InProcessForkEpisode episode)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             foreach (var id in _liveBranchScopes.Where(kv => kv.Value.Episode == episode).Select(kv => kv.Key).ToList())
             {
@@ -198,14 +238,14 @@ public sealed class ExecutionInstance : IDisposable
     /// <param name="stateName">状態名。</param>
     /// <param name="output">取得した出力。存在しないときは既定値。</param>
     /// <returns>出力が存在するとき true。</returns>
-    public bool TryGetOutput(string stateName, out object? output) { lock (_lock) { return _stateOutputs.TryGetValue(stateName, out output); } }
+    public bool TryGetOutput(string stateName, out object? output) { using (_sync.Enter()) { return _stateOutputs.TryGetValue(stateName, out output); } }
 
     /// <summary>状態の試行回数をインクリメントし、次の試行番号（1 始まり）を返す。</summary>
     /// <param name="stateName">状態名。</param>
     /// <returns>次の試行番号。</returns>
     public int NextAttempt(string stateName)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var next = _stateAttempts.TryGetValue(stateName, out var current) ? current + 1 : 1;
             _stateAttempts[stateName] = next;
@@ -215,15 +255,15 @@ public sealed class ExecutionInstance : IDisposable
 
     /// <summary>現在アクティブな状態集合へ追加する。</summary>
     /// <param name="stateName">状態名。</param>
-    public void AddActiveState(string stateName) { lock (_lock) { _activeStates.Add(stateName); } }
+    public void AddActiveState(string stateName) { using (_sync.Enter()) { _activeStates.Add(stateName); } }
 
     /// <summary>現在アクティブな状態集合から除去する。</summary>
     /// <param name="stateName">状態名。</param>
-    public void RemoveActiveState(string stateName) { lock (_lock) { _activeStates.Remove(stateName); } }
+    public void RemoveActiveState(string stateName) { using (_sync.Enter()) { _activeStates.Remove(stateName); } }
 
     /// <summary>現在アクティブな状態名のスナップショットを返す。</summary>
     /// <returns>アクティブ状態名の一覧。</returns>
-    public IReadOnlyList<string> GetActiveStates() { lock (_lock) { return _activeStates.ToList(); } }
+    public IReadOnlyList<string> GetActiveStates() { using (_sync.Enter()) { return _activeStates.ToList(); } }
 
     /// <summary>ワークフローを正常終了としてマークする。</summary>
     /// <param name="terminalOutput">終端 State の output（Context.output に設定）。</param>
@@ -311,7 +351,7 @@ public sealed class ExecutionInstance : IDisposable
     /// <returns>ランタイムのチェックポイント。</returns>
     internal ExecutionRuntimeCheckpoint ExportRuntimeCheckpoint()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var pendingWaits = Graph.GetNodesSnapshot()
                 .Where(n => string.Equals(n.NodeType, "Wait", StringComparison.OrdinalIgnoreCase)
@@ -418,11 +458,11 @@ public sealed class ExecutionInstance : IDisposable
                 if (!episodes.TryGetValue(data.ForkNodeId, out var episode))
                 {
                     var parent = data.ParentScopeId is null ? null : _liveBranchScopes[data.ParentScopeId];
-                    episode = new InProcessForkEpisode(data.ForkNodeId, data.JoinState, parent);
+                    episode = new InProcessForkEpisode(data.ForkNodeId, data.JoinState, parent, _sync);
                     episodes[data.ForkNodeId] = episode;
                 }
 
-                var context = WorkflowExecutionContext.CreateFromCheckpoint(data.Context, ExecutionId, Definition.Name);
+                var context = Bind(WorkflowExecutionContext.CreateFromCheckpoint(data.Context, ExecutionId, Definition.Name));
                 _liveBranchScopes[data.Id] = new InProcessBranchScope(data.Id, episode, data.BranchHead, context);
                 pending.Remove(data);
             }
@@ -453,7 +493,7 @@ public sealed class ExecutionInstance : IDisposable
     internal void ApplyRuntimeCheckpoint(ExecutionRuntimeCheckpoint checkpoint)
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
-        lock (_lock)
+        using (_sync.Enter())
         {
             Interlocked.Exchange(ref _checkpointSeq, checkpoint.CheckpointSeq);
             IsCompleted = checkpoint.IsCompleted;

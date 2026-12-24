@@ -31,7 +31,7 @@ public sealed class WorkflowExecutionContext
     private static readonly IReadOnlyDictionary<string, object?> EmptyObject =
         new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
-    private readonly object _lock = new();
+    private ExecutionLock _sync = new();
     private readonly Dictionary<string, object?> _states = new(StringComparer.OrdinalIgnoreCase);
     private object? _workflowOutput = EmptyObject;
     private object? _vars = EmptyObject;
@@ -43,6 +43,10 @@ public sealed class WorkflowExecutionContext
 
     // この実行で完了した（または Join で取り込んだ）状態名。
     private readonly HashSet<string> _writtenStates = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>実行ごとの排他を、実行が持つ 1 つに差し替える（作った直後、使う前に 1 回だけ呼ぶ）。</summary>
+    /// <param name="sync">実行が持つ排他。</param>
+    internal void ShareLock(ExecutionLock sync) => _sync = sync;
 
     /// <summary>ワークフロー開始時に設定した input（不変）。</summary>
     public object? Input { get; }
@@ -75,7 +79,7 @@ public sealed class WorkflowExecutionContext
         ArgumentNullException.ThrowIfNull(branch);
         var parent = branch.ParentContext;
         var ctx = new WorkflowExecutionContext(branch.WorkflowInput, parent.LogicalExecutionId, definitionName);
-        lock (ctx._lock)
+        using (ctx._sync.Enter())
         {
             ctx._vars = NormalizeTree(parent.Vars) ?? EmptyObject;
             if (NormalizeTree(parent.States) is IReadOnlyDictionary<string, object?> states)
@@ -109,7 +113,7 @@ public sealed class WorkflowExecutionContext
             CheckpointJson.FromElement(data.Input),
             data.SysExecutionId ?? executionId,
             definitionName);
-        lock (ctx._lock)
+        using (ctx._sync.Enter())
         {
             ctx._workflowOutput = CheckpointJson.FromElement(data.WorkflowOutput) ?? EmptyObject;
             ctx._vars = CheckpointJson.FromElement(data.Vars) ?? EmptyObject;
@@ -133,7 +137,7 @@ public sealed class WorkflowExecutionContext
     /// <returns>Context の断面。</returns>
     public CheckpointContextData ExportCheckpoint()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             return new CheckpointContextData
             {
@@ -157,7 +161,7 @@ public sealed class WorkflowExecutionContext
     /// <returns>以後の書き込みの影響を受けない写し。</returns>
     public ForkParentContext ExportForkParentContext()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var states = _states.ToDictionary(
                 kv => kv.Key,
@@ -221,7 +225,7 @@ public sealed class WorkflowExecutionContext
 
     private PhysicalJoinContextFragment ExportBranchWritesCore(Func<object?, object?> convert)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var states = _writtenStates
                 .Where(_states.ContainsKey)
@@ -251,7 +255,7 @@ public sealed class WorkflowExecutionContext
     public bool HasStateOutput(string stateName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateName);
-        lock (_lock)
+        using (_sync.Enter())
         {
             return _states.ContainsKey(stateName);
         }
@@ -264,7 +268,7 @@ public sealed class WorkflowExecutionContext
     public void MergeStateEntries(IReadOnlyDictionary<string, object?> states)
     {
         ArgumentNullException.ThrowIfNull(states);
-        lock (_lock)
+        using (_sync.Enter())
         {
             foreach (var (stateName, entry) in states)
             {
@@ -286,7 +290,7 @@ public sealed class WorkflowExecutionContext
     public void ApplyVarWrites(IReadOnlyList<ContextVarWrite> writes)
     {
         ArgumentNullException.ThrowIfNull(writes);
-        lock (_lock)
+        using (_sync.Enter())
         {
             foreach (var write in writes)
             {
@@ -307,7 +311,7 @@ public sealed class WorkflowExecutionContext
     public void SetStateOutput(string stateName, object? output)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateName);
-        lock (_lock)
+        using (_sync.Enter())
         {
             // vars への後続ネスト代入や呼び出し元の破壊的更新から履歴を守るため、辞書ツリーは隔離コピーする。
             _states[stateName] = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -343,7 +347,7 @@ public sealed class WorkflowExecutionContext
             throw new ArgumentException("vars write path cannot contain array index segments.", nameof(varsPath));
 
         var path = segments.Skip(1).Select(segment => segment.Name!).ToArray();
-        lock (_lock)
+        using (_sync.Enter())
         {
             // states 記録や呼び出し元オブジェクトと参照を共有しないよう、代入値は隔離コピーする。
             SetVarCore(path, CloneForIsolation(value));
@@ -404,7 +408,7 @@ public sealed class WorkflowExecutionContext
     /// <param name="output">終端 State の output。</param>
     public void SetWorkflowOutput(object? output)
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             _workflowOutput = output ?? EmptyObject;
         }
@@ -418,7 +422,7 @@ public sealed class WorkflowExecutionContext
     /// </returns>
     public IReadOnlyDictionary<string, object?> ToPathRoot()
     {
-        lock (_lock)
+        using (_sync.Enter())
         {
             var statesCopy = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             foreach (var (name, entry) in _states)
