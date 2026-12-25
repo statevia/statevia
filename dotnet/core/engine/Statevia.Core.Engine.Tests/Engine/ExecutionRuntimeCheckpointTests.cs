@@ -9,12 +9,12 @@ namespace Statevia.Core.Engine.Tests.Engine;
 public sealed class ExecutionRuntimeCheckpointTests
 {
     /// <summary>
-    /// ステップ完了時点（次遷移前）の checkpoint を Import すると、完了フロンティアから継続して終端に達する。
+    /// 開始のステップの Checkpoint（先頭の State が発行済み）を Import すると、遷移を評価し直さず、発行済みを再発行して終端に達する。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_CompletedFrontierWithoutOutgoing_ContinuesToEnd()
+    public async Task ImportCheckpoint_DispatchedNode_RedispatchesAndContinuesToEnd()
     {
-        // Arrange: A 完了通知中に Export+Unload し、ProcessFact 前の断面を固定する。
+        // Arrange: 開始のステップの保存中に Export+Unload し、先頭の Action が呼ばれる前の断面を固定する。
         var definition = CreateTwoStepDefinition();
         using var engine1 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
         ExecutionRuntimeCheckpoint? captured = null;
@@ -33,13 +33,10 @@ public sealed class ExecutionRuntimeCheckpointTests
 
         Assert.NotNull(captured);
         Assert.Empty(captured!.PendingWaits);
-        Assert.Contains(captured.Graph.Nodes, n =>
-            string.Equals(n.NodeName, "StepA", StringComparison.OrdinalIgnoreCase)
-            && n.CompletedAt is not null);
-        Assert.DoesNotContain(captured.Graph.Edges, e =>
-            captured.Graph.Nodes.Any(n =>
-                string.Equals(n.NodeName, "StepA", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(n.NodeId, e.From, StringComparison.OrdinalIgnoreCase)));
+        var dispatched = Assert.Single(captured.Graph.Nodes);
+        Assert.Equal("StepA", dispatched.NodeName);
+        Assert.Null(dispatched.CompletedAt);
+        Assert.Equal(1, dispatched.DeliveryCount);
 
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
@@ -47,9 +44,9 @@ public sealed class ExecutionRuntimeCheckpointTests
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);
 
         // Assert
-        var snapshot = engine2.GetSnapshot(executionId);
-        Assert.NotNull(snapshot);
-        Assert.True(snapshot!.IsCompleted);
+        var restored = engine2.ExportCheckpoint(executionId)!;
+        Assert.Equal(2, restored.Graph.Nodes.Single(node => node.NodeName == "StepA").DeliveryCount);
+        Assert.Equal(1, restored.Graph.Nodes.Single(node => node.NodeName == "StepB").DeliveryCount);
     }
 
     /// <summary>Wait 到達後に Export→Unload→別 Engine で Import→Resume できる。</summary>

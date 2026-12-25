@@ -794,7 +794,7 @@ public class ExecutionEngineTests
 
     /// <summary>状態に遷移が定義されていない場合、ProcessFact で HasTransition が false となり早期 return することを検証する。</summary>
     [Fact]
-    public async Task Start_StateWithNoTransition_ProcessFactReturnsEarly()
+    public async Task Start_StateWithNoTransition_FailsExecution()
     {
         // Arrange: Start は実行されるが遷移テーブルに Completed がない（空の遷移）
         var def = new CompiledWorkflowDefinition
@@ -814,10 +814,10 @@ public class ExecutionEngineTests
         await Task.Delay(200);
         var snapshot = engine.GetSnapshot(id);
 
-        // Assert: 完了にも失敗にもせず、遷移がないのでそのまま止まる
+        // Assert: 遷移が決まらないので黙って止めず、実行は Failed になる
         Assert.NotNull(snapshot);
         Assert.False(snapshot.IsCompleted);
-        Assert.False(snapshot.IsFailed);
+        Assert.True(snapshot.IsFailed);
     }
 
     /// <summary>状態実行中に StateContext の ExecutionId と StateName が参照される経路を検証する。</summary>

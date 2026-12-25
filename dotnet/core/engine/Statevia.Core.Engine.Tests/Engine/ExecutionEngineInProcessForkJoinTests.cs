@@ -435,6 +435,49 @@ public sealed class ExecutionEngineInProcessForkJoinTests
     /// <param name="captured">状態が受け取った input の記録先（After は <c>captured["After"]</c>）。</param>
     /// <param name="startOutput">Start の output を作る関数。省略時は <c>"start"</c>。</param>
     /// <param name="afterInput">After の input 写像（キー → パス）。省略時は Join の input をそのまま受け取る。</param>
+    /// <summary>
+    /// Join の到着と成立は同じステップで反映する。最後の枝が Join に入ったステップの Checkpoint に、Join のノードと Join の後の State が含まれる。
+    /// 到着だけを反映した Checkpoint は渡らない。
+    /// </summary>
+    [Fact]
+    public async Task Start_LastBranchArrives_JoinArrivalAndCompletionShareOneStep()
+    {
+        // Arrange
+        var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        var def = TwoBranchDefinition(captured)
+            .State("A1", _ => "a", next: "Join1")
+            .State("B1", _ => "b", next: "Join1")
+            .Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoint => checkpoints.Enqueue(checkpoint)));
+
+        // Act
+        var id = engine.Start(def);
+        await WaitUntilAsync(() => engine.GetSnapshot(id) is { IsCompleted: true });
+        await WaitUntilAsync(() => checkpoints.Any(checkpoint => checkpoint.Phase == ExecutionPhase.Terminal));
+
+        // Assert: 枝が Join に到着済みで、Join のノードがまだ無い Checkpoint が渡るのは、最後の枝より前（到着が 1 つだけ）の間に限る。
+        Assert.All(checkpoints, checkpoint =>
+        {
+            var arrivals = checkpoint.BranchScopes?.Count(scope => scope.ArrivalOrder is not null) ?? 0;
+            var joinCompleted = checkpoint.Graph.Nodes.Any(node => node.NodeName == "Join1" && node.CompletedAt is not null);
+            Assert.True(joinCompleted || arrivals < 2, "Join に全枝が到着した Checkpoint には、Join のノードが入っている。");
+        });
+        Assert.Contains(checkpoints, checkpoint =>
+            checkpoint.Graph.Nodes.Any(node => node.NodeName == "Join1" && node.CompletedAt is not null)
+            && checkpoint.Graph.Nodes.Any(node => node.NodeName == "After" && node.State == NodeState.Dispatched));
+    }
+
+    private sealed class DelegateSink(Action<ExecutionRuntimeCheckpoint> onAccept) : ICheckpointSink
+    {
+        public ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            onAccept(checkpoint);
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private static DefinitionBuilder TwoBranchDefinition(
         ConcurrentDictionary<string, object?> captured,
         Func<object?>? startOutput = null,

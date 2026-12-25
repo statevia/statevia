@@ -195,13 +195,15 @@ internal static class CheckpointFactory
             throw Invalid(checkpoint, $"node '{danglingNode}' refers to a missing branch scope.");
         }
 
-        // どの枝も、発行済みか待機のノードを 1 つ以上持つか、Join に到着済みである。
+        // どの枝も、発行済みか待機のノードを 1 つ以上持つか、Join に到着済みか、内側の枝（入れ子の Fork）を持つ。
+        var parentScopeIds = scopes.Select(scope => scope.ParentScopeId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var emptyScope = scopes.FirstOrDefault(scope =>
             scope.ArrivalOrder is null
+            && !parentScopeIds.Contains(scope.Id)
             && !nodeScopeIds.Any(pair => pair.Value == scope.Id && openNodeIds.Contains(pair.Key)));
         if (emptyScope is not null)
         {
-            throw Invalid(checkpoint, $"branch scope '{emptyScope.Id}' has neither an open node nor an arrival at its join.");
+            throw Invalid(checkpoint, $"branch scope '{emptyScope.Id}' has neither an open node, an arrival at its join nor an inner branch.");
         }
     }
 

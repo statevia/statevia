@@ -246,9 +246,9 @@ public sealed partial class ExecutionEngineLoggingTests
                 e.Message.Contains("StateName=B", StringComparison.Ordinal));
     }
 
-    /// <summary>FSM に Completed 遷移が無く停止するとき No transition の Warning が出ることを検証する（遷移なし警告）。</summary>
+    /// <summary>FSM に Completed 遷移が無いとき No transition の Error が出ることを検証する（遷移なしエラー）。</summary>
     [Fact]
-    public async Task Logging_NoFsmTransitionStall_EmitsWarning()
+    public async Task Logging_NoFsmTransition_EmitsError()
     {
         // Arrange
         var sink = new ListLogger();
@@ -278,7 +278,7 @@ public sealed partial class ExecutionEngineLoggingTests
         Assert.Contains(
             sink.Entries,
             static e =>
-                e.Level == LogLevel.Warning &&
+                e.Level == LogLevel.Error &&
                 e.Message.Contains("No transition", StringComparison.Ordinal) &&
                 e.Message.Contains("StateName=Start", StringComparison.Ordinal) &&
                 e.Message.Contains("Fact=Completed", StringComparison.Ordinal));

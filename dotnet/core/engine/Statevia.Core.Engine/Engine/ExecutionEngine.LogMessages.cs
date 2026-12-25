@@ -54,7 +54,7 @@ public sealed partial class ExecutionEngine
         [LoggerMessage(EventId = 50012, Level = LogLevel.Warning, Message = "Condition path resolution warning ExecutionId={ExecutionId} StateName={StateName} Fact={Fact} Path={Path} Reason={Reason}")]
         public static partial void ConditionPathResolutionWarning(ILogger logger, string executionId, string stateName, string fact, string path, string reason);
 
-        [LoggerMessage(EventId = 50013, Level = LogLevel.Warning, Message = "No transition ExecutionId={ExecutionId} StateName={StateName} Fact={Fact}")]
+        [LoggerMessage(EventId = 50013, Level = LogLevel.Error, Message = "No transition ExecutionId={ExecutionId} StateName={StateName} Fact={Fact}")]
         public static partial void NoTransition(ILogger logger, string executionId, string stateName, string fact);
 
         [LoggerMessage(EventId = 50014, Level = LogLevel.Warning, Message = "Node completion handler failed ExecutionId={ExecutionId}")]

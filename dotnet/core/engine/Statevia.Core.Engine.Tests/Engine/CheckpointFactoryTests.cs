@@ -286,25 +286,49 @@ public sealed class CheckpointFactoryTests
     [Fact]
     public async Task ValidateInvariants_CompletedNodeWithoutOutgoingEdge_RejectedOnlyWhenStepsMustBeClosed()
     {
-        // Arrange: A 完了の通知中（遷移の前）の断面を取る。
+        // Arrange: 2 つ目のステップ（StepA 完了、StepB 発行済み）の断面から、出辺を取り除いて遷移の前の形にする。
         var definition = CreateTwoStepDefinition();
+        var sink = new RecordingSink();
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        ExecutionRuntimeCheckpoint? captured = null;
-        engine.SetNodeCompletedHandler(executionId =>
-        {
-            captured ??= engine.ExportCheckpoint(executionId);
-            return Task.CompletedTask;
-        });
+        engine.SetCheckpointSink(sink);
         engine.Start(definition);
-        await WaitUntilAsync(() => captured is not null);
+        await WaitUntilAsync(() => sink.Checkpoints.Count >= 2);
+        var node = JsonSerializer.SerializeToNode(sink.Checkpoints[1], JsonOptions)!;
+        node["graph"]!["edges"] = new JsonArray();
+        var beforeTransition = node.Deserialize<ExecutionRuntimeCheckpoint>(JsonOptions)!;
 
         // Act
-        var lenient = () => CheckpointFactory.ValidateInvariants(captured!, requireClosedSteps: false);
-        var strict = () => CheckpointFactory.ValidateInvariants(captured!, requireClosedSteps: true);
+        var lenient = () => CheckpointFactory.ValidateInvariants(beforeTransition, requireClosedSteps: false);
+        var strict = () => CheckpointFactory.ValidateInvariants(beforeTransition, requireClosedSteps: true);
 
         // Assert
         lenient();
         Assert.Throws<CheckpointInvalidException>(strict);
+    }
+
+    /// <summary>入れ子の Fork で、内側の枝だけが残る外側の枝は不変条件を満たす。</summary>
+    [Fact]
+    public async Task ValidateInvariants_OuterBranchWithOnlyInnerBranches_Passes()
+    {
+        // Arrange: 待機のノードが内側の枝に属し、外側の枝にはノードが無い形にする。
+        var checkpoint = await CreateWaitingCheckpointAsync(
+            CreateSingleWaitDefinition(),
+            node =>
+            {
+                var nodeId = node["graph"]!["nodes"]![0]!["nodeId"]!.GetValue<string>();
+                node["branchScopes"] = JsonNode.Parse(
+                    """
+                    [{"id":"outer","forkNodeId":"f0","branchHead":"A","joinState":"J0","context":{"states":{}}},
+                     {"id":"inner","forkNodeId":"f1","branchHead":"A1","joinState":"J1","parentScopeId":"outer","context":{"states":{}}}]
+                    """);
+                node["nodeBranchScopeIds"] = new JsonObject { [nodeId] = "inner" };
+            });
+
+        // Act
+        var act = () => CheckpointFactory.ValidateInvariants(checkpoint, requireClosedSteps: true);
+
+        // Assert
+        act();
     }
 
     private static async Task<ExecutionRuntimeCheckpoint> WaitForWaitingCheckpointAsync(
@@ -410,6 +434,32 @@ public sealed class CheckpointFactoryTests
             var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
             var eventName = await ctx.Events.WaitForEventAsync(nodeId!, events, ct);
             return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName };
+        }
+    }
+
+    private sealed class RecordingSink : ICheckpointSink
+    {
+        private readonly List<ExecutionRuntimeCheckpoint> _checkpoints = [];
+
+        public IReadOnlyList<ExecutionRuntimeCheckpoint> Checkpoints
+        {
+            get
+            {
+                lock (_checkpoints)
+                {
+                    return _checkpoints.ToList();
+                }
+            }
+        }
+
+        public ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            lock (_checkpoints)
+            {
+                _checkpoints.Add(checkpoint);
+            }
+
+            return ValueTask.CompletedTask;
         }
     }
 }

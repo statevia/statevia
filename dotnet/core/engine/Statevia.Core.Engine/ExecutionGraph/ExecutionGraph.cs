@@ -141,6 +141,29 @@ public sealed class ExecutionGraph
     private ExecutionNode? FindNodeUnlocked(string nodeId) =>
         _nodes.Find(n => string.Equals(n.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>ノードがあって、まだ完了していないか。</summary>
+    /// <param name="nodeId">ノード ID。</param>
+    /// <returns>未完了のノードがあれば true。</returns>
+    internal bool IsOpen(string nodeId)
+    {
+        using (_sync.Enter())
+        {
+            return FindNodeUnlocked(nodeId) is { CompletedAt: null };
+        }
+    }
+
+    /// <summary>ノードの配送回数を 1 増やし、増やした後の値を返す（再発行）。</summary>
+    /// <param name="nodeId">ノード ID。</param>
+    /// <returns>増やした後の配送回数。ノードが無ければ 0。</returns>
+    internal int IncrementDeliveryCount(string nodeId)
+    {
+        using (_sync.Enter())
+        {
+            var node = FindNodeUnlocked(nodeId);
+            return node is null ? 0 : ++node.DeliveryCount;
+        }
+    }
+
     /// <summary>ノードを完了としてマークし、事実と出力を記録します。</summary>
     /// <remarks>失敗理由は <paramref name="fact"/> が <c>Failed</c> のときだけ残し、それ以外では消す。</remarks>
     /// <param name="nodeId">ノード ID。</param>

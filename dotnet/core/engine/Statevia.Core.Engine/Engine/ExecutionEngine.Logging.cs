@@ -166,11 +166,11 @@ public sealed partial class ExecutionEngine
             SafeLog(() =>
                 ExecutionLog.ConditionPathResolutionWarning(_logger, executionId, stateName, fact, path, reason));
 
-        /// <summary>FSM に次遷移がなく終端でもない停滞（遷移なし警告）。</summary>
+        /// <summary>遷移の決まらない Fact を記録する。実行は呼び出し側が Failed にする（遷移なしエラー）。</summary>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
         /// <param name="stateName">状態名。</param>
         /// <param name="fact">状態が返した Fact。</param>
-        public void LogWarningNoTransition(string executionId, string stateName, string fact) =>
+        public void LogErrorNoTransition(string executionId, string stateName, string fact) =>
             SafeLog(() =>
                 ExecutionLog.NoTransition(_logger, executionId, stateName, fact));
 
