@@ -469,13 +469,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return false;
         }
 
-        // Dispose が ActionCancellationToken をキャンセルするより先に Unload 例外で waiter を閉じる。
-        // 逆順だと RegisterWaitCancellation が TaskCanceledException を先に立て、
-        // Wait が Fact=Cancelled で実行終端になる。
-        if (_eventProviders.TryRemove(executionId, out var eventProvider))
-        {
-            eventProvider.AbortForUnload();
-        }
+        _eventProviders.TryRemove(executionId, out _);
 
         instance.Dispose();
 

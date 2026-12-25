@@ -142,7 +142,7 @@ public interface IExecutionEngine
     void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint);
 
     /// <summary>
-    /// 実行をメモリから除去する。進行中 Wait は <see cref="ExecutionUnloadException"/> で打ち切る（ノードは未完了のまま）。
+    /// 実行をメモリから除去する。進行中の Action は <see cref="ExecutionUnloadException"/> で打ち切る（ノードは未完了のまま。待機のノードは Waiting のまま Checkpoint に残る）。
     /// </summary>
     /// <param name="executionId">実行インスタンス ID。</param>
     /// <returns>除去できたとき true。</returns>

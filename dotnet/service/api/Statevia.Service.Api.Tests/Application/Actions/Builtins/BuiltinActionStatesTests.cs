@@ -7,22 +7,7 @@ public sealed class BuiltinActionStatesTests
 {
     private sealed class FakeEventProvider : IEventProvider
     {
-        public string? LastEventName { get; private set; }
         public string? LastTopic { get; private set; }
-
-        public string? LastNodeId { get; private set; }
-
-        public IReadOnlyList<string>? LastEventNames { get; private set; }
-
-        public Task<string> WaitForEventAsync(string nodeId, IReadOnlyList<string> eventNames, CancellationToken ct)
-        {
-            LastNodeId = nodeId;
-            LastEventNames = eventNames;
-            LastEventName = eventNames[0];
-            return Task.FromResult(eventNames[0]);
-        }
-
-        public void Resume(string nodeId, string eventName) { }
 
         public void PublishTopic(string topic, object? payloadSummary) => LastTopic = topic;
     }
@@ -62,7 +47,7 @@ public sealed class BuiltinActionStatesTests
 
         // Assert
         Assert.Same(payload, result);
-        Assert.Null(events.LastEventName);
+        Assert.Null(events.LastTopic);
     }
 
     /// <summary>
@@ -81,7 +66,7 @@ public sealed class BuiltinActionStatesTests
 
         // Assert
         Assert.Null(result);
-        Assert.Null(events.LastEventName);
+        Assert.Null(events.LastTopic);
     }
 
     /// <summary>
@@ -100,7 +85,7 @@ public sealed class BuiltinActionStatesTests
 
         // Assert
         Assert.Equal(Unit.Value, result);
-        Assert.Null(events.LastEventName);
+        Assert.Null(events.LastTopic);
     }
 
     /// <summary>
