@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using Statevia.Core.Engine.Abstractions;
-using Statevia.Core.Engine.ExecutionGraphs;
 using Statevia.Core.Engine.FSM;
 using Statevia.Core.Engine.Scheduler;
 
@@ -46,30 +45,6 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
                 return output;
             });
     }
-
-    /// <summary>復元した待機のノードで、イベントを待って結果（Fact）を返す。</summary>
-    /// <param name="instance">実行インスタンス。</param>
-    /// <param name="eventProvider">実行のイベントプロバイダ。</param>
-    /// <param name="wait">復元した待機。</param>
-    /// <param name="scope">待機のノードが属する枝の範囲。</param>
-    /// <returns>待機の結果。Unload で打ち切られたときは null。</returns>
-    public Task<ActionOutcome?> RunRestoredWaitAsync(
-        ExecutionInstance instance,
-        EventProvider eventProvider,
-        CheckpointPendingWait wait,
-        InProcessBranchScope? scope) =>
-        RunCoreAsync(
-            instance,
-            wait.NodeId,
-            wait.NodeName,
-            scope,
-            async ct =>
-            {
-                var eventName = await eventProvider
-                    .WaitForEventAsync(wait.NodeId, wait.AllowedEvents, notifySuspend: false, ct)
-                    .ConfigureAwait(false);
-                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName };
-            });
 
     private async Task<ActionOutcome?> RunCoreAsync(
         ExecutionInstance instance,

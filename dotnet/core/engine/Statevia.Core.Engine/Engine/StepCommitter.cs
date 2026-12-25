@@ -40,6 +40,9 @@ internal sealed class StepOutcome
     /// <summary>保存したあとで Host へ渡す Fork 展開の通知。</summary>
     public List<ForkExpansionEvent> ForkExpansions { get; } = [];
 
+    /// <summary>このステップで待機（Waiting）にしたノードの ID。保存したあとで Host へ休止の候補として知らせる。</summary>
+    public List<string> Waits { get; } = [];
+
     /// <summary>入口で Fact を捨てた（ノードが無い、または完了済み）。</summary>
     public bool Dropped { get; set; }
 }
@@ -76,28 +79,66 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <summary>Action の結果（Fact）を受けたステップ。</summary>
     /// <remarks>ノードが無い、または完了済みの Fact（同じ論理的な呼び出しの 2 回目、終端で閉じたあとに届いた Fact）は捨てる。</remarks>
     /// <param name="instance">実行インスタンス。</param>
-    /// <param name="eventProvider">実行のイベントプロバイダ。</param>
     /// <param name="outcome">Action の結果。</param>
     /// <returns>ステップの結果。</returns>
-    public StepOutcome CommitFact(ExecutionInstance instance, EventProvider eventProvider, ActionOutcome outcome) =>
-        Commit(instance, step =>
+    public StepOutcome CommitFact(ExecutionInstance instance, ActionOutcome outcome) =>
+        Commit(instance, step => ApplyFact(instance, step, outcome));
+
+    /// <summary>待機のノードがイベントを受けたステップ（待機 → 完了）。</summary>
+    /// <remarks>
+    /// <para>再開で受けたイベント名は、完了のノードの出力（<c>{ "event": イベント名 }</c>）に入り、Checkpoint に残る。遷移先はこの出力から route table を引いて決める。</para>
+    /// <para>ノードが無い、または完了済みなら捨てる（同じ待機の 2 回目の再開）。</para>
+    /// </remarks>
+    /// <param name="instance">実行インスタンス。</param>
+    /// <param name="nodeId">待機のノード ID。</param>
+    /// <param name="eventName">受け付けたイベント名（前後の空白は除いたもの）。</param>
+    /// <returns>ステップの結果。</returns>
+    public StepOutcome CommitWaitResume(ExecutionInstance instance, string nodeId, string eventName) =>
+        Commit(instance, step => ApplyWaitFact(
+            instance,
+            step,
+            nodeId,
+            Fact.Completed,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName }));
+
+    /// <summary>待機のノードを、Cancel で取り消すステップ（待機 → Cancelled）。待機は Action を呼ばないので、取り消しの Fact を Engine が出す。</summary>
+    /// <param name="instance">実行インスタンス。</param>
+    /// <param name="nodeId">待機のノード ID。</param>
+    /// <returns>ステップの結果。</returns>
+    public StepOutcome CommitWaitCancel(ExecutionInstance instance, string nodeId) =>
+        Commit(instance, step => ApplyWaitFact(instance, step, nodeId, Fact.Cancelled, output: null));
+
+    private void ApplyWaitFact(ExecutionInstance instance, StepOutcome step, string nodeId, string fact, object? output)
+    {
+        var node = instance.Graph.GetNodesSnapshot()
+            .FirstOrDefault(candidate => candidate.NodeId == nodeId && candidate.CompletedAt is null);
+        if (node is null)
         {
-            if (!instance.Graph.IsOpen(outcome.NodeId))
-            {
-                step.Dropped = true;
-                return;
-            }
+            step.Dropped = true;
+            return;
+        }
 
-            if (string.Equals(outcome.Fact, Fact.Completed, StringComparison.Ordinal))
-            {
-                instance.SetOutput(outcome.StateName, outcome.Output, outcome.Scope);
-            }
+        ApplyFact(instance, step, new ActionOutcome(nodeId, node.NodeName, fact, output, null, 0, instance.GetNodeScope(nodeId)));
+    }
 
-            instance.Graph.CompleteNode(outcome.NodeId, outcome.Fact, outcome.Output, outcome.Failure);
-            instance.RemoveActiveState(outcome.StateName);
-            _log.LogStateCompleted(instance.ExecutionId, outcome.StateName, outcome.NodeId, outcome.Fact, outcome.ElapsedMilliseconds);
-            ProcessFact(instance, step, eventProvider, outcome.StateName, outcome.Fact, outcome.Output, outcome.NodeId, outcome.Scope);
-        });
+    private void ApplyFact(ExecutionInstance instance, StepOutcome step, ActionOutcome outcome)
+    {
+        if (!instance.Graph.IsOpen(outcome.NodeId))
+        {
+            step.Dropped = true;
+            return;
+        }
+
+        if (string.Equals(outcome.Fact, Fact.Completed, StringComparison.Ordinal))
+        {
+            instance.SetOutput(outcome.StateName, outcome.Output, outcome.Scope);
+        }
+
+        instance.Graph.CompleteNode(outcome.NodeId, outcome.Fact, outcome.Output, outcome.Failure);
+        instance.RemoveActiveState(outcome.StateName);
+        _log.LogStateCompleted(instance.ExecutionId, outcome.StateName, outcome.NodeId, outcome.Fact, outcome.ElapsedMilliseconds);
+        ProcessFact(instance, step, outcome.StateName, outcome.Fact, outcome.Output, outcome.NodeId, outcome.Scope);
+    }
 
     /// <summary>Host が集めた枝の結果を受けて、物理 Join を成立させるステップ。</summary>
     /// <param name="instance">実行インスタンス。</param>
@@ -212,6 +253,12 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             return;
         }
 
+        if (def.WaitEventRouteTable.ContainsKey(stateName))
+        {
+            PlaceWait(instance, step, stateName, fromNodeId, edgeType, input, scope);
+            return;
+        }
+
         var executor = def.StateExecutorFactory.GetExecutor(stateName);
         if (executor is null)
         {
@@ -249,6 +296,48 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             ActionIdempotencyKey.Create(instance.ExecutionId, stateName, attempt),
             DeliveryCount: 1);
         step.Dispatches.Add(new PendingDispatch(dispatch, executor, scope));
+    }
+
+    /// <summary>
+    /// 遷移先の Wait の State を、待機（Waiting）のノードとして置く。Action は呼ばず、並列枠も取らない。
+    /// </summary>
+    /// <remarks>待機は、イベントを受けたステップ（<see cref="CommitWaitResume"/>）か Cancel のステップ（<see cref="CommitWaitCancel"/>）で終わる。</remarks>
+    private void PlaceWait(
+        ExecutionInstance instance,
+        StepOutcome step,
+        string stateName,
+        string? fromNodeId,
+        EdgeType? edgeType,
+        object? input,
+        InProcessBranchScope? scope)
+    {
+        var def = instance.Definition;
+        var waitMetadata = BuildWaitNodeGraphMetadata(def, stateName);
+        if (waitMetadata is null)
+        {
+            // 受けるイベントの無い Wait は、再開できないまま止まる。黙って待たせず、実行を Failed にする。
+            instance.MarkFailed();
+            instance.HaltActiveActions();
+            _log.LogWaitRouteUnresolved(instance.ExecutionId, def.Name, stateName, string.Empty, eventName: null);
+            return;
+        }
+
+        var nodeId = instance.Graph.AddNode(
+            stateName,
+            nodeType: ResolveNodeType(def, stateName),
+            input: input,
+            attempt: instance.NextAttempt(stateName),
+            workerId: workerId,
+            wait: waitMetadata);
+        if (fromNodeId != null && edgeType != null)
+        {
+            instance.Graph.AddEdge(fromNodeId, nodeId, edgeType.Value);
+        }
+
+        instance.RegisterNodeScope(nodeId, scope);
+        instance.AddActiveState(stateName);
+        _log.LogStateScheduled(instance.ExecutionId, stateName, nodeId);
+        step.Waits.Add(nodeId);
     }
 
     /// <summary>
@@ -385,7 +474,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     private void ProcessFact(
         ExecutionInstance instance,
         StepOutcome step,
-        EventProvider eventProvider,
         string stateName,
         string fact,
         object? output,
@@ -413,8 +501,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
 
         ConditionRoutingDiagnostics? routingDiag = null;
         TransitionResult transition;
-        var resumedEvent = eventProvider.TryTakeResumedEvent(nodeId, out var recordedEvent) ? recordedEvent : null;
-        switch (ResolveWaitEventRoute(instance.Definition, stateName, fact, resumedEvent, output, out var waitTransition, out var waitEvent))
+        switch (ResolveWaitEventRoute(instance.Definition, stateName, fact, output, out var waitTransition, out var waitEvent))
         {
             case WaitRouteResolution.Resolved:
                 transition = waitTransition;
@@ -636,16 +723,14 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 次状態は route table が正本。引くキーは、Engine が <see cref="EventProvider"/> で記録した再開イベント名を正とする。
-    /// 状態の実行器が返す output の形（<c>{ event }</c> を返すかどうか）には依らない。
-    /// 記録が無いとき（checkpoint の復元で、完了済みの Wait の遷移をやり直す場合）は、記録済み output の <c>event</c> を使う。
+    /// 次状態は route table が正本。引くキーは、待機のノードが完了したときの output の <c>event</c>（<see cref="CommitWaitResume"/> が入れた、再開で受けたイベント名）。
+    /// メモリだけに持つ値は使わないので、Checkpoint から戻した実行でも同じ結果になる。
     /// </para>
     /// <para>ルートにイベントはあるが <c>Next</c> が空のときは <see cref="WaitRouteResolution.UseFsm"/> を返し、通常の FSM（on.Completed）に委ねる。</para>
     /// </remarks>
     /// <param name="definition">コンパイル済み定義。</param>
     /// <param name="stateName">完了した状態名。</param>
     /// <param name="fact">完了の事実。</param>
-    /// <param name="resumedEvent">Engine が記録した再開イベント名。無ければ null。</param>
     /// <param name="output">状態の output。</param>
     /// <param name="transition"><see cref="WaitRouteResolution.Resolved"/> のときの遷移。</param>
     /// <param name="eventName">ルックアップに使ったイベント名（分からなければ null）。</param>
@@ -653,7 +738,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         CompiledWorkflowDefinition definition,
         string stateName,
         string fact,
-        string? resumedEvent,
         object? output,
         out TransitionResult transition,
         out string? eventName)
@@ -666,7 +750,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             return WaitRouteResolution.NotWaitRoute;
         }
 
-        eventName = resumedEvent ?? (TryExtractWaitEventName(output, out var fromOutput) ? fromOutput : null);
+        eventName = TryExtractWaitEventName(output, out var fromOutput) ? fromOutput : null;
         if (eventName is null || !routes.TryGetValue(eventName, out var route))
         {
             return WaitRouteResolution.Unresolved;

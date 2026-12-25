@@ -53,7 +53,6 @@ public class ClientEventIdApplyResultTests
         InitialState = "ApproveTask",
         StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ApproveTask"] = DefaultStateExecutor.Create(new NodeScopedWaitState("approve")),
             ["Approved"] = DefaultStateExecutor.Create(new ImmediateState()),
         }),
     };
@@ -95,19 +94,4 @@ public class ClientEventIdApplyResultTests
             Task.FromResult(Unit.Value);
     }
 
-    private sealed class NodeScopedWaitState(params string[] eventNames) : IState<Unit, IReadOnlyDictionary<string, string>>
-    {
-        public async Task<IReadOnlyDictionary<string, string>> ExecuteAsync(
-            StateContext ctx,
-            Unit _,
-            CancellationToken ct)
-        {
-            var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
-            var eventName = await ctx.Events.WaitForEventAsync(nodeId, eventNames, ct);
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["event"] = eventName,
-            };
-        }
-    }
 }

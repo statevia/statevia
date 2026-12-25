@@ -176,7 +176,6 @@ public sealed class ExecutionRuntimeCheckpointTests
         InitialState = "ApproveTask",
         StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ApproveTask"] = DefaultStateExecutor.Create(new NodeScopedWaitState("approve")),
             ["Approved"] = DefaultStateExecutor.Create(new ImmediateState()),
         }),
     };
@@ -203,17 +202,4 @@ public sealed class ExecutionRuntimeCheckpointTests
             Task.FromResult(input);
     }
 
-    private sealed class NodeScopedWaitState : IState<object?, object?>
-    {
-        private readonly string[] _events;
-
-        public NodeScopedWaitState(params string[] events) => _events = events;
-
-        public async Task<object?> ExecuteAsync(StateContext ctx, object? input, CancellationToken ct)
-        {
-            var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
-            var eventName = await ctx.Events.WaitForEventAsync(nodeId!, _events, ct);
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName };
-        }
-    }
 }

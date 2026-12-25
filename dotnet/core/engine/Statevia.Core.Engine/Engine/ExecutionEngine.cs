@@ -1,11 +1,8 @@
 using Microsoft.Extensions.Logging;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
-using Statevia.Core.Engine.ExecutionGraphs;
-using Statevia.Core.Engine.FSM;
 using Statevia.Core.Engine.Scheduler;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 
 namespace Statevia.Core.Engine.Engine;
 
@@ -88,11 +85,9 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         return executionId;
     }
 
-    private EventProvider CreateEventProvider(string executionId)
+    private static EventProvider CreateEventProvider(string executionId)
     {
-        var eventProvider = new EventProvider(executionId);
-        eventProvider.OnNodeWaitRegistered = nodeId => NotifySuspend(executionId, nodeId);
-        return eventProvider;
+        return new EventProvider(executionId);
     }
 
     private void NotifySuspend(string executionId, string nodeId)
@@ -175,7 +170,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 $"Event '{trimmedEventName}' is not allowed for Wait state '{node.NodeName}'.");
         }
 
-        eventProvider.Resume(nodeId, trimmedEventName);
+        _ = FinishStepAsync(instance, eventProvider, _committer.CommitWaitResume(instance, nodeId, trimmedEventName));
     }
 
     /// <inheritdoc />
@@ -249,8 +244,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     {
         if (_instances.TryGetValue(executionId, out var instance))
         {
-            instance.MarkCancelled();
-            _executionLog.LogExecutionCancelRequested(executionId);
+            RequestCancel(instance);
         }
         await Task.CompletedTask.ConfigureAwait(false);
     }
@@ -270,10 +264,32 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return ApplyResult.AlreadyApplied;
         }
 
-        instance.MarkCancelled();
-        _executionLog.LogExecutionCancelRequested(executionId);
+        RequestCancel(instance);
         await Task.CompletedTask.ConfigureAwait(false);
         return ApplyResult.Applied;
+    }
+
+    /// <summary>
+    /// Cancel を受け付ける。実行中の Action へは取り消しを伝え、待機のノードは Action を持たないので、取り消しのステップで閉じる。
+    /// </summary>
+    private void RequestCancel(ExecutionInstance instance)
+    {
+        instance.MarkCancelled();
+        _executionLog.LogExecutionCancelRequested(instance.ExecutionId);
+        if (!_eventProviders.TryGetValue(instance.ExecutionId, out var eventProvider))
+        {
+            return;
+        }
+
+        var openWaits = instance.Graph.GetNodesSnapshot()
+            .Where(node => node.CompletedAt is null
+                && string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase))
+            .Select(node => node.NodeId)
+            .ToList();
+        foreach (var nodeId in openWaits)
+        {
+            _ = FinishStepAsync(instance, eventProvider, _committer.CommitWaitCancel(instance, nodeId));
+        }
     }
 
     /// <inheritdoc />
@@ -342,36 +358,9 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        foreach (var wait in checkpoint.PendingWaits)
-        {
-            _ = ContinueRestoredWaitAsync(instance, eventProvider, wait);
-        }
-
+        // 待機のノードは Checkpoint に Waiting のまま戻る。待ち直すものは無い（イベントを受けたときに完了のステップになる）。
         // ステップの境目の Checkpoint なので、遷移は評価し直さない。発行済みのノードだけを再発行する（配送回数 +1）。
         RedispatchDispatchedNodes(instance, eventProvider);
-    }
-
-    /// <summary>復元した待機のノードで、イベントを待ち直し、結果をステップとして反映する。</summary>
-    private async Task ContinueRestoredWaitAsync(
-        ExecutionInstance instance,
-        EventProvider eventProvider,
-        CheckpointPendingWait wait)
-    {
-        instance.AddActiveState(wait.NodeName);
-        try
-        {
-            var outcome = await _dispatcher
-                .RunRestoredWaitAsync(instance, eventProvider, wait, instance.GetNodeScope(wait.NodeId))
-                .ConfigureAwait(false);
-            await CommitOutcomeAsync(instance, eventProvider, outcome).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は MarkFailed により観測する
-        catch (Exception exception)
-        {
-            instance.MarkFailed();
-            _executionLog.LogExecutionRunFailed(exception, instance.ExecutionId, instance.Definition.Name);
-        }
-#pragma warning restore CA1031
     }
 
     /// <summary>復元した、発行済みで Fact の無いノードの Action を、もう一度呼ぶ（Action は 2 回以上届くことがある）。</summary>
@@ -431,7 +420,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        await FinishStepAsync(instance, eventProvider, _committer.CommitFact(instance, eventProvider, outcome)).ConfigureAwait(false);
+        await FinishStepAsync(instance, eventProvider, _committer.CommitFact(instance, outcome)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -459,6 +448,11 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             }
         }
 
+        foreach (var waitNodeId in step.Waits)
+        {
+            NotifySuspend(instance.ExecutionId, waitNodeId);
+        }
+
         foreach (var pending in step.Dispatches)
         {
             _ = RunDispatchAsync(instance, eventProvider, pending);
@@ -480,7 +474,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         // Wait が Fact=Cancelled で実行終端になる。
         if (_eventProviders.TryRemove(executionId, out var eventProvider))
         {
-            eventProvider.OnNodeWaitRegistered = null;
             eventProvider.AbortForUnload();
         }
 

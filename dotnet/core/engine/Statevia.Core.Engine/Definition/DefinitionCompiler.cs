@@ -61,15 +61,17 @@ public sealed class DefinitionCompiler(IStateExecutorFactory executorFactory, bo
     }
 
     /// <summary>
-    /// Join 以外の状態で実行器が取れないものを集め、1 つでもあれば例外にする。
-    /// Join の状態は Engine が実行器を使わずに処理するため対象外とする（<c>ExecutionEngine.ScheduleStateAsync</c> と同じ判定）。
+    /// Join と Wait 以外の状態で実行器が取れないものを集め、1 つでもあれば例外にする。
+    /// Join と Wait の状態は Engine が実行器を使わずに処理する（Join は到着の記録、Wait は待機のノード）ため対象外とする。
     /// </summary>
     private void EnsureStateExecutors(
         WorkflowDefinition definition,
         Dictionary<string, IReadOnlyList<string>> joinTable)
     {
-        var issues = definition.States.Keys
-            .Where(stateName => !joinTable.ContainsKey(stateName) && executorFactory.GetExecutor(stateName) is null)
+        var issues = definition.States
+            .Where(state => !joinTable.ContainsKey(state.Key) && state.Value.Wait is null)
+            .Select(state => state.Key)
+            .Where(stateName => executorFactory.GetExecutor(stateName) is null)
             .Select(stateName => new ValidationIssue(
                 StateExecutorMissingRuleId,
                 $"State '{stateName}' has no registered executor.",

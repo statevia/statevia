@@ -34,9 +34,9 @@ public sealed class ActionExecutorFactoryTests
         Assert.Null(sut.GetExecutor("missing"));
     }
 
-    /// <summary>wait 定義のみの状態に対して実行器を生成できる。</summary>
+    /// <summary>wait の State は Engine が待機として持つので、実行器を返さない。</summary>
     [Fact]
-    public void GetExecutor_WhenStateHasWait_ReturnsExecutor()
+    public void GetExecutor_WhenStateHasWait_ReturnsNull()
     {
         // Arrange
         var def = new WorkflowDefinition
@@ -62,12 +62,12 @@ public sealed class ActionExecutorFactoryTests
         var executor = sut.GetExecutor("A");
 
         // Assert
-        Assert.NotNull(executor);
+        Assert.Null(executor);
     }
 
-    /// <summary>wait.subscribe のみの状態でも内部 resume 名で実行器を生成できる。</summary>
+    /// <summary>wait.subscribe のみの State も、Engine が待機として持つので実行器を返さない。</summary>
     [Fact]
-    public void GetExecutor_WhenStateHasWaitSubscribe_ReturnsExecutor()
+    public void GetExecutor_WhenStateHasWaitSubscribe_ReturnsNull()
     {
         // Arrange
         var def = new WorkflowDefinition
@@ -93,7 +93,7 @@ public sealed class ActionExecutorFactoryTests
         var executor = sut.GetExecutor("A");
 
         // Assert
-        Assert.NotNull(executor);
+        Assert.Null(executor);
     }
 
     /// <summary>空白アクション名の状態では NoOp を実行できる。</summary>

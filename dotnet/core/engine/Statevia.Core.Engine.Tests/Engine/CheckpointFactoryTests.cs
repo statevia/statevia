@@ -416,7 +416,6 @@ public sealed class CheckpointFactoryTests
         InitialState = "ApproveTask",
         StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ApproveTask"] = DefaultStateExecutor.Create(new NodeScopedWaitState("approve")),
             ["Approved"] = DefaultStateExecutor.Create(new ImmediateState()),
         }),
     };
@@ -427,15 +426,6 @@ public sealed class CheckpointFactoryTests
             Task.FromResult(input);
     }
 
-    private sealed class NodeScopedWaitState(params string[] events) : IState<object?, object?>
-    {
-        public async Task<object?> ExecuteAsync(StateContext ctx, object? input, CancellationToken ct)
-        {
-            var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
-            var eventName = await ctx.Events.WaitForEventAsync(nodeId!, events, ct);
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName };
-        }
-    }
 
     private sealed class RecordingSink : ICheckpointSink
     {

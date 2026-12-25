@@ -28,17 +28,17 @@ Engine 単体でロードと実行を確認するには、上の hello-statevia 
 
 ## 状態の実行器の登録
 
-Join 以外のすべての状態に、`IStateExecutorFactory`（`DictionaryStateExecutorFactory` など）で実行器を登録してください。Engine が実行器を使わずに処理するのは Join の状態だけです。
+Join と Wait 以外のすべての状態に、`IStateExecutorFactory`（`DictionaryStateExecutorFactory` など）で実行器を登録してください。Engine が実行器を使わずに処理するのは Join と Wait の状態です。
 
 | 定義の書き方 | 扱い | 実行器 |
 | --- | --- | --- |
 | 開始状態 | どこからも参照されない普通の状態（名前は任意） | 要る |
 | `fork: [A, B]` | 遷移の書き方。`fork` を書いた状態は普通の状態で、その完了後に枝が始まる | `fork` を書いた状態にも、枝の各状態にも要る |
 | `end: true` | 遷移の書き方。`end` という種類の状態は無い | `end: true` を書いた状態にも要る |
-| `wait:` | 待つ処理を実行器で書く（`ctx.Events.WaitForEventAsync(ctx.NodeId, …)` で待つ） | 要る |
+| `wait:` | Engine が待機のノードとして持つ。並列枠を取らない。`ResumeWaitNode(executionId, nodeId, eventName)` で再開すると、受けたイベント名が output（`{ "event": イベント名 }`）になり、次の状態に渡る | 要らない |
 | `join:` | Engine が枝の到着をまとめる | 要らない |
 
-業務の処理が無い状態（fork するだけ・終わるだけの状態）にも、何もせずに完了する実行器を登録します。Service API 経由では、Wait の実行器と、Action を書いていない状態の NoOp を API が用意するため、この登録は要りません。
+業務の処理が無い状態（fork するだけ・終わるだけの状態）にも、何もせずに完了する実行器を登録します。Service API 経由では、Action を書いていない状態の NoOp を API が用意するため、この登録は要りません。
 
 `DefinitionCompiler.Compile` は既定で、実行器の無い状態があると `DefinitionValidationException` を投げます。例外の `Issues` には、実行器の無い状態ごとに 1 件、`RuleId` が `Compile.StateExecutorMissing`、`StateName` が状態名の指摘が入ります。
 

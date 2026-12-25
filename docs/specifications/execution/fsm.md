@@ -46,7 +46,7 @@ statevia は事実駆動型有限状態機械を使用します。
 
 ### Wait 状態と事実（実装に準拠）
 
-YAML の **`wait.events`**（例: `approve` → `Approved`）は、外部から Resume された **イベント名**と突き合わせ、`IEventProvider.WaitForEventAsync` が再開するために使う識別子である。コンパイル後の正本は **`WaitEventRouteTable`**。
+YAML の **`wait.events`**（例: `approve` → `Approved`）は、外部から Resume された **イベント名**と突き合わせ、Engine が待機のノードを再開するために使う識別子である。コンパイル後の正本は **`WaitEventRouteTable`**。
 
 待機が解けて状態の `ExecuteAsync` が正常終了したあと、エンジンが JoinTracker / 通常の成功経路に渡す事実は **`Completed` 固定**である（Join 互換）。一方、**次状態の解決**は、Engine がそのノードの再開に使ったイベント名で route table の Next を引く（単一イベントの旧定義で Next が空のときのみ `on.Completed` へフォールバック）。状態の output の形には依らない。遷移先が決まらない Wait は実行を Failed にする（[wait-cancel.md](wait-cancel.md)）。
 
@@ -58,19 +58,19 @@ YAML の **`wait.events`**（例: `approve` → `Approved`）は、外部から 
 
 ### 失敗事実と on.Failed
 
-状態の `ExecuteAsync` が例外を投げると、ノードは事実 `Failed` で記録される。エンジンは状態の事実を次の順で扱う（`ExecutionEngine.ProcessFact`）。
+状態の `ExecuteAsync` が例外を投げると、ノードは事実 `Failed` で記録される。エンジンは状態の事実を次の順で扱う（`StepCommitter.ProcessFact`）。
 
 1. 実行が終端失敗していれば、遷移しない（並行していた状態が停止して返す `Cancelled` も含む）。
 2. 事実が `Cancelled`（明示 Cancel や Action の取り消し）なら、実行を Cancelled で終える。
 3. 実行が取り消されていれば、遷移しない。
 4. `Completed` と `Failed` は同じ遷移評価を通る。`on.Failed` の `next` / `cases` / `default` / `end` を辿る（Nodes の `error` は `on.Failed.next`）。
-5. `Failed` で遷移が無いときだけ、実行を終端失敗にする。並行する状態の Action は止めるが、実行は Cancelled とは記録しない。投影の状態は FAILED、`cancel_requested` は false。
+5. 遷移が決まらないとき（`on.Completed` が無い、`cases` が当たらず `default` も無い、Join に遷移が無い、`Failed` に遷移が無い）は、実行を終端失敗にする。黙って止めない。並行する状態の Action は止めるが、実行は Cancelled とは記録しない。投影の状態は FAILED、`cancel_requested` は false。遷移が決まらない場合は、`No transition` の Error ログを残す。
 
 状態の完了は Join に記録しない。Join への記録は、遷移で Join に入ったときに行う（[fork-join.md](fork-join.md)）。そのため、枝の中で `on.Failed` を辿り当該 Join へ入った枝も、Hosted と Engine 単体のどちらでも Join に記録される（Hosted では子が Completed で終わる）。
 
 ### 実行器の無い状態
 
-Join 以外の状態は、`IStateExecutorFactory.GetExecutor` で実行器を取って動かす。実行器が取れない（null が返る）状態に遷移したとき、エンジンは次のように扱う（`ExecutionEngine.ScheduleStateAsync`）。
+Join と Wait 以外の状態は、`IStateExecutorFactory.GetExecutor` で実行器を取って動かす（Wait は Engine が待機のノードとして持つ）。実行器が取れない（null が返る）状態に遷移したとき、エンジンは次のように扱う（`StepCommitter.PlaceState`）。
 
 - 実行を Failed にし、並行する状態の Action を止める。実行は Cancelled とは記録しない。
 - その状態のノードは作らない。`on.Failed` / `error` も辿らない。状態の業務の失敗ではなく、定義と実行器の登録の食い違いであるため。

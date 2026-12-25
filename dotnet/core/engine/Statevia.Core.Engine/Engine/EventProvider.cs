@@ -5,28 +5,22 @@ using Statevia.Core.Engine.Abstractions;
 namespace Statevia.Core.Engine.Engine;
 
 /// <summary>
-/// <see cref="IEventProvider"/> の実装。Wait/Resume のセマンティクスを提供します。
-/// 各 Wait は一度だけ Resume（ノードスコープ）で再開できます。
+/// <see cref="IEventProvider"/> の実装。Action がノードスコープでイベントを待つ経路と、トピックの発行を提供します。
+/// 各待機は一度だけ Resume（ノードスコープ）で再開できます。
 /// </summary>
+/// <remarks>
+/// 定義の <c>wait</c> の State は、この型を使わず Engine が待機（Waiting）のノードとして持つ（再開は <see cref="ExecutionEngine.ResumeWaitNode"/>）。
+/// 再開で受けたイベント名は、完了のノードの出力として Checkpoint に残るので、この型にはメモリだけの記録を持たない。
+/// </remarks>
 public sealed partial class EventProvider : IEventProvider
 {
     private readonly string _executionId;
     private readonly Dictionary<string, NodeWaitRegistration> _nodeWaiters = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>Wait 登録前に届いた Resume（nodeId → eventName）。ImportCheckpoint 直後の競合を吸収する。</summary>
+    /// <summary>待機の登録前に届いた Resume（nodeId → eventName）。登録の直後に即完了させる。</summary>
     private readonly Dictionary<string, string> _pendingNodeResumes = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// ノード ID → そのノードの Wait を再開したイベント名。Engine が Wait の遷移先を決めるために、
-    /// 状態の実行器が返す output とは別に記録する（<see cref="TryTakeResumedEvent"/> で 1 回だけ取り出す）。
-    /// </summary>
-    private readonly Dictionary<string, string> _resumedEvents = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
     private readonly ILogger _logger;
-
-    /// <summary>
-    /// ノード Wait を登録した直後に呼ばれる（nodeId）。ホストの suspend 通知に使う。
-    /// </summary>
-    public Action<string>? OnNodeWaitRegistered { get; set; }
 
     /// <summary>
     /// 指定ワークフローに紐づくイベントプロバイダを構築する（相関用の識別子を保持する）。
@@ -41,22 +35,7 @@ public sealed partial class EventProvider : IEventProvider
     }
 
     /// <inheritdoc />
-    public Task<string> WaitForEventAsync(string nodeId, IReadOnlyList<string> eventNames, CancellationToken ct) =>
-        WaitForEventAsync(nodeId, eventNames, notifySuspend: true, ct);
-
-    /// <summary>
-    /// ノードスコープでイベントを待機する。
-    /// </summary>
-    /// <param name="nodeId">Wait ノード ID。</param>
-    /// <param name="eventNames">許可イベント。</param>
-    /// <param name="notifySuspend">登録後に <see cref="OnNodeWaitRegistered"/> を呼ぶか（復元時は false）。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>受け取ったイベント名を返すタスク。</returns>
-    public Task<string> WaitForEventAsync(
-        string nodeId,
-        IReadOnlyList<string> eventNames,
-        bool notifySuspend,
-        CancellationToken ct)
+    public Task<string> WaitForEventAsync(string nodeId, IReadOnlyList<string> eventNames, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         var allowed = CreateAllowedEventSet(eventNames);
@@ -75,7 +54,6 @@ public sealed partial class EventProvider : IEventProvider
             if (_pendingNodeResumes.Remove(nodeId, out var buffered) && allowed.Contains(buffered))
             {
                 pendingEvent = buffered;
-                _resumedEvents[nodeId] = buffered;
             }
 
             if (pendingEvent is null)
@@ -87,9 +65,6 @@ public sealed partial class EventProvider : IEventProvider
             tcs.TrySetResult(pendingEvent);
             return tcs.Task;
         }
-
-        if (notifySuspend)
-            OnNodeWaitRegistered?.Invoke(nodeId);
 
         RegisterWaitCancellation(nodeId, tcs, ct);
         return tcs.Task;
@@ -153,7 +128,7 @@ public sealed partial class EventProvider : IEventProvider
         {
             if (!_nodeWaiters.TryGetValue(nodeId, out var registration))
             {
-                // Wait 未登録なら保留（ContinueRestoredWaitAsync が後から登録する）。
+                // 待機が未登録なら保留する（登録の直後に即完了させる）。
                 _pendingNodeResumes[nodeId] = trimmedEventName;
                 return;
             }
@@ -166,32 +141,10 @@ public sealed partial class EventProvider : IEventProvider
             // 1 Wait = 1 回再開: 未使用イベント分の waiter もまとめて除去する。
             _nodeWaiters.Remove(nodeId);
             _pendingNodeResumes.Remove(nodeId);
-            _resumedEvents[nodeId] = trimmedEventName;
             completion = registration.Completion;
         }
 
         completion.TrySetResult(trimmedEventName);
-    }
-
-    /// <summary>
-    /// ノードの Wait を再開したイベント名を取り出し、記録を消す。
-    /// </summary>
-    /// <param name="nodeId">Wait ノード ID。</param>
-    /// <param name="eventName">再開したイベント名（前後の空白は除いたもの）。</param>
-    /// <returns>このノードが <see cref="WaitForEventAsync(string, IReadOnlyList{string}, CancellationToken)"/> で再開済みなら true。</returns>
-    internal bool TryTakeResumedEvent(string nodeId, out string eventName)
-    {
-        lock (_lock)
-        {
-            if (_resumedEvents.Remove(nodeId, out var recorded))
-            {
-                eventName = recorded;
-                return true;
-            }
-        }
-
-        eventName = string.Empty;
-        return false;
     }
 
     /// <summary>

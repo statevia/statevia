@@ -37,7 +37,6 @@ var executors = new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgn
 {
     ["Start"] = DefaultStateExecutor.Create(new StartState()),
     ["Prepare"] = DefaultStateExecutor.Create(new PrepareState()),
-    ["AskUser"] = DefaultStateExecutor.Create(new AskUserState()),
     ["Work"] = DefaultStateExecutor.Create(new WorkState()),
     ["End"] = DefaultStateExecutor.Create(new EndState())
 };
@@ -83,16 +82,6 @@ sealed class PrepareState : IState<Unit, string>
     }
 }
 
-sealed class AskUserState : IState<Unit, bool>
-{
-    public async Task<bool> ExecuteAsync(StateContext ctx, Unit _, CancellationToken ct)
-    {
-        var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
-        await ctx.Events.WaitForEventAsync(nodeId, ["UserApproved"], ct).ConfigureAwait(false);
-        return true;
-    }
-}
-
 sealed class WorkState : IState<object, Unit>
 {
     public Task<Unit> ExecuteAsync(StateContext ctx, object input, CancellationToken ct)
@@ -100,7 +89,9 @@ sealed class WorkState : IState<object, Unit>
         if (input is IReadOnlyDictionary<string, object?> dict)
         {
             var prepared = dict.TryGetValue("Prepare", out var p) ? p?.ToString() : "";
-            var approved = dict.TryGetValue("AskUser", out var a) && a is bool b && b;
+            // Wait の枝の値は、再開で受けたイベント名（{ "event": "UserApproved" }）。
+            var approved = dict.TryGetValue("AskUser", out var a) && a is IReadOnlyDictionary<string, string> { } waitOutput
+                && waitOutput.TryGetValue("event", out var eventName) && eventName == "UserApproved";
             Console.WriteLine($"Work: prepared={prepared}, approved={approved}");
         }
         return Task.FromResult(Unit.Value);

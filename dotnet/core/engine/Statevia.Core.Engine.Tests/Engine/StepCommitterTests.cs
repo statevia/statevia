@@ -145,7 +145,6 @@ public sealed class StepCommitterTests
         var definition = CreateTwoStepDefinition();
         var instance = new DefaultExecutionInstanceFactory().Create(definition, "e1");
         instance.InitializeContext(null);
-        var eventProvider = new EventProvider("e1");
         var committer = new StepCommitter(
             new ExecutionEngine.ExecutionEngineLogger(NullLogger<ExecutionEngine.ExecutionEngineLogger>.Instance),
             "w1",
@@ -155,8 +154,8 @@ public sealed class StepCommitterTests
         var outcome = new ActionOutcome(nodeId, "StepA", Fact.Completed, 1, null, 0, null);
 
         // Act
-        var first = committer.CommitFact(instance, eventProvider, outcome);
-        var second = committer.CommitFact(instance, eventProvider, outcome);
+        var first = committer.CommitFact(instance, outcome);
+        var second = committer.CommitFact(instance, outcome);
 
         // Assert
         Assert.NotNull(first.Checkpoint);

@@ -602,11 +602,6 @@ public sealed class ExecutionEngineInProcessForkJoinTests
             {
                 [eventName] = new WaitEventRouteDefinition { Next = next }
             };
-            _executors[name] = new DefaultStateExecutor(async (ctx, _, ct) =>
-            {
-                var received = await ctx.Events.WaitForEventAsync(ctx.NodeId!, [eventName], ct);
-                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = received };
-            });
             return this;
         }
 
