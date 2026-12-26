@@ -71,6 +71,19 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         string? initialState = null,
         ForkBranchStart? forkBranch = null)
     {
+        var created = Create(definition, executionId, input, initialState, forkBranch);
+        Run(created.ExecutionId);
+        return created.ExecutionId;
+    }
+
+    /// <inheritdoc />
+    public ExecutionRuntimeCheckpoint Create(
+        CompiledWorkflowDefinition definition,
+        string? executionId = null,
+        object? input = null,
+        string? initialState = null,
+        ForkBranchStart? forkBranch = null)
+    {
         ArgumentNullException.ThrowIfNull(definition);
         executionId ??= _executionIdGenerator.NewExecutionId();
         var startState = string.IsNullOrWhiteSpace(initialState)
@@ -78,11 +91,74 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             : initialState.Trim();
         var eventProvider = CreateEventProvider(executionId);
         var instance = _instanceFactory.Create(definition, executionId);
+        if (forkBranch is { } branch)
+        {
+            instance.InitializeForkBranchContext(branch);
+        }
+        else
+        {
+            instance.InitializeContext(input);
+        }
+
+        // Fork の枝の input は親の Context で評価済み。子の Context で再評価すると値を失う。
+        instance.SetPendingStart(new StartRequest(startState, input, InputEvaluated: forkBranch is not null));
         _instances[executionId] = instance;
         _eventProviders[executionId] = eventProvider;
         _executionLog.LogExecutionStarted(executionId, definition.Name, startState);
-        _ = RunExecutionAsync(instance, eventProvider, input, startState, forkBranch);
-        return executionId;
+        return instance.ExportRuntimeCheckpoint();
+    }
+
+    /// <inheritdoc />
+    public void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        if (!_instances.TryGetValue(executionId, out var instance)
+            || !_eventProviders.TryGetValue(executionId, out var eventProvider))
+        {
+            throw new InvalidOperationException($"Execution '{executionId}' was not found.");
+        }
+
+        if (!instance.TryBeginRun(out var pendingStart))
+        {
+            throw new InvalidOperationException($"Execution '{executionId}' has already been run.");
+        }
+
+        var policy = deliveryPolicy ?? (_ => ActionDeliveryPolicy.Redeliver);
+        _ = RunStepAsync(instance, eventProvider, () => pendingStart switch
+        {
+            // 受け付け済みで Cancel されたまま始める実行は、何も置かずに取り消しの終端にする。
+            not null when instance.IsCancelled => _committer.CommitCancelBeforeStart(instance),
+            not null => _committer.CommitStart(instance, pendingStart.StartState, pendingStart.Input, mapInput: !pendingStart.InputEvaluated),
+            null => _committer.CommitRestoreRun(instance, policy),
+        });
+    }
+
+    /// <inheritdoc />
+    public async Task ParkAsync(string executionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        if (!_instances.TryGetValue(executionId, out var instance))
+        {
+            throw new InvalidOperationException($"Execution '{executionId}' was not found.");
+        }
+
+        instance.RequestPark();
+        await instance.WaitForIdleAsync(cancellationToken).ConfigureAwait(false);
+        instance.MarkParkCompleted();
+        _executionLog.LogExecutionParked(executionId, instance.Definition.Name);
+    }
+
+    /// <inheritdoc />
+    public void Abort(string executionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        if (!_instances.TryGetValue(executionId, out var instance))
+        {
+            return;
+        }
+
+        instance.MarkAborted();
+        _executionLog.LogExecutionAborted(executionId, instance.Definition.Name);
     }
 
     private static EventProvider CreateEventProvider(string executionId)
@@ -270,7 +346,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     }
 
     /// <summary>
-    /// Cancel を受け付ける。実行中の Action へは取り消しを伝え、待機のノードは Action を持たないので、取り消しのステップで閉じる。
+    /// Cancel を受け付ける。実行中の Action へは取り消しを伝え、待機のノード（Run の前は発行済みのノードも）は Action が走っていないので、取り消しのステップで閉じる。
     /// </summary>
     private void RequestCancel(ExecutionInstance instance)
     {
@@ -281,12 +357,14 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        var openWaits = instance.Graph.GetNodesSnapshot()
+        // Run の前（Restore の後）は呼び出し中の Action が無いので、発行済みのノードも取り消しのステップで閉じる（再発行しない）。
+        var openNodes = instance.Graph.GetNodesSnapshot()
             .Where(node => node.CompletedAt is null
-                && string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase))
+                && (!instance.IsRunStarted
+                    || string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase)))
             .Select(node => node.NodeId)
             .ToList();
-        foreach (var nodeId in openWaits)
+        foreach (var nodeId in openNodes)
         {
             _ = FinishStepAsync(instance, eventProvider, _committer.CommitWaitCancel(instance, nodeId));
         }
@@ -334,12 +412,11 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     }
 
     /// <inheritdoc />
-    public void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+    public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(checkpoint);
-        // ステップを導入するまでは、遷移の前の断面（完了したノードに出辺が無い）も書き出すので、閉じたステップは要求しない。
-        CheckpointFactory.ValidateForRestore(checkpoint, definition, GraphHasher.Compute(definition), requireClosedSteps: false);
+        CheckpointFactory.ValidateForRestore(checkpoint, definition, GraphHasher.Compute(definition), requireClosedSteps: true);
 
         var executionId = checkpoint.ExecutionId;
         if (_instances.ContainsKey(executionId))
@@ -352,46 +429,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         instance.ApplyRuntimeCheckpoint(checkpoint);
         _instances[executionId] = instance;
         _eventProviders[executionId] = eventProvider;
-
-        if (checkpoint.IsTerminal)
-        {
-            return;
-        }
-
-        // 待機のノードは Checkpoint に Waiting のまま戻る。待ち直すものは無い（イベントを受けたときに完了のステップになる）。
-        // ステップの境目の Checkpoint なので、遷移は評価し直さない。発行済みのノードだけを再発行する（配送回数 +1）。
-        RedispatchDispatchedNodes(instance, eventProvider);
-    }
-
-    /// <summary>復元した、発行済みで Fact の無いノードの Action を、もう一度呼ぶ（Action は 2 回以上届くことがある）。</summary>
-    private void RedispatchDispatchedNodes(ExecutionInstance instance, EventProvider eventProvider)
-    {
-        var dispatches = instance.Graph.GetNodesSnapshot()
-            .Where(node => node.CompletedAt is null
-                && !string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        foreach (var node in dispatches)
-        {
-            var executor = instance.Definition.StateExecutorFactory.GetExecutor(node.NodeName);
-            if (executor is null)
-            {
-                instance.MarkFailed();
-                instance.HaltActiveActions();
-                _executionLog.LogExecutorNotFound(instance.ExecutionId, instance.Definition.Name, node.NodeName);
-                return;
-            }
-
-            instance.AddActiveState(node.NodeName);
-            var dispatch = new ActionDispatch(
-                instance.ExecutionId,
-                node.NodeId,
-                node.NodeName,
-                node.Attempt,
-                node.Input,
-                ActionIdempotencyKey.Create(instance.ExecutionId, node.NodeName, node.Attempt),
-                instance.Graph.IncrementDeliveryCount(node.NodeId));
-            _ = RunDispatchAsync(instance, eventProvider, new PendingDispatch(dispatch, executor, instance.GetNodeScope(node.NodeId)));
-        }
     }
 
     /// <summary>1 つの Action を呼び、結果をステップとして反映する。</summary>
@@ -410,6 +447,10 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             _executionLog.LogExecutionRunFailed(exception, instance.ExecutionId, instance.Definition.Name);
         }
 #pragma warning restore CA1031
+        finally
+        {
+            instance.EndAction();
+        }
     }
 
     /// <summary>Action の結果を 1 ステップとして反映し、保存してから次の Action を呼ぶ。Unload で打ち切られた結果（null）は何もしない。</summary>
@@ -434,9 +475,17 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        if (!await AcceptCheckpointAsync(instance.ExecutionId, step.Checkpoint).ConfigureAwait(false) || instance.IsUnloaded)
+        if (!await AcceptCheckpointAsync(instance.ExecutionId, step.Checkpoint).ConfigureAwait(false)
+            || instance.IsUnloaded
+            || instance.IsAborted)
         {
             return;
+        }
+
+        if (step.Checkpoint.Phase is ExecutionPhase.Parked)
+        {
+            // 発行済みが 0 で待機だけが残った。自発的に休止した（Unload してよい）。
+            _executionLog.LogExecutionParked(instance.ExecutionId, instance.Definition.Name);
         }
 
         var forkHandler = _forkExpansionHandler;
@@ -453,8 +502,15 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             NotifySuspend(instance.ExecutionId, waitNodeId);
         }
 
+        // 休止を要求した後は、新しい Action を呼ばない（ステップは記録済みで、ノードは発行済みのまま残る）。
+        if (instance.IsParkRequested)
+        {
+            return;
+        }
+
         foreach (var pending in step.Dispatches)
         {
+            instance.BeginAction();
             _ = RunDispatchAsync(instance, eventProvider, pending);
         }
     }
@@ -463,12 +519,19 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     public bool Unload(string executionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
-        if (!_instances.TryRemove(executionId, out var instance))
+        if (!_instances.TryGetValue(executionId, out var instance))
         {
             _eventProviders.TryRemove(executionId, out _);
             return false;
         }
 
+        if (!instance.CanUnload)
+        {
+            throw new InvalidOperationException(
+                $"Execution '{executionId}' is neither parked, aborted nor terminal. Call Abort (or Park) before Unload.");
+        }
+
+        _instances.TryRemove(executionId, out _);
         _eventProviders.TryRemove(executionId, out _);
 
         instance.Dispose();
@@ -476,21 +539,12 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         return true;
     }
 
-    private async Task RunExecutionAsync(
-        ExecutionInstance instance,
-        EventProvider eventProvider,
-        object? input,
-        string startState,
-        ForkBranchStart? forkBranch)
+    /// <summary>ステップを作り（同期）、保存してから次の Action を呼ぶ。作る処理の例外は、実行を Failed にして観測する。</summary>
+    private async Task RunStepAsync(ExecutionInstance instance, EventProvider eventProvider, Func<StepOutcome> commit)
     {
-        if (forkBranch is { } branch)
-            instance.InitializeForkBranchContext(branch);
-        else
-            instance.InitializeContext(input);
-        // Fork の枝の input は親の Context で評価済み。子の Context で再評価すると値を失う。
         try
         {
-            await FinishStepAsync(instance, eventProvider, _committer.CommitStart(instance, startState, input, mapInput: forkBranch is null)).ConfigureAwait(false);
+            await FinishStepAsync(instance, eventProvider, commit()).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は MarkFailed により観測する
         catch (Exception ex)

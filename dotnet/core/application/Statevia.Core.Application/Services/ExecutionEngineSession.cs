@@ -91,7 +91,8 @@ internal sealed class ExecutionEngineSession(
 
         try
         {
-            engine.ImportCheckpoint(compiled, checkpoint);
+            engine.Restore(compiled, checkpoint);
+            engine.Run(checkpoint.ExecutionId);
         }
         catch (InvalidOperationException ex)
         {

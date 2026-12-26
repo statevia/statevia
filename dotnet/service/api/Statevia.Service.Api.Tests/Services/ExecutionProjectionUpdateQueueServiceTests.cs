@@ -77,7 +77,26 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         public ExecutionRuntimeCheckpoint? ExportCheckpoint(string executionId) => null;
 
-        public void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+        public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+        {
+        }
+
+        public ExecutionRuntimeCheckpoint Create(
+            CompiledWorkflowDefinition definition,
+            string? executionId = null,
+            object? input = null,
+            string? initialState = null,
+            ForkBranchStart? forkBranch = null) =>
+            throw new NotSupportedException();
+
+        public void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null)
+        {
+        }
+
+        public Task ParkAsync(string executionId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public void Abort(string executionId)
         {
         }
 

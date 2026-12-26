@@ -96,7 +96,7 @@ public sealed class CheckpointFactoryTests
 
     /// <summary>Restore した Checkpoint の連番は、復元後も続きから数える。</summary>
     [Fact]
-    public async Task ImportCheckpoint_ValidCheckpoint_ContinuesCheckpointSeq()
+    public async Task Restore_ValidCheckpoint_ContinuesCheckpointSeq()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -107,7 +107,8 @@ public sealed class CheckpointFactoryTests
 
         // Act
         using var second = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        second.ImportCheckpoint(definition, waiting);
+        second.Restore(definition, waiting);
+        second.Run(waiting.ExecutionId);
         var restored = second.ExportCheckpoint(executionId)!;
 
         // Assert
@@ -116,7 +117,7 @@ public sealed class CheckpointFactoryTests
 
     /// <summary>版 1 の Checkpoint は、専用の経路を作らず、恒久的な失敗として拒否する。</summary>
     [Fact]
-    public async Task ImportCheckpoint_SchemaVersion1_ThrowsInvalidCheckpoint()
+    public async Task Restore_SchemaVersion1_ThrowsInvalidCheckpoint()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -124,7 +125,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.ImportCheckpoint(definition, checkpoint);
+        var act = () => engine.Restore(definition, checkpoint);
 
         // Assert
         Assert.Throws<CheckpointInvalidException>(act);
@@ -132,7 +133,7 @@ public sealed class CheckpointFactoryTests
 
     /// <summary>形式の版がこの Engine より新しいときは、恒久的な失敗と区別できる例外で拒否する。</summary>
     [Fact]
-    public async Task ImportCheckpoint_NewerSchemaVersion_ThrowsVersionNewerDistinctFromInvalid()
+    public async Task Restore_NewerSchemaVersion_ThrowsVersionNewerDistinctFromInvalid()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -140,7 +141,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.ImportCheckpoint(definition, checkpoint);
+        var act = () => engine.Restore(definition, checkpoint);
 
         // Assert
         var exception = Assert.Throws<CheckpointVersionNewerException>(act);
@@ -149,7 +150,7 @@ public sealed class CheckpointFactoryTests
 
     /// <summary>GraphHash が、渡された定義をコンパイルした結果と違うときは、恒久的な失敗として拒否する。</summary>
     [Fact]
-    public async Task ImportCheckpoint_GraphHashMismatch_ThrowsInvalidCheckpoint()
+    public async Task Restore_GraphHashMismatch_ThrowsInvalidCheckpoint()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -157,7 +158,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.ImportCheckpoint(definition, checkpoint);
+        var act = () => engine.Restore(definition, checkpoint);
 
         // Assert
         var exception = Assert.Throws<CheckpointInvalidException>(act);
@@ -166,7 +167,7 @@ public sealed class CheckpointFactoryTests
 
     /// <summary>GraphHash が空（未設定）の Checkpoint は拒否する。</summary>
     [Fact]
-    public async Task ImportCheckpoint_EmptyGraphHash_ThrowsInvalidCheckpoint()
+    public async Task Restore_EmptyGraphHash_ThrowsInvalidCheckpoint()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -174,7 +175,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.ImportCheckpoint(definition, checkpoint);
+        var act = () => engine.Restore(definition, checkpoint);
 
         // Assert
         Assert.Throws<CheckpointInvalidException>(act);
@@ -182,7 +183,7 @@ public sealed class CheckpointFactoryTests
 
     /// <summary>別の定義を渡して Restore すると、定義の名前の不一致として拒否する。</summary>
     [Fact]
-    public async Task ImportCheckpoint_DefinitionNameMismatch_ThrowsInvalidCheckpoint()
+    public async Task Restore_DefinitionNameMismatch_ThrowsInvalidCheckpoint()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -190,7 +191,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.ImportCheckpoint(definition, checkpoint);
+        var act = () => engine.Restore(definition, checkpoint);
 
         // Assert
         Assert.Throws<CheckpointInvalidException>(act);

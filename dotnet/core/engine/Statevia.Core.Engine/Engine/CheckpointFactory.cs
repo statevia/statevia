@@ -64,7 +64,7 @@ internal static class CheckpointFactory
                 $"Graph hash mismatch for execution '{checkpoint.ExecutionId}': the definition differs from the one the checkpoint was created with.");
         }
 
-        ValidateInvariants(checkpoint, requireClosedSteps);
+        ValidateInvariants(checkpoint, requireClosedSteps, definition.ForkTable.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -72,8 +72,12 @@ internal static class CheckpointFactory
     /// </summary>
     /// <param name="checkpoint">検証する Checkpoint。</param>
     /// <param name="requireClosedSteps"><see cref="ValidateForRestore"/> と同じ。</param>
+    /// <param name="forkStates">
+    /// 定義の Fork の State 名。物理 Fork の親は、Fork の State のノードが出辺を持たずに完了する（枝は別の実行になる）ので、閉じたノードとして扱う。
+    /// 省略時は、Fork の State を特別に扱わない。
+    /// </param>
     /// <exception cref="CheckpointInvalidException">不変条件を満たさないとき。</exception>
-    public static void ValidateInvariants(ExecutionRuntimeCheckpoint checkpoint, bool requireClosedSteps)
+    public static void ValidateInvariants(ExecutionRuntimeCheckpoint checkpoint, bool requireClosedSteps, IReadOnlySet<string>? forkStates = null)
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
 
@@ -123,6 +127,8 @@ internal static class CheckpointFactory
         {
             case ExecutionPhase.Created when nodes.Count > 0:
                 throw Invalid(checkpoint, "a created execution must not have nodes.");
+            case ExecutionPhase.Created when checkpoint.Start is null:
+                throw Invalid(checkpoint, "a created execution must have the start state and input.");
             case ExecutionPhase.Parked when dispatched > 0:
                 throw Invalid(checkpoint, "a parked execution must not have dispatched nodes.");
             case ExecutionPhase.Terminal when !checkpoint.IsTerminal:
@@ -139,7 +145,7 @@ internal static class CheckpointFactory
         // 3. 完了したノードは、出辺を持つか、Join に到着済みか、実行の終端の原因である（ステップの境目の断面だけ）。
         if (requireClosedSteps)
         {
-            ValidateCompletedNodesAreClosed(checkpoint);
+            ValidateCompletedNodesAreClosed(checkpoint, forkStates ?? new HashSet<string>());
         }
     }
 
@@ -161,9 +167,9 @@ internal static class CheckpointFactory
             return ExecutionPhase.Created;
         }
 
+        // 発行済みが 0 なら、残りは待機と Join 待ちだけ（Join 待ちは開いているノードを持たない）。
         var hasDispatched = nodes.Any(node => node.State is NodeState.Dispatched);
-        var hasWaiting = nodes.Any(node => node.State is NodeState.Waiting);
-        return !hasDispatched && hasWaiting ? ExecutionPhase.Parked : ExecutionPhase.Running;
+        return hasDispatched ? ExecutionPhase.Running : ExecutionPhase.Parked;
     }
 
     private static void ValidateBranchScopes(ExecutionRuntimeCheckpoint checkpoint, HashSet<string> openNodeIds)
@@ -207,7 +213,7 @@ internal static class CheckpointFactory
         }
     }
 
-    private static void ValidateCompletedNodesAreClosed(ExecutionRuntimeCheckpoint checkpoint)
+    private static void ValidateCompletedNodesAreClosed(ExecutionRuntimeCheckpoint checkpoint, IReadOnlySet<string> forkStates)
     {
         var withOutgoing = checkpoint.Graph.Edges.Select(edge => edge.From).ToHashSet(StringComparer.Ordinal);
         var joined = checkpoint.Join.JoinSourceNodeIds.Values
@@ -218,7 +224,8 @@ internal static class CheckpointFactory
             node.State is NodeState.Completed
             && !terminalCause
             && !withOutgoing.Contains(node.NodeId)
-            && !joined.Contains(node.NodeId));
+            && !joined.Contains(node.NodeId)
+            && !forkStates.Contains(node.NodeName));
         if (unclosed is not null)
         {
             throw Invalid(checkpoint, $"completed node '{unclosed.NodeId}' has no outgoing edge, join arrival or terminal cause.");

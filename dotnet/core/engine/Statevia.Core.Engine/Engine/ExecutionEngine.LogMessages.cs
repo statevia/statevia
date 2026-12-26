@@ -83,5 +83,14 @@ public sealed partial class ExecutionEngine
 
         [LoggerMessage(EventId = 50022, Level = LogLevel.Error, Message = "State executor not found ExecutionId={ExecutionId} DefinitionName={DefinitionName} StateName={StateName}")]
         public static partial void ExecutorNotFound(ILogger logger, string executionId, string definitionName, string stateName);
+
+        [LoggerMessage(EventId = 50023, Level = LogLevel.Error, Message = "Action outcome unknown and not redelivered ExecutionId={ExecutionId} DefinitionName={DefinitionName} StateName={StateName} NodeId={NodeId} DeliveryCount={DeliveryCount}")]
+        public static partial void ActionOutcomeUnknown(ILogger logger, string executionId, string definitionName, string stateName, string nodeId, int deliveryCount);
+
+        [LoggerMessage(EventId = 50024, Level = LogLevel.Information, Message = "Execution aborted ExecutionId={ExecutionId} DefinitionName={DefinitionName}")]
+        public static partial void ExecutionAborted(ILogger logger, string executionId, string definitionName);
+
+        [LoggerMessage(EventId = 50025, Level = LogLevel.Information, Message = "Execution parked ExecutionId={ExecutionId} DefinitionName={DefinitionName}")]
+        public static partial void ExecutionParked(ILogger logger, string executionId, string definitionName);
     }
 }

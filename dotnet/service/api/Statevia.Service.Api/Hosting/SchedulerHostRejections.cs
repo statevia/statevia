@@ -71,8 +71,29 @@ internal sealed class SchedulerHostRejectedExecutionEngine : IExecutionEngine
         throw Rejected(executionId);
 
     /// <inheritdoc />
-    public void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint) =>
+    public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint) =>
         throw Rejected(definition, checkpoint);
+
+    /// <inheritdoc />
+    public ExecutionRuntimeCheckpoint Create(
+        CompiledWorkflowDefinition definition,
+        string? executionId = null,
+        object? input = null,
+        string? initialState = null,
+        ForkBranchStart? forkBranch = null) =>
+        throw Rejected(definition, executionId, input, initialState, forkBranch);
+
+    /// <inheritdoc />
+    public void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null) =>
+        throw Rejected(executionId, deliveryPolicy);
+
+    /// <inheritdoc />
+    public Task ParkAsync(string executionId, CancellationToken cancellationToken = default) =>
+        throw Rejected(executionId);
+
+    /// <inheritdoc />
+    public void Abort(string executionId) =>
+        throw Rejected(executionId);
 
     /// <inheritdoc />
     public bool Unload(string executionId) =>

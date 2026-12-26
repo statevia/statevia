@@ -101,9 +101,12 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             Fact.Completed,
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName }));
 
-    /// <summary>待機のノードを、Cancel で取り消すステップ（待機 → Cancelled）。待機は Action を呼ばないので、取り消しの Fact を Engine が出す。</summary>
+    /// <summary>
+    /// 開いているノードを、Cancel で取り消すステップ（待機または発行済み → Cancelled）。
+    /// 待機は Action を呼ばないので、取り消しの Fact を Engine が出す。Restore の後、Run の前の Cancel は、発行済みのノードもここで閉じる（再発行しない）。
+    /// </summary>
     /// <param name="instance">実行インスタンス。</param>
-    /// <param name="nodeId">待機のノード ID。</param>
+    /// <param name="nodeId">開いているノードの ID。</param>
     /// <returns>ステップの結果。</returns>
     public StepOutcome CommitWaitCancel(ExecutionInstance instance, string nodeId) =>
         Commit(instance, step => ApplyWaitFact(instance, step, nodeId, Fact.Cancelled, output: null));
@@ -168,11 +171,92 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             RunJoinState(instance, step, joinStateName, fromNodeId: null, edgeType: null, scope: null);
         });
 
+    /// <summary>
+    /// Restore の後の Run のステップ。発行済みで Fact の無いノードを再発行する（配送回数を 1 増やし、その Checkpoint を保存してから呼ぶ）。
+    /// </summary>
+    /// <remarks>
+    /// <para>配送ポリシーが <see cref="ActionDeliveryPolicy.NoRedeliver"/> のノードは呼ばずに <c>Failed</c>（<see cref="CheckpointFailureCodes.ActionOutcomeUnknown"/>）にし、
+    /// 実行を <c>Failed</c> で終える。遷移は評価しない（<c>on.Failed</c> も辿らない）。成功にも黙った再実行にもしない。</para>
+    /// <para>再発行するノードが無ければステップを作らない（待機だけが残る実行など）。遷移と入力は評価し直さない。</para>
+    /// </remarks>
+    /// <param name="instance">実行インスタンス。</param>
+    /// <param name="deliveryPolicy">State 名から配送ポリシーを返す関数。</param>
+    /// <returns>ステップの結果。</returns>
+    public StepOutcome CommitRestoreRun(ExecutionInstance instance, Func<string, ActionDeliveryPolicy> deliveryPolicy) =>
+        Commit(instance, step =>
+        {
+            var dispatched = instance.Graph.GetNodesSnapshot()
+                .Where(node => node.CompletedAt is null
+                    && !string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (dispatched.Count == 0 || instance.IsCompleted || instance.IsCancelled || instance.IsFailed)
+            {
+                step.Dropped = true;
+                return;
+            }
+
+            var unknown = dispatched.Where(node => deliveryPolicy(node.NodeName) is ActionDeliveryPolicy.NoRedeliver).ToList();
+            if (unknown.Count > 0)
+            {
+                foreach (var node in unknown)
+                {
+                    instance.Graph.CompleteNode(
+                        node.NodeId,
+                        Fact.Failed,
+                        null,
+                        new NodeFailure(CheckpointFailureCodes.ActionOutcomeUnknown, new Dictionary<string, string>(StringComparer.Ordinal)));
+                    instance.RemoveActiveState(node.NodeName);
+                    _log.LogErrorActionOutcomeUnknown(instance.ExecutionId, instance.Definition.Name, node.NodeName, node.NodeId, node.DeliveryCount);
+                }
+
+                instance.MarkFailed();
+                instance.HaltActiveActions();
+                return;
+            }
+
+            foreach (var node in dispatched)
+            {
+                var executor = instance.Definition.StateExecutorFactory.GetExecutor(node.NodeName);
+                if (executor is null)
+                {
+                    instance.MarkFailed();
+                    instance.HaltActiveActions();
+                    step.Dispatches.Clear();
+                    _log.LogExecutorNotFound(instance.ExecutionId, instance.Definition.Name, node.NodeName);
+                    return;
+                }
+
+                var dispatch = new ActionDispatch(
+                    instance.ExecutionId,
+                    node.NodeId,
+                    node.NodeName,
+                    node.Attempt,
+                    node.Input,
+                    ActionIdempotencyKey.Create(instance.ExecutionId, node.NodeName, node.Attempt),
+                    instance.Graph.IncrementDeliveryCount(node.NodeId));
+                step.Dispatches.Add(new PendingDispatch(dispatch, executor, instance.GetNodeScope(node.NodeId)));
+            }
+        });
+
+    /// <summary>
+    /// 受け付け済みの実行を、Run の前に Cancel されたまま終わらせるステップ。ノードは無く、Cancelled の終端の Checkpoint を作る。
+    /// </summary>
+    /// <param name="instance">実行インスタンス。</param>
+    /// <returns>ステップの結果。</returns>
+    public StepOutcome CommitCancelBeforeStart(ExecutionInstance instance) => Commit(instance, _ => { });
+
     private StepOutcome Commit(ExecutionInstance instance, Action<StepOutcome> body)
     {
         var step = new StepOutcome();
         using (instance.Sync.Enter())
         {
+            // 打ち切り・Unload の後に届いた Fact は、入口で捨てる。
+            if (instance.IsAborted || instance.IsUnloaded)
+            {
+                step.Dropped = true;
+                return step;
+            }
+
             try
             {
                 body(step);

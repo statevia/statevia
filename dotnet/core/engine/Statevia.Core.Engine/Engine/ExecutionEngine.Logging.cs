@@ -174,6 +174,30 @@ public sealed partial class ExecutionEngine
             SafeLog(() =>
                 ExecutionLog.NoTransition(_logger, executionId, stateName, fact));
 
+        /// <summary>配送ポリシーが再発行しない Action の結果が分からないまま止まっていたことを記録する。実行は呼び出し側が Failed にする。</summary>
+        /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
+        /// <param name="definitionName">定義名。</param>
+        /// <param name="stateName">状態名。</param>
+        /// <param name="nodeId">ノード ID。</param>
+        /// <param name="deliveryCount">それまでの配送回数。</param>
+        public void LogErrorActionOutcomeUnknown(string executionId, string definitionName, string stateName, string nodeId, int deliveryCount) =>
+            SafeLog(() =>
+                ExecutionLog.ActionOutcomeUnknown(_logger, executionId, definitionName, stateName, nodeId, deliveryCount));
+
+        /// <summary>Host の都合で実行を打ち切ったことを記録する。</summary>
+        /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
+        /// <param name="definitionName">定義名。</param>
+        public void LogExecutionAborted(string executionId, string definitionName) =>
+            SafeLog(() =>
+                ExecutionLog.ExecutionAborted(_logger, executionId, definitionName));
+
+        /// <summary>実行が休止したことを記録する。</summary>
+        /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
+        /// <param name="definitionName">定義名。</param>
+        public void LogExecutionParked(string executionId, string definitionName) =>
+            SafeLog(() =>
+                ExecutionLog.ExecutionParked(_logger, executionId, definitionName));
+
         /// <summary>Fork 展開ハンドラの失敗。実行は Failed にせず、Engine ループは継続する。</summary>
         /// <param name="exception">記録する例外。</param>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>

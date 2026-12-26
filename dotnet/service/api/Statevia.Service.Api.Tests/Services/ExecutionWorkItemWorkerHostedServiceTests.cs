@@ -2385,6 +2385,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
                         IsCancelled = false,
                         IsFailed = false
                     };
+                case nameof(IExecutionEngine.Abort):
+                    // 手放すときは Abort してから Unload する。Abort は記録しない。
+                    return null;
                 case nameof(IExecutionEngine.Unload):
                     Attempted.Add(executionId);
                     return executionId == FailingExecutionId

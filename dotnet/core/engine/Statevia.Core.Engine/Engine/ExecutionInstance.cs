@@ -7,6 +7,12 @@ using System.Collections.Concurrent;
 
 namespace Statevia.Core.Engine.Engine;
 
+/// <summary>受け付け済みの実行が、Run で最初に置く State と入力。</summary>
+/// <param name="StartState">先頭の State 名。</param>
+/// <param name="Input">先頭の State に渡す元の入力。</param>
+/// <param name="InputEvaluated">入力が評価済みか（true なら <c>input</c> 写像を適用しない）。</param>
+internal sealed record StartRequest(string StartState, object? Input, bool InputEvaluated);
+
 /// <summary>
 /// 1 つのワークフローインスタンスの実行状態を保持します。
 /// FSM、JoinTracker、ExecutionGraph、状態出力、アクティブ状態などを管理します。
@@ -105,9 +111,130 @@ public sealed class ExecutionInstance : IDisposable
     public bool IsCancelled { get; private set; }
 
     /// <summary>
-    /// Unload により破棄済みか。park 用の CT キャンセルと明示 Cancel を区別する。
+    /// Unload により Engine から外したか（<see cref="Dispose"/> 済み）。
     /// </summary>
     internal bool IsUnloaded { get; private set; }
+
+    /// <summary>
+    /// Host の都合で打ち切ったか。以後の Fact は捨て、実行は終端にしない（Checkpoint は最後に保存した値のまま）。
+    /// </summary>
+    internal bool IsAborted { get; private set; }
+
+    /// <summary>休止を要求したか。要求後は新しい Action を呼ばない（ステップは記録する）。</summary>
+    internal bool IsParkRequested { get; private set; }
+
+    /// <summary>休止を要求し、呼び出し中の Action がすべて戻った（Unload してよい）か。</summary>
+    internal bool IsParkCompleted { get; private set; }
+
+    /// <summary>Run を始めたか。Restore の後、Run の前は false（Cancel をここで反映できる）。</summary>
+    internal bool IsRunStarted { get; private set; }
+
+    /// <summary>受け付け済みで、まだ最初のステップを始めていない実行の開始情報。始めた後は null。</summary>
+    internal StartRequest? PendingStart { get; private set; }
+
+    private readonly object _idleGate = new();
+    private int _inFlightActions;
+    private TaskCompletionSource? _idle;
+
+    /// <summary>受け付け済みの開始情報を設定する（Create と、受け付け済みの Checkpoint の Restore）。</summary>
+    /// <param name="start">開始情報。</param>
+    internal void SetPendingStart(StartRequest start) => PendingStart = start;
+
+    /// <summary>Run を始める。すでに始めていれば false。</summary>
+    /// <returns>初めて始めたとき true。</returns>
+    /// <param name="pendingStart">受け付け済みの開始情報（Restore の後の Run では null）。</param>
+    internal bool TryBeginRun(out StartRequest? pendingStart)
+    {
+        using (_sync.Enter())
+        {
+            pendingStart = PendingStart;
+            if (IsRunStarted)
+            {
+                return false;
+            }
+
+            IsRunStarted = true;
+            PendingStart = null;
+            return true;
+        }
+    }
+
+    /// <summary>休止を要求する。以後、ステップは新しい Action を呼ばずに記録だけする。</summary>
+    internal void RequestPark() => IsParkRequested = true;
+
+    /// <summary>呼び出し中の Action の数を 1 増やす。ステップが次の Action を呼ぶ直前に、同期で呼ぶ。</summary>
+    internal void BeginAction()
+    {
+        lock (_idleGate)
+        {
+            _inFlightActions++;
+        }
+    }
+
+    /// <summary>呼び出し中の Action の数を 1 減らす。0 になれば、休止の待ちを解く。</summary>
+    internal void EndAction()
+    {
+        lock (_idleGate)
+        {
+            _inFlightActions--;
+            if (_inFlightActions == 0)
+            {
+                _idle?.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>呼び出し中の Action がすべて戻るのを待つ。</summary>
+    /// <param name="cancellationToken">待つ期限。</param>
+    /// <returns>すべて戻ったら完了するタスク。</returns>
+    internal async Task WaitForIdleAsync(CancellationToken cancellationToken)
+    {
+        Task idle;
+        lock (_idleGate)
+        {
+            if (_inFlightActions == 0)
+            {
+                return;
+            }
+
+            _idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            idle = _idle.Task;
+        }
+
+        await idle.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>休止の要求が完了したことを記録する。</summary>
+    internal void MarkParkCompleted() => IsParkCompleted = true;
+
+    /// <summary>
+    /// 打ち切ったと記録し、呼び出し中の Action へ取り消しを伝える。以後の Fact は捨てる。
+    /// </summary>
+    internal void MarkAborted()
+    {
+        IsAborted = true;
+        HaltActiveActions();
+    }
+
+    /// <summary>
+    /// Unload してよい状態か。終端・休止（発行済みが 0 で待機か Join 待ちだけ残る、または休止を完了した）・打ち切りのどれかのとき true。
+    /// </summary>
+    internal bool CanUnload
+    {
+        get
+        {
+            if (IsAborted || IsCompleted || IsCancelled || IsFailed || IsParkCompleted)
+            {
+                return true;
+            }
+
+            // 発行済みのノードが無く、待機か Join 待ち（開いているノードが無い）だけが残っている。
+            var nodes = Graph.GetNodesSnapshot();
+            return nodes.Count > 0
+                && nodes.Where(node => node.CompletedAt is null)
+                    .All(node => string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase));
+        }
+    }
 
     /// <summary>実行中 Action に渡す協調 Cancel 用トークン。Unload 後は破棄済み。</summary>
     internal CancellationToken ActionCancellationToken => _actionCts.Token;
@@ -390,6 +517,14 @@ public sealed class ExecutionInstance : IDisposable
                 GraphHash = GraphHash,
                 CheckpointSeq = CheckpointSeq,
                 Phase = CheckpointFactory.DerivePhase(IsCompleted || IsCancelled || IsFailed, graphData.Nodes),
+                Start = PendingStart is { } pendingStart
+                    ? new CheckpointStart
+                    {
+                        StartState = pendingStart.StartState,
+                        Input = CheckpointJson.ToElement(pendingStart.Input),
+                        InputEvaluated = pendingStart.InputEvaluated
+                    }
+                    : null,
                 IsCompleted = IsCompleted,
                 IsCancelled = IsCancelled,
                 IsFailed = IsFailed,
@@ -540,6 +675,10 @@ public sealed class ExecutionInstance : IDisposable
             }
 
             ImportBranchScopesUnlocked(checkpoint);
+            PendingStart = checkpoint.Start is { } start
+                ? new StartRequest(start.StartState, CheckpointJson.FromElement(start.Input), start.InputEvaluated)
+                : null;
+            IsRunStarted = false;
         }
     }
 }

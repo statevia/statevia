@@ -506,7 +506,7 @@ internal sealed class ExecutionLifecycleCommandService(
 
             if (startResult.UnloadAfterCommit)
             {
-                engine.Unload(engineId);
+                engine.AbortAndUnload(engineId);
                 logger.CheckpointUnloadedAfterStartSync(resolvedExecutionId, args.TenantId);
                 await projection.EnqueueAfterSaveAsync(resolvedExecutionId, ct).ConfigureAwait(false);
             }
@@ -516,7 +516,7 @@ internal sealed class ExecutionLifecycleCommandService(
         catch
         {
             // DB 反映前に失敗した場合、再試行で二重 Load しないようローカル Engine を捨てる。
-            engine.Unload(engineId);
+            engine.AbortAndUnload(engineId);
             throw;
         }
     }

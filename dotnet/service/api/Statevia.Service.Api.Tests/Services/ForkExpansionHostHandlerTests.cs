@@ -204,6 +204,10 @@ public sealed class ForkExpansionHostHandlerTests
         /// <inheritdoc />
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            // 手放すときは Abort してから Unload する。Abort は記録しない。
+            if (targetMethod?.Name == nameof(IExecutionEngine.Abort))
+                return null;
+
             if (targetMethod?.Name != nameof(IExecutionEngine.Unload))
                 throw new NotSupportedException(targetMethod?.Name);
 

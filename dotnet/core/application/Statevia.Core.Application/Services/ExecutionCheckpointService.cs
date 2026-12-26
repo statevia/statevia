@@ -198,7 +198,7 @@ internal sealed class ExecutionCheckpointService(
             // Engine だけが動いているなら、終わった実行を進めないように降ろす。所有は Worker が処理の終わりに手放す。
             if (engine.GetSnapshot(engineExecutionId) is not { IsTerminal: true })
             {
-                engine.Unload(engineExecutionId);
+                engine.AbortAndUnload(engineExecutionId);
                 logger.UnloadAfterWaitAlreadyTerminal(executionId, nodeId);
             }
 
@@ -219,7 +219,7 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
-        engine.Unload(engineExecutionId);
+        engine.AbortAndUnload(engineExecutionId);
 
         if (fenceLost)
         {

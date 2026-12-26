@@ -729,7 +729,7 @@ public sealed class StandaloneDefinitionUseCaseTests
     /// 再開後の Join で、保存前に終わった枝の書き込みと Wait の枝の書き込みがどちらも親に戻る。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_WaitInBranch_ResumesOnAnotherEngineAndJoins()
+    public async Task Restore_WaitInBranch_ResumesOnAnotherEngineAndJoins()
     {
         // Arrange
         const string yaml = """
@@ -785,7 +785,9 @@ public sealed class StandaloneDefinitionUseCaseTests
 
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create();
-        engine2.ImportCheckpoint(Compile(yaml, States()), JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!);
+        var restored = JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!;
+        engine2.Restore(Compile(yaml, States()), restored);
+        engine2.Run(restored.ExecutionId);
         engine2.ResumeWaitNode(id, waitNodeId, "approve");
         await WaitUntilAsync(() => engine2.GetSnapshot(id) is { IsCompleted: true });
 

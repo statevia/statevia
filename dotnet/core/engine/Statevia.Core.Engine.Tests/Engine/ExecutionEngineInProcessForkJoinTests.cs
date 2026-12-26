@@ -271,7 +271,7 @@ public sealed class ExecutionEngineInProcessForkJoinTests
     /// 枝の Context と Join に到着済みの枝の書き込みが落ちずに Join の後へ届く。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_WhileBranchWaits_ResumesWithBranchContextAndArrivals()
+    public async Task Restore_WhileBranchWaits_ResumesWithBranchContextAndArrivals()
     {
         // Arrange
         var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
@@ -289,7 +289,8 @@ public sealed class ExecutionEngineInProcessForkJoinTests
         engine1.Unload(id);
         var checkpoint = JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!;
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 4);
-        engine2.ImportCheckpoint(def, checkpoint);
+        engine2.Restore(def, checkpoint);
+        engine2.Run(checkpoint.ExecutionId);
 
         // Act
         engine2.ResumeWaitNode(id, waitNodeId, "go");

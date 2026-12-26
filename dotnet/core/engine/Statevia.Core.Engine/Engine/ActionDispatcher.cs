@@ -99,7 +99,7 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
     /// <param name="exception">捕捉したキャンセル例外。</param>
     /// <returns>park（Unload）として完了事実を出さないとき <see langword="true"/>。</returns>
     internal static bool IsParkUnloadCancellation(ExecutionInstance instance, OperationCanceledException exception) =>
-        exception is ExecutionUnloadException || instance.IsUnloaded;
+        exception is ExecutionUnloadException || instance.IsUnloaded || instance.IsAborted;
 
     /// <summary>状態の実行で捕まえた例外から、Node に残す失敗理由を決める。</summary>
     /// <remarks>

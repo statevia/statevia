@@ -86,7 +86,7 @@ Engine をライブラリとして使い、Fork 展開ハンドラを登録し�
 - 対になる Join は、`join.all` が Fork の枝の集合と一致するもの（定義の検証と同じ対応付け）。見つからない定義（検証を通らない定義を直接渡した場合）は、実行を Failed にする。
 - 枝が Join に入った順（＝枝の完了順）を記録し、Join の成立時にこの順で各枝の書き込みを親の Context へマージする。マージ規則は Hosted の物理 Join と同じ実装を使う。
 - Join の後の状態は親の Context で続く。ネストした Fork では、内側の Join の後は外側の枝の Context で続く。
-- `ExportCheckpoint` は、Join がまだ成立していない枝の範囲（各枝の Context、Join に到着済みの枝と到着順）と、各ノードが属する範囲を含む。`ImportCheckpoint` は枝の Wait を同じ範囲と Context で再開する。枝の範囲を含まない checkpoint（枝が走っていないもの）はこれまでどおり読める。
+- `ExportCheckpoint` は、Join がまだ成立していない枝の範囲（各枝の Context、Join に到着済みの枝と到着順）と、各ノードが属する範囲を含む。`Restore` は枝の Wait を同じ範囲と Context で戻し（待機は Waiting のまま）、`Run` が発行済みで結果の分からない Action を同じ入力と冪等キーで再発行する。枝の範囲を含まない checkpoint（枝が走っていないもの）はこれまでどおり読める。
 - Join に入った後の値は、型を保ったまま親へマージされる（Hosted では子の終端の値が JSON を経由する）。
 
 ### ネスト

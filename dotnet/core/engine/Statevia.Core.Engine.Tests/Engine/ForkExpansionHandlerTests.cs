@@ -89,7 +89,8 @@ public sealed class ForkExpansionHandlerTests
                 }
             }
         };
-        engine.ImportCheckpoint(def, checkpoint);
+        engine.Restore(def, checkpoint);
+        engine.Run(checkpoint.ExecutionId);
 
         // Act
         engine.CompletePhysicalJoin(

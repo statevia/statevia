@@ -276,8 +276,8 @@ public sealed class ExecutionServiceTests
         /// <summary>設定時、<see cref="Unload"/> がこの例外を投げる。</summary>
         public Exception? UnloadExceptionToThrow { get; set; }
 
-        /// <summary><see cref="ImportCheckpoint"/> が呼ばれた回数。</summary>
-        public int ImportCheckpointCalls { get; private set; }
+        /// <summary><see cref="Restore"/> が呼ばれた回数。</summary>
+        public int RestoreCalls { get; private set; }
 
         public ExecutionRuntimeCheckpoint? ExportCheckpoint(string executionId) =>
             CheckpointReads.Count > 0 ? CheckpointReads.Dequeue() : CheckpointToExport ?? BuildCheckpointOrNull(executionId);
@@ -310,11 +310,11 @@ public sealed class ExecutionServiceTests
                 : [];
         }
 
-        public void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+        public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
         {
             _ = definition;
             _ = checkpoint;
-            ImportCheckpointCalls += 1;
+            RestoreCalls += 1;
             SnapshotToReturn ??= new ExecutionSnapshot
             {
                 ExecutionId = checkpoint.ExecutionId,
@@ -325,6 +325,36 @@ public sealed class ExecutionServiceTests
                 IsFailed = checkpoint.IsFailed
             };
         }
+
+        public ExecutionRuntimeCheckpoint Create(
+            CompiledWorkflowDefinition definition,
+            string? executionId = null,
+            object? input = null,
+            string? initialState = null,
+            ForkBranchStart? forkBranch = null) =>
+            throw new NotSupportedException();
+
+        public void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null)
+        {
+            _ = executionId;
+            _ = deliveryPolicy;
+            RunCalls += 1;
+        }
+
+        /// <summary><see cref="Run"/> が呼ばれた回数。</summary>
+        public int RunCalls { get; private set; }
+
+        public Task ParkAsync(string executionId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public void Abort(string executionId)
+        {
+            _ = executionId;
+            AbortCalls += 1;
+        }
+
+        /// <summary><see cref="Abort"/> が呼ばれた回数。</summary>
+        public int AbortCalls { get; private set; }
 
         /// <summary><see cref="Unload"/> が呼ばれた回数。</summary>
         public int UnloadCalls { get; private set; }
@@ -4313,7 +4343,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.False(scenario.Engine.CancelCalled);
-        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
         Assert.Equal(ExecutionProjectionStatuses.Cancelled, scenario.Executions.Updates[^1].Status);
         Assert.Contains(scenario.EventStore.Appended, e => e.Type == EventStoreEventType.WorkflowCancelled);
         Assert.Contains(scenario.ExecutionId, scenario.WorkQueue.CompletedStartExecutionIds);
@@ -4412,7 +4442,7 @@ public sealed class ExecutionServiceTests
         Assert.Empty(scenario.EventStore.Appended);
         Assert.Empty(scenario.WorkQueue.CompletedStartExecutionIds);
         Assert.False(scenario.Engine.CancelCalled);
-        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
         Assert.Empty(coordinator.NotifiedChildStatuses);
     }
@@ -4441,7 +4471,7 @@ public sealed class ExecutionServiceTests
         await CancelUnstartedAsWorkerAsync(scenario);
 
         // Assert
-        Assert.Equal(1, scenario.Engine.ImportCheckpointCalls);
+        Assert.Equal(1, scenario.Engine.RestoreCalls);
         Assert.True(scenario.Engine.CancelCalled);
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
         Assert.Empty(scenario.WorkQueue.CompletedStartExecutionIds);
@@ -5988,7 +6018,7 @@ public sealed class ExecutionServiceTests
             CancellationToken.None);
 
         // Assert
-        Assert.Equal(1, engine.ImportCheckpointCalls);
+        Assert.Equal(1, engine.RestoreCalls);
         Assert.NotEmpty(executionRepo.Updates);
     }
 
@@ -6087,7 +6117,7 @@ public sealed class ExecutionServiceTests
         Assert.Equal(FixedAuditContext.DefaultOrigin.Actor.Id, item.ActorId);
         Assert.Equal(FixedAuditContext.DefaultOrigin.CorrelationId, item.CorrelationId);
         Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
-        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
         Assert.Empty(scenario.EventStore.Appended);
     }
 
@@ -6294,7 +6324,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
-        Assert.Equal(0, scenario.Engine.ImportCheckpointCalls);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
         Assert.Empty(scenario.EventStore.Appended);
         Assert.Empty(scenario.WorkQueue.Items);
     }
@@ -9515,7 +9545,7 @@ public sealed class ExecutionServiceTests
             CancellationToken.None);
 
         // Assert
-        Assert.Equal(1, engine.ImportCheckpointCalls);
+        Assert.Equal(1, engine.RestoreCalls);
         Assert.True(engine.CancelCalled);
     }
 
@@ -9563,7 +9593,7 @@ public sealed class ExecutionServiceTests
             CancellationToken.None);
 
         // Assert
-        Assert.Equal(0, engine.ImportCheckpointCalls);
+        Assert.Equal(0, engine.RestoreCalls);
         Assert.Equal(0, engine.UnloadCalls);
     }
 

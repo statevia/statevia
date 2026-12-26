@@ -179,7 +179,7 @@ internal sealed class ExecutionOwnershipService(
         }
 
         if (ownership.TryClear(executionId, ownerGeneration) && loaded)
-            engine.Unload(engineId);
+            engine.AbortAndUnload(engineId);
     }
 
     /// <summary>
@@ -233,7 +233,7 @@ internal sealed class ExecutionOwnershipService(
         var engineId = executionId.ToString();
         try
         {
-            engine.Unload(engineId);
+            engine.AbortAndUnload(engineId);
         }
 #pragma warning disable CA1031 // ローカル放棄はベストエフォート。Unload 失敗で Worker を止めない。
         catch (Exception exception)
@@ -301,7 +301,7 @@ internal sealed class ExecutionOwnershipService(
             else if (IsNoProgressTimedOut(watchdogEnabled, idleWatch, noProgressTimeout))
             {
                 await checkpoints.PersistCheckpointKeepLoadedAsync(engineId, ct).ConfigureAwait(false);
-                engine.Unload(engineId);
+                engine.AbortAndUnload(engineId);
                 logger.NoProgressWatchdogUnloaded(executionId, idleWatch.ElapsedMilliseconds);
                 await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
                 return;

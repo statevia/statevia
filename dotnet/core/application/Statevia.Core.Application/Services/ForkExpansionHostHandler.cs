@@ -93,7 +93,7 @@ public sealed class ForkExpansionHostHandler(
         {
             logger.ForkExpansionFailedParentMarkedFailed(parentExecutionId, evt.SourceNodeId, parent.TenantId);
             // 先に DB へ触れず、すぐ Unload する。Running の断面が残る間に投影の更新が動くと、Failed を上書きする。
-            engine.Unload(evt.ExecutionId);
+            engine.AbortAndUnload(evt.ExecutionId);
             return;
         }
 

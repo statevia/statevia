@@ -12,7 +12,7 @@ public sealed class ExecutionRuntimeCheckpointTests
     /// 開始のステップの Checkpoint（先頭の State が発行済み）を Import すると、遷移を評価し直さず、発行済みを再発行して終端に達する。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_DispatchedNode_RedispatchesAndContinuesToEnd()
+    public async Task Restore_DispatchedNode_RedispatchesAndContinuesToEnd()
     {
         // Arrange: 開始のステップの保存中に Export+Unload し、先頭の Action が呼ばれる前の断面を固定する。
         var definition = CreateTwoStepDefinition();
@@ -24,6 +24,7 @@ public sealed class ExecutionRuntimeCheckpointTests
                 return Task.CompletedTask;
 
             captured = engine1.ExportCheckpoint(executionId);
+            engine1.Abort(executionId);
             engine1.Unload(executionId);
             return Task.CompletedTask;
         });
@@ -40,7 +41,8 @@ public sealed class ExecutionRuntimeCheckpointTests
 
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine2.ImportCheckpoint(definition, captured);
+        engine2.Restore(definition, captured);
+        engine2.Run(captured.ExecutionId);
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);
 
         // Assert
@@ -68,7 +70,8 @@ public sealed class ExecutionRuntimeCheckpointTests
         Assert.Null(engine1.GetSnapshot(executionId));
 
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine2.ImportCheckpoint(definition, checkpoint);
+        engine2.Restore(definition, checkpoint);
+        engine2.Run(checkpoint.ExecutionId);
         // Wait 登録を待たず即 Resume（pending resume バッファ経路）。
         engine2.ResumeWaitNode(executionId, waitNodeId, "approve");
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);

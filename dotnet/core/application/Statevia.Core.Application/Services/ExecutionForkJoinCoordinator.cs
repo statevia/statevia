@@ -322,7 +322,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 ct)
             .ConfigureAwait(false);
 
-        engine.Unload(parentExecutionId.ToString());
+        engine.AbortAndUnload(parentExecutionId.ToString());
     }
 
     /// <summary>Join 充足時に親 Engine で物理 Join を完了し、実行の記録を書いて投影を積む。</summary>

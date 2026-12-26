@@ -95,6 +95,25 @@ public sealed class ExecutionRuntimeCheckpoint
     /// 復元した Wait と、完了済みで次の遷移をやり直すノードを、正しい枝の Context で続けるために使う。含まれないノードは実行の Context で続ける。
     /// </remarks>
     public IReadOnlyDictionary<string, string>? NodeBranchScopeIds { get; init; }
+
+    /// <summary>
+    /// 受け付け済み（<see cref="ExecutionPhase.Created"/>）の実行の、先頭の State と入力。ノードを作る前は、ここから Run が始める。
+    /// </summary>
+    /// <remarks>最初のステップを始めた後の Checkpoint では null。受け付け済みの Checkpoint では必須。</remarks>
+    public CheckpointStart? Start { get; init; }
+}
+
+/// <summary>受け付け済みの実行が、Run で最初に置く State と入力。</summary>
+public sealed class CheckpointStart
+{
+    /// <summary>先頭の State 名。</summary>
+    public required string StartState { get; init; }
+
+    /// <summary>先頭の State に渡す元の入力（実行の開始 input、または Fork の枝の評価済みの input）。</summary>
+    public JsonElement? Input { get; init; }
+
+    /// <summary>入力が評価済みか。true なら、先頭の State の <c>input</c> 写像を適用しない（Fork の枝の input は親の Context で評価済み）。</summary>
+    public bool InputEvaluated { get; init; }
 }
 
 /// <summary>
