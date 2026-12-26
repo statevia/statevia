@@ -200,7 +200,19 @@ public static class ServiceCollectionExtensions
         services.AddStateviaInfrastructureCommon();
         services.AddSingleton<IExecutionIdGenerator>(
             sp => new DelegateExecutionIdGenerator(() => sp.GetRequiredService<IIdGenerator>().NewSequentialGuid().ToString()));
-        services.AddStateviaExecutionEngine();
+        var runtimeOptions = configuration.GetSection(RuntimeOptions.SectionName).Get<RuntimeOptions>()
+            ?? new RuntimeOptions();
+        services.AddStateviaExecutionEngine(options =>
+        {
+            // Action を呼ぶのは Worker を動かすプロセスだけなので、それ以外は Engine の既定のままにする。
+            // 範囲の検証は AddStateviaRuntimeOptions の ValidateOnStart が行う。
+            if (runtimeOptions.EnableInProcessWorker)
+            {
+                options.MaxParallelism = configuration.GetValue(
+                    $"{WorkerRuntimeOptions.SectionName}:{nameof(WorkerRuntimeOptions.ActionParallelism)}",
+                    WorkerRuntimeOptions.DefaultActionParallelism);
+            }
+        });
         AddExecutionProjectionQueueOptions(services, configuration);
         services.AddSingleton<ExecutionProjectionUpdateQueueService>();
         services.AddSingleton<IExecutionProjectionUpdateQueue>(sp => sp.GetRequiredService<ExecutionProjectionUpdateQueueService>());
@@ -208,8 +220,6 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<ExecutionProjectionCatchUpHostedService>();
         // Engine の通知ハンドラの登録役。投影キューの後・Worker の前に起動し、逆順に止まるよう、この位置で登録する。
         services.AddHostedService<EngineHandlerRegistrationService>();
-        var runtimeOptions = configuration.GetSection(RuntimeOptions.SectionName).Get<RuntimeOptions>()
-            ?? new RuntimeOptions();
         if (runtimeOptions.EnableInProcessWorker)
             services.AddStateviaRuntimeWorkerHostedService();
         if (runtimeOptions.EnableInProcessDelayWaitScheduler)

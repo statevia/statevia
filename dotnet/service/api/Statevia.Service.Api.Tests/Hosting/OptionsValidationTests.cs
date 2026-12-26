@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Engine.Scheduler;
 using Statevia.Runtime.Configuration;
 using Statevia.Runtime.Services;
 using Statevia.Service.Api.Application.Actions.Execution;
@@ -39,6 +40,7 @@ public sealed class OptionsValidationTests
         var worker = provider.GetRequiredService<IOptions<WorkerRuntimeOptions>>().Value;
         Assert.Equal(WorkerRuntimeOptions.MinMaxConcurrency, worker.MaxConcurrency);
         Assert.Equal(WorkerRuntimeOptions.MinCancelConcurrency, worker.CancelConcurrency);
+        Assert.Equal(4, worker.ActionParallelism);
         Assert.Equal(TimeSpan.FromMinutes(10), worker.NoProgressTimeout);
         Assert.Equal(20, worker.MaxAttempts);
         Assert.Equal(TimeSpan.FromMinutes(5), worker.DrainTimeout);
@@ -101,6 +103,79 @@ public sealed class OptionsValidationTests
 
         // Assert
         Assert.Equal(4, worker.MaxConcurrency);
+    }
+
+    /// <summary>Worker ActionParallelism が範囲（1〜64）の外だと、Worker ホストの起動が検証の失敗で止まる。</summary>
+    /// <param name="actionParallelism">設定する Action の並列枠。</param>
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("0")]
+    [InlineData("65")]
+    public async Task AddStateviaWorkerHost_WhenActionParallelismOutOfRange_HostStartFails(string actionParallelism)
+    {
+        // Arrange
+        var builder = new HostBuilder()
+            .UseEnvironment(Environments.Development)
+            .ConfigureServices(services => services.AddStateviaWorkerHost(BuildValidConfiguration(
+                new Dictionary<string, string?>
+                {
+                    ["Statevia:Runtime:Worker:ActionParallelism"] = actionParallelism
+                })));
+
+        // Act（ホストの停止の猶予を決めるときに Worker の設定を読むので、組み立ての時点で止まる）
+        var exception = await Assert.ThrowsAsync<OptionsValidationException>(async () =>
+        {
+            using var host = builder.Build();
+            await host.StartAsync();
+        });
+
+        // Assert
+        Assert.Contains("ActionParallelism", exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Engine のスケジューラが同時に動かす数は、Worker を動かすプロセスでは ActionParallelism、
+    /// 設定が無いときと Worker を動かさないプロセスでは 4 になる。MaxConcurrency の値には影響されない。
+    /// </summary>
+    /// <param name="actionParallelism">設定する Action の並列枠。null は未設定。</param>
+    /// <param name="enableWorker">プロセス内 Worker を動かすか。</param>
+    /// <param name="expected">同時に動く処理の数。</param>
+    [Theory]
+    [InlineData("1", "true", 1)]
+    [InlineData("7", "true", 7)]
+    [InlineData("64", "true", 64)]
+    [InlineData(null, "true", 4)]
+    [InlineData("7", "false", 4)]
+    public async Task AddStateviaServiceApi_ActionParallelism_LimitsEngineScheduler(
+        string? actionParallelism, string enableWorker, int expected)
+    {
+        // Arrange
+        using var provider = CreateProvider(new Dictionary<string, string?>
+        {
+            ["Statevia:Runtime:EnableInProcessWorker"] = enableWorker,
+            ["Statevia:Runtime:Worker:MaxConcurrency"] = "9",
+            ["Statevia:Runtime:Worker:ActionParallelism"] = actionParallelism
+        });
+        var scheduler = provider.GetRequiredService<IScheduler>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+
+        // Act（枠が空いていれば RunAsync は処理の最初の await まで同期で進むので、呼び終えた時点の数が枠になる）
+        var tasks = Enumerable.Range(0, expected + 3)
+            .Select(_ => scheduler.RunAsync(async _ =>
+            {
+                Interlocked.Increment(ref started);
+                await release.Task;
+                return 0;
+            }))
+            .ToArray();
+        var startedBeforeRelease = Volatile.Read(ref started);
+        release.SetResult();
+        await Task.WhenAll(tasks);
+
+        // Assert
+        Assert.Equal(expected, startedBeforeRelease);
+        Assert.Equal(expected + 3, started);
     }
 
     /// <summary>Worker MaxAttempts が 0 だと Options 解決で失敗する。</summary>

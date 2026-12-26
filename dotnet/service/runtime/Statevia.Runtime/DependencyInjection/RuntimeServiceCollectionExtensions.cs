@@ -173,6 +173,10 @@ public static class RuntimeServiceCollectionExtensions
                     and <= WorkerRuntimeOptions.MaxCancelConcurrency,
                 "Statevia:Runtime:Worker:CancelConcurrency must be between 1 and 8.")
             .Validate(
+                static options => options.ActionParallelism is >= WorkerRuntimeOptions.MinActionParallelism
+                    and <= WorkerRuntimeOptions.MaxActionParallelism,
+                "Statevia:Runtime:Worker:ActionParallelism must be between 1 and 64.")
+            .Validate(
                 static options => options.NoProgressTimeout >= WorkerRuntimeOptions.MinNoProgressTimeout
                     && options.NoProgressTimeout <= WorkerRuntimeOptions.MaxNoProgressTimeout,
                 "Statevia:Runtime:Worker:NoProgressTimeout must be between 00:00:30 and 1.00:00:00.")
