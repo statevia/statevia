@@ -1,3 +1,4 @@
+using System.Collections;
 using Statevia.Core.Engine.FSM;
 
 namespace Statevia.Core.Engine.Definition.Validation;
@@ -17,111 +18,40 @@ internal static class ForkRegionSnapshotBuilder
     {
         ArgumentNullException.ThrowIfNull(definition);
         var edges = CollectEdges(definition);
-        var outgoing = edges
-            .GroupBy(static e => e.From, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(static g => g.Key, static g => (IReadOnlyList<ControlEdge>)g.ToArray(), StringComparer.OrdinalIgnoreCase);
-        var incoming = edges
-            .GroupBy(static e => e.To, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(static g => g.Key, static g => (IReadOnlyList<ControlEdge>)g.ToArray(), StringComparer.OrdinalIgnoreCase);
-
         var forks = CollectForks(definition);
         var joins = CollectJoins(definition);
-        var (pairs, unpairedForks, unpairedJoins, ambiguous) = PairForkJoins(forks, joins);
+        var graph = new ControlGraph(
+            definition.States.Keys
+                .Concat(forks.Values.SelectMany(static branches => branches))
+                .Concat(joins.Values.SelectMany(static all => all)),
+            edges);
+        var (matches, unpairedForks, unpairedJoins, ambiguous) = PairForkJoins(forks, joins, graph);
 
-        var pairsWithBodies = pairs
-            .Select(p => p with { BranchBodies = ComputeBranchBodies(p, pairs, outgoing) })
+        // 複数の Fork が同じ Join と対になることがあるので、Join だけで決まる計算は Join ごとに 1 回にする。
+        // 対になる Fork の枝の集合はどれも等しいので、枝先頭も Join ごとに決まる。
+        var walks = matches
+            .DistinctBy(static m => m.JoinState, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                static m => m.JoinState,
+                m => new BranchBodyWalk(graph, m.JoinState, forks[m.ForkState], matches),
+                StringComparer.OrdinalIgnoreCase);
+        var locations = new Dictionary<string, BodyLocation>(StringComparer.OrdinalIgnoreCase);
+        var pairs = matches
+            .Select(m => BuildPair(m, forks[m.ForkState], walks[m.JoinState], graph, locations))
             .ToArray();
 
         return new ForkRegionSnapshot
         {
             Edges = edges,
-            Outgoing = outgoing,
-            Incoming = incoming,
             Forks = forks,
             Joins = joins,
-            Pairs = pairsWithBodies,
+            Pairs = pairs,
+            PairsByFork = pairs.ToDictionary(static p => p.ForkState, StringComparer.OrdinalIgnoreCase),
+            BodyLocations = locations,
             UnpairedForks = unpairedForks,
             UnpairedJoins = unpairedJoins,
             AmbiguousJoins = ambiguous
         };
-    }
-
-    /// <summary>供給辺だけで <paramref name="from"/> から <paramref name="to"/> へ到達できるか。</summary>
-    /// <param name="outgoing">状態名 → その状態から出る制御辺の一覧。</param>
-    /// <param name="from">始点の状態名。</param>
-    /// <param name="to">行き先の状態名。</param>
-    /// <returns>到達できれば <see langword="true"/>。<paramref name="from"/> と <paramref name="to"/> が同じなら <see langword="true"/>。</returns>
-    public static bool SupplyReaches(
-        IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> outgoing,
-        string from,
-        string to)
-    {
-        return Reaches(outgoing, from, to, supplyOnly: true);
-    }
-
-    /// <summary><paramref name="from"/> から <paramref name="to"/> へ制御辺で到達できるか。</summary>
-    /// <param name="outgoing">状態名 → その状態から出る制御辺の一覧。</param>
-    /// <param name="from">始点の状態名。</param>
-    /// <param name="to">行き先の状態名。</param>
-    /// <param name="supplyOnly"><see langword="true"/> なら Join 供給に数える辺（Failed 以外）だけをたどる。</param>
-    /// <returns>到達できれば <see langword="true"/>。<paramref name="from"/> と <paramref name="to"/> が同じなら <see langword="true"/>。</returns>
-    public static bool Reaches(
-        IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> outgoing,
-        string from,
-        string to,
-        bool supplyOnly)
-    {
-        var comparer = StringComparer.OrdinalIgnoreCase;
-        if (comparer.Equals(from, to))
-        {
-            return true;
-        }
-
-        var visited = new HashSet<string>(comparer) { from };
-        var queue = new Queue<string>();
-        queue.Enqueue(from);
-        while (queue.Count > 0)
-        {
-            if (!outgoing.TryGetValue(queue.Dequeue(), out var list))
-            {
-                continue;
-            }
-
-            if (list.Any(edge => VisitReachable(edge, to, supplyOnly, comparer, visited, queue)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>1 本の制御辺を辿り、終点なら true。</summary>
-    private static bool VisitReachable(
-        ControlEdge edge,
-        string to,
-        bool supplyOnly,
-        StringComparer comparer,
-        HashSet<string> visited,
-        Queue<string> queue)
-    {
-        if (supplyOnly && !edge.CountsAsSupply)
-        {
-            return false;
-        }
-
-        if (!visited.Add(edge.To))
-        {
-            return false;
-        }
-
-        if (comparer.Equals(edge.To, to))
-        {
-            return true;
-        }
-
-        queue.Enqueue(edge.To);
-        return false;
     }
 
     private static List<ControlEdge> CollectEdges(WorkflowDefinition definition) =>
@@ -181,145 +111,165 @@ internal static class ForkRegionSnapshotBuilder
                 StringComparer.OrdinalIgnoreCase);
 
     private static (
-        List<ForkJoinPair> Pairs,
+        List<(string ForkState, string JoinState)> Matches,
         List<string> UnpairedForks,
         List<string> UnpairedJoins,
         List<(string JoinState, IReadOnlyList<string> ForkStates)> Ambiguous) PairForkJoins(
         IReadOnlyDictionary<string, IReadOnlyList<string>> forks,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> joins)
+        IReadOnlyDictionary<string, IReadOnlyList<string>> joins,
+        ControlGraph graph)
     {
         var comparer = StringComparer.OrdinalIgnoreCase;
-        var pairs = new List<ForkJoinPair>();
-        var unpairedForks = new List<string>();
-        var joinOwners = new Dictionary<string, List<string>>(comparer);
-
-        foreach (var (forkState, branches) in forks)
-        {
-            var branchSet = new HashSet<string>(branches, comparer);
-            var matches = joins
-                .Where(j => branchSet.SetEquals(j.Value))
-                .Select(static j => j.Key)
-                .ToList();
-            switch (matches.Count)
-            {
-                case 1:
-                    var joinState = matches[0];
-                    pairs.Add(new ForkJoinPair(
-                        forkState,
-                        joinState,
-                        branches,
-                        new Dictionary<string, IReadOnlySet<string>>(comparer)));
-                    if (!joinOwners.TryGetValue(joinState, out var owners))
-                    {
-                        owners = [];
-                        joinOwners[joinState] = owners;
-                    }
-
-                    owners.Add(forkState);
-                    break;
-                default:
-                    unpairedForks.Add(forkState);
-                    break;
-            }
-        }
-
-        var pairedJoins = new HashSet<string>(pairs.Select(static p => p.JoinState), comparer);
-        var unpairedJoins = joins.Keys.Where(j => !pairedJoins.Contains(j)).ToList();
-        var ambiguous = joinOwners
-            .Where(static kv => kv.Value.Count > 1)
-            .Select(kv => (kv.Key, (IReadOnlyList<string>)kv.Value))
+        var joinsByBranchSet = joins.ToLookup(j => BranchSetKey(j.Value, graph), static j => j.Key, StringComparer.Ordinal);
+        var candidates = forks
+            .Select(f => (ForkState: f.Key, JoinStates: joinsByBranchSet[BranchSetKey(f.Value, graph)].ToArray()))
+            .ToArray();
+        var matches = candidates
+            .Where(static c => c.JoinStates.Length == 1)
+            .Select(static c => (c.ForkState, JoinState: c.JoinStates[0]))
+            .ToList();
+        var unpairedForks = candidates
+            .Where(static c => c.JoinStates.Length != 1)
+            .Select(static c => c.ForkState)
             .ToList();
 
-        return (pairs, unpairedForks, unpairedJoins, ambiguous);
+        var pairedJoins = new HashSet<string>(matches.Select(static m => m.JoinState), comparer);
+        var unpairedJoins = joins.Keys.Where(j => !pairedJoins.Contains(j)).ToList();
+        var ambiguous = matches
+            .GroupBy(static m => m.JoinState, static m => m.ForkState, comparer)
+            .Where(static g => g.Skip(1).Any())
+            .Select(static g => (g.Key, (IReadOnlyList<string>)g.ToArray()))
+            .ToList();
+
+        return (matches, unpairedForks, unpairedJoins, ambiguous);
     }
 
-    private static Dictionary<string, IReadOnlySet<string>> ComputeBranchBodies(
-        ForkJoinPair pair,
-        IReadOnlyList<ForkJoinPair> allPairs,
-        IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> outgoing)
-    {
-        var comparer = StringComparer.OrdinalIgnoreCase;
-        var nestedForks = new HashSet<string>(
-            allPairs
-                .Where(p => !comparer.Equals(p.ForkState, pair.ForkState)
-                    && SupplyReaches(outgoing, p.JoinState, pair.JoinState))
-                .Select(static p => p.ForkState),
-            comparer);
-        var siblingHeads = new HashSet<string>(pair.Branches, comparer);
-        return pair.Branches.ToDictionary(
-            head => head,
-            head => (IReadOnlySet<string>)WalkBody(head, pair.JoinState, siblingHeads, nestedForks, outgoing),
-            comparer);
-    }
+    /// <summary>状態名の集合が等しいときだけ一致するキー。順序・重複・大文字と小文字の違いは無視する。</summary>
+    private static string BranchSetKey(IEnumerable<string> stateNames, ControlGraph graph) =>
+        string.Join(',', stateNames.Select(graph.IdOf).Distinct().Order());
 
-    private static HashSet<string> WalkBody(
-        string head,
-        string joinState,
-        HashSet<string> siblingHeads,
-        HashSet<string> nestedForks,
-        IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> outgoing)
+    /// <summary>枝ごとの Body を求めてペアを作り、まだどこにも属さない状態の所属を <paramref name="locations"/> に足す。</summary>
+    private static ForkJoinPair BuildPair(
+        (string ForkState, string JoinState) match,
+        IReadOnlyList<string> branches,
+        BranchBodyWalk walk,
+        ControlGraph graph,
+        Dictionary<string, BodyLocation> locations)
     {
-        var comparer = StringComparer.OrdinalIgnoreCase;
-        var body = new HashSet<string>(comparer);
-        var visited = new HashSet<string>(comparer) { head };
-        var queue = new Queue<string>();
-        queue.Enqueue(head);
-
-        while (queue.Count > 0)
+        var ownFork = graph.IdOf(match.ForkState);
+        var branchCounts = new int[graph.Count];
+        var firstSeen = new List<(int State, string Head)>();
+        var bodies = new Dictionary<string, StateSet>(StringComparer.OrdinalIgnoreCase);
+        foreach (var head in branches)
         {
-            var current = queue.Dequeue();
-            if (IsOutsideWalk(current, head, joinState, siblingHeads, comparer))
+            var members = new BitArray(graph.Count);
+            foreach (var state in walk.From(graph.IdOf(head), ownFork))
             {
-                continue;
+                members[state] = true;
+                if (branchCounts[state]++ == 0)
+                {
+                    firstSeen.Add((state, head));
+                }
             }
 
-            body.Add(current);
-            if (nestedForks.Contains(current))
-            {
-                continue;
-            }
-
-            EnqueueBodyNeighbors(current, joinState, visited, queue, outgoing, comparer);
+            bodies.Add(head, graph.CreateSet(members));
         }
 
-        return body;
-    }
-
-    /// <summary>Join または兄弟枝先頭なら Body に含めない。</summary>
-    private static bool IsOutsideWalk(
-        string current,
-        string head,
-        string joinState,
-        HashSet<string> siblingHeads,
-        StringComparer comparer) =>
-        comparer.Equals(current, joinState)
-        || (siblingHeads.Contains(current) && !comparer.Equals(current, head));
-
-    /// <summary>Join へ到達できる未訪問後続だけを Body 走査へ載せる。</summary>
-    private static void EnqueueBodyNeighbors(
-        string current,
-        string joinState,
-        HashSet<string> visited,
-        Queue<string> queue,
-        IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> outgoing,
-        StringComparer comparer)
-    {
-        if (!outgoing.TryGetValue(current, out var list))
+        var pair = new ForkJoinPair(
+            match.ForkState,
+            match.JoinState,
+            branches,
+            walk.JoinSuppliers,
+            bodies,
+            firstSeen.Where(x => branchCounts[x.State] > 1).Select(x => graph.NameOf(x.State)).ToArray());
+        foreach (var (state, head) in firstSeen)
         {
-            return;
+            // 複数の Body に入る状態は、ペアの順・枝の順で最初のものに属するとみなす。
+            locations.TryAdd(graph.NameOf(state), new BodyLocation(pair, head));
         }
 
-        foreach (var target in list.Select(static e => e.To))
+        return pair;
+    }
+
+    /// <summary>1 つの Join と対になる Fork について、枝先頭から Body をたどる。</summary>
+    private sealed class BranchBodyWalk
+    {
+        private readonly ControlGraph _graph;
+        private readonly int _joinState;
+        private readonly BitArray _insideBranch;
+        private readonly BitArray _nestedForks;
+
+        /// <summary>Join だけで決まる集合を求めておく。</summary>
+        /// <param name="graph">制御辺のグラフ。</param>
+        /// <param name="joinState">対応 Join の状態名。</param>
+        /// <param name="branches">対になる Fork の枝先頭。</param>
+        /// <param name="matches">すべての Fork と Join の対応。入れ子の Fork を見分けるのに使う。</param>
+        public BranchBodyWalk(
+            ControlGraph graph,
+            string joinState,
+            IReadOnlyList<string> branches,
+            IReadOnlyList<(string ForkState, string JoinState)> matches)
         {
-            if (comparer.Equals(target, joinState) || !visited.Add(target))
+            _graph = graph;
+            _joinState = graph.IdOf(joinState);
+            JoinSuppliers = graph.StatesReaching(joinState, supplyOnly: true);
+
+            // Join へ届き、Join でも枝先頭でもない状態だけが Body の途中に入る。
+            var reachesJoin = graph.StatesReaching(joinState, supplyOnly: false);
+            _insideBranch = new BitArray(graph.Count);
+            for (var state = 0; state < graph.Count; state++)
             {
-                continue;
+                _insideBranch[state] = state != _joinState && reachesJoin.Contains(state);
             }
 
-            if (Reaches(outgoing, target, joinState, supplyOnly: false))
+            foreach (var head in branches)
             {
-                queue.Enqueue(target);
+                _insideBranch[graph.IdOf(head)] = false;
             }
+
+            _nestedForks = new BitArray(graph.Count);
+            foreach (var match in matches.Where(m => JoinSuppliers.Contains(m.JoinState)))
+            {
+                _nestedForks[graph.IdOf(match.ForkState)] = true;
+            }
+        }
+
+        /// <summary>供給辺（Failed 以外）だけで Join へ到達できる状態。Join 自身を含む。</summary>
+        public StateSet JoinSuppliers { get; }
+
+        /// <summary>枝先頭の Body を幅優先でたどる。入れ子の Fork は Body に含めるが、その先はたどらない。</summary>
+        /// <param name="head">枝先頭の番号。</param>
+        /// <param name="ownFork">枝を持つ Fork の番号。自分自身は入れ子とみなさない。</param>
+        /// <returns>Body の状態の番号。たどった順で、重複しない。枝先頭が Join 自身なら空。</returns>
+        public List<int> From(int head, int ownFork)
+        {
+            if (head == _joinState)
+            {
+                return [];
+            }
+
+            var body = new List<int> { head };
+            var visited = new BitArray(_graph.Count);
+            visited[head] = true;
+            for (var i = 0; i < body.Count; i++)
+            {
+                var current = body[i];
+                if (_nestedForks[current] && current != ownFork)
+                {
+                    continue;
+                }
+
+                foreach (var next in _graph.SuccessorsOf(current))
+                {
+                    if (_insideBranch[next] && !visited[next])
+                    {
+                        visited[next] = true;
+                        body.Add(next);
+                    }
+                }
+            }
+
+            return body;
         }
     }
 }

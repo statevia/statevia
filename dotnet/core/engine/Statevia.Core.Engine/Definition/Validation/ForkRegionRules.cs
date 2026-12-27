@@ -123,14 +123,11 @@ internal sealed class ForkRegionCrossBranchRule : IValidationRule
 
         ForkRegionRuleSupport.AddAll(
             issues,
-            snap.Pairs.SelectMany(pair => pair.BranchBodies
-                .SelectMany(kv => kv.Value.Select(n => (pair.ForkState, Head: kv.Key, Node: n)))
-                .GroupBy(static x => x.Node, StringComparer.OrdinalIgnoreCase)
-                .Where(static g => g.Select(x => x.Head).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
-                .Select(g => new ValidationIssue(
+            snap.Pairs.SelectMany(pair => pair.SharedBodyStates
+                .Select(state => new ValidationIssue(
                     RuleId,
-                    $"Fork '{g.First().ForkState}' branch bodies share node '{g.Key}'.",
-                    g.Key))));
+                    $"Fork '{pair.ForkState}' branch bodies share node '{state}'.",
+                    state))));
 
         ForkRegionRuleSupport.AddAll(
             issues,
@@ -199,10 +196,8 @@ internal sealed class ForkRegionNestedCrossRule : IValidationRule
         BodyLocation from,
         BodyLocation to)
     {
-        var fromIsInner = ForkRegionSnapshotBuilder.SupplyReaches(
-            snap.Outgoing, from.Pair.JoinState, to.Pair.JoinState);
-        var toIsInner = ForkRegionSnapshotBuilder.SupplyReaches(
-            snap.Outgoing, to.Pair.JoinState, from.Pair.JoinState);
+        var fromIsInner = to.Pair.JoinSuppliers.Contains(from.Pair.JoinState);
+        var toIsInner = from.Pair.JoinSuppliers.Contains(to.Pair.JoinState);
         if (!fromIsInner && !toIsInner)
         {
             return
@@ -278,7 +273,7 @@ internal sealed class ForkRegionJoinNotFedRule : IValidationRule
         ForkRegionRuleSupport.AddAll(
             issues,
             snap.Pairs.SelectMany(pair => pair.Branches
-                .Where(head => !ForkRegionSnapshotBuilder.SupplyReaches(snap.Outgoing, head, pair.JoinState))
+                .Where(head => !pair.JoinSuppliers.Contains(head))
                 .Select(head => new ValidationIssue(
                     RuleId,
                     $"Branch '{head}' does not supply join '{pair.JoinState}'.",
@@ -341,19 +336,18 @@ internal sealed class ForkRegionBranchEntryRule : IValidationRule
             return;
         }
 
+        var extraEntries = snap.Edges
+            .Where(e => !ForkRegionRuleSupport.IsLegalForkEntry(snap, e))
+            .ToLookup(static e => e.To, StringComparer.OrdinalIgnoreCase);
         ForkRegionRuleSupport.AddAll(
             issues,
             snap.Pairs.SelectMany(pair => pair.Branches.SelectMany(head =>
-                IncomingOf(snap, head)
-                    .Where(e => !ForkRegionRuleSupport.IsLegalForkEntry(snap, e))
+                extraEntries[head]
                     .Select(e => new ValidationIssue(
                         RuleId,
                         $"Branch head '{head}' has extra entry from '{e.From}'.",
                         head)))));
     }
-
-    private static IReadOnlyList<ControlEdge> IncomingOf(ForkRegionSnapshot snap, string head) =>
-        snap.Incoming.TryGetValue(head, out var incoming) ? incoming : [];
 }
 
 /// <summary>対応 Join が無い Fork。</summary>
@@ -473,21 +467,14 @@ internal static class ForkRegionRuleSupport
     /// <param name="edge">調べる制御辺。</param>
     /// <returns><paramref name="edge"/> が Fork から枝の先頭へ入る辺なら <see langword="true"/>。</returns>
     public static bool IsLegalForkEntry(ForkRegionSnapshot snap, ControlEdge edge) =>
-        snap.Pairs.Any(p =>
-            string.Equals(p.ForkState, edge.From, StringComparison.OrdinalIgnoreCase)
-            && p.Branches.Contains(edge.To, StringComparer.OrdinalIgnoreCase));
+        snap.PairsByFork.TryGetValue(edge.From, out var pair) && pair.BranchBodies.ContainsKey(edge.To);
 
     /// <summary>ノードが属するペアと枝先頭。領域外なら null。</summary>
     /// <param name="snap">Fork 領域の解析結果。</param>
     /// <param name="node">調べる状態名。</param>
     /// <returns>ノードが属する Fork と Join の組と枝の先頭。どの枝の Body にも無ければ <see langword="null"/>。</returns>
-    public static BodyLocation? LocateBody(ForkRegionSnapshot snap, string node)
-    {
-        var hit = snap.Pairs
-            .SelectMany(pair => pair.BranchBodies.Select(body => (pair, Head: body.Key, Body: body.Value)))
-            .FirstOrDefault(x => x.Body.Contains(node));
-        return hit.pair is null ? null : new BodyLocation(hit.pair, hit.Head);
-    }
+    public static BodyLocation? LocateBody(ForkRegionSnapshot snap, string node) =>
+        snap.BodyLocations.TryGetValue(node, out var location) ? location : null;
 
     /// <summary>指摘を蓄積する。件数の上限を超えたら、残りは調べずに止める。</summary>
     /// <param name="issues">指摘を足す先のコレクション。</param>
@@ -529,9 +516,7 @@ internal static class ForkRegionRuleSupport
             return true;
         }
 
-        return snap.Pairs.Any(p =>
-            string.Equals(p.ForkState, to, StringComparison.OrdinalIgnoreCase)
-            && ForkRegionSnapshotBuilder.SupplyReaches(snap.Outgoing, p.JoinState, pair.JoinState));
+        return snap.PairsByFork.TryGetValue(to, out var nested) && pair.JoinSuppliers.Contains(nested.JoinState);
     }
 
     /// <summary><c>input</c> 上の <c>$.states…</c> リテラルが指す状態名。</summary>
