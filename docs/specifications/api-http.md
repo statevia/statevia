@@ -28,9 +28,9 @@
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 
-**Version 1.59（2026-12-27）**: 定義 YAML の `input` の論理キーが 256 文字を超えるときは **422** を返す。これまでは、長いキーを含む小さな定義で API のメモリと時間を使い切れた（§2.1）。
+**Version 1.59（2026-12-27）**: 定義 YAML の `input` の論理キーが 256 文字を超えるときは **422** を返す。これまでは、長いキーを含む小さな定義で API のメモリと時間を使い切れた（§2.1、§2.1.0、§2.1.1）。
 
-**Version 1.58（2026-12-27）**: 定義 YAML のネストが 50 段を超えるときと、YAML のエイリアス（`*name`）を含むときは **422** を返す。これまでは、深いネストや自分自身を指すエイリアスで API のプロセスが落ちた（§2.1）。
+**Version 1.58（2026-12-27）**: 定義 YAML のネストが 50 段を超えるときと、YAML のエイリアス（`*name`）を含むときは **422** を返す。これまでは、深いネストや自分自身を指すエイリアスで API のプロセスが落ちた（§2.1、§2.1.0、§2.1.1）。保存済みの版への影響は [definition.md](definition.md) の Version 1.5.22 を参照。
 
 **Version 1.57（2026-12-23）**: `executions.status` の値を「投影の値」ではなく「内部の値」と呼ぶ。`executions` は実行の記録で、投影ではないため。契約は変えていない。
 
@@ -254,7 +254,7 @@ Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 **PUT /v1/definitions/{definitionId}**
 
 - `id`: displayId または UUID
-- Request: `POST` と同形（`name`, `yaml` 必須）。`yaml` のサイズ上限も `POST` と同じ（ボディ 2MiB 超過の 413 も同じ）
+- Request: `POST` と同形（`name`, `yaml` 必須）。`yaml` のサイズ上限、ネストの深さ、エイリアス、`input` の論理キーの長さの扱いも `POST` と同じ（ボディ 2MiB 超過の 413 も同じ）
 - 既存版は変更せず **新版を append** する（mutable 上書きではない）。
 - Response: **200 OK**、`DefinitionResponse`（`latestVersion` が増加。`GET` と同様に **最新版**の `yaml` を含む）。
 - 存在しない／他テナント: **404**。検証・コンパイル失敗: **422**（`POST` と同様の `error.details`）。

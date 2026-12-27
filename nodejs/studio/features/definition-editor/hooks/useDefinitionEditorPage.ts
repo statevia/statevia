@@ -355,10 +355,12 @@ export function useDefinitionEditorPage({
     () => ({
       rootObjectRequired: uiText.definitionEditor.graph.rootObjectRequired,
       nodesArrayRequired: uiText.definitionEditor.graph.nodesArrayRequired,
-      aliasNotSupported: uiText.definitionEditor.graph.aliasNotSupported
+      aliasNotSupported: uiText.definitionEditor.graph.aliasNotSupported,
+      nestedTooDeeply: uiText.definitionEditor.graph.nestedTooDeeply
     }),
     [
       uiText.definitionEditor.graph.aliasNotSupported,
+      uiText.definitionEditor.graph.nestedTooDeeply,
       uiText.definitionEditor.graph.nodesArrayRequired,
       uiText.definitionEditor.graph.rootObjectRequired
     ]

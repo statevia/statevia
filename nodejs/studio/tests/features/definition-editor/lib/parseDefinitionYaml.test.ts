@@ -5,11 +5,12 @@ import { serializeDefinitionYaml } from "@/features/definition-editor/lib/serial
 const parseOpts = {
   rootObjectRequired: () => "root",
   nodesArrayRequired: () => "nodes",
-  aliasNotSupported: () => "alias"
+  aliasNotSupported: (line: number) => `alias:${line}`,
+  nestedTooDeeply: (line: number, maxDepth: number) => `nested:${line}:${maxDepth}`
 };
 
 describe("parseDefinitionYaml / serializeDefinitionYaml（ローダー整合）", () => {
-  it("自分自身を指すエイリアスを含む YAML は診断を返す", () => {
+  it("自分自身を指すエイリアスを含む YAML は、行番号つきの診断を返す", () => {
     // Arrange
     const yaml = "version: 1\nnodes:\n  - name: a\n    type: action\n    input: &a { k: *a }\n";
 
@@ -18,7 +19,30 @@ describe("parseDefinitionYaml / serializeDefinitionYaml（ローダー整合）"
 
     // Assert
     expect(result.document).toBeNull();
-    expect(result.diagnostics).toEqual(["alias"]);
+    expect(result.diagnostics).toEqual(["alias:5"]);
+  });
+
+  it("ネストが上限ちょうどの YAML は読み込む", () => {
+    // Arrange: ルートのマップで 1 段、extra の配列で 49 段
+    const yaml = `nodes: []\nextra: ${"[".repeat(49)}${"]".repeat(49)}\n`;
+
+    // Act
+    const result = parseDefinitionYaml(yaml, parseOpts);
+
+    // Assert
+    expect(result.document).not.toBeNull();
+  });
+
+  it.each([50, 300])("ネストが上限を超える YAML（配列 %i 段）は、行番号つきの診断を返す", (arrayDepth) => {
+    // Arrange
+    const yaml = `nodes: []\nextra: ${"[".repeat(arrayDepth)}${"]".repeat(arrayDepth)}\n`;
+
+    // Act
+    const result = parseDefinitionYaml(yaml, parseOpts);
+
+    // Assert
+    expect(result.document).toBeNull();
+    expect(result.diagnostics).toEqual(["nested:2:50"]);
   });
 
   it("action の input を文字列で保持し、往復できる", () => {
