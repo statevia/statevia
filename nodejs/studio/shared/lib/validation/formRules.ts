@@ -48,6 +48,12 @@ export const START_INPUT_MAX_BYTES = 65536;
 export const DEFINITION_YAML_MAX_BYTES = 256 * 1024;
 
 /**
+ * 定義 YAML のマップと配列のネストの上限（ルートのマップを 1 段目と数える）。
+ * サーバーの `DefinitionYamlDeserializer.MaxNestingDepth` と同じ値。保存する前に知らせるために持つ。
+ */
+export const DEFINITION_YAML_MAX_NESTING_DEPTH = 50;
+
+/**
  * 表示名（ユーザー / グループ / API キー）の ASCII allowlist。サーバー `AsciiLabelConstraints` と同一。
  */
 export const ASCII_LABEL_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$/;

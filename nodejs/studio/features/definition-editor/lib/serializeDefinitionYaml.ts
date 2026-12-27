@@ -254,6 +254,7 @@ function canCollapseToNext(
 
 /**
  * DefinitionGraphDocument を既存 nodes スキーマの YAML へ変換する。
+ * 同じオブジェクトを複数のノードが参照していても、エイリアスにせず値をそのまま書く（サーバーはエイリアスを拒否する）。
  *
  * @param document グラフドキュメント
  * @returns nodes 形式の YAML 文字列
@@ -280,5 +281,5 @@ export function serializeDefinitionYaml(document: DefinitionGraphDocument): stri
     workflow: workflowOut,
     nodes
   };
-  return stringify(root);
+  return stringify(root, { aliasDuplicateObjects: false });
 }

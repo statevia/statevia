@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Statevia.Core.Application.Contracts.Validation;
+using Statevia.Core.Engine.Definition;
 using Statevia.Infrastructure.Persistence;
 using System.Net;
 using System.Net.Http.Headers;
@@ -127,6 +128,71 @@ public sealed class DefinitionsValidateApiIntegrationTests : IClassFixture<Secur
             "VALIDATION_ERROR",
             document.RootElement.GetProperty("error").GetProperty("code").GetString());
         Assert.Contains(DefinitionYamlConstraints.TooLargeErrorMessage, body, StringComparison.Ordinal);
+    }
+
+    /// <summary>サイズ上限内でもネストが深すぎる yaml は 422 VALIDATION_ERROR になる。</summary>
+    [Fact]
+    public async Task PostValidate_YamlNestingTooDeep_ReturnsValidationError()
+    {
+        // Arrange
+        using var client = await CreateWriterClientAsync("validate-yaml-too-deep@example.com");
+        const int depth = 5000;
+        var yaml = $"x: {new string('[', depth)}{new string(']', depth)}";
+
+        // Act
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/v1/definitions/validate", UriKind.Relative),
+            new { yaml });
+
+        // Assert
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(
+            "VALIDATION_ERROR",
+            document.RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    /// <summary>ネストが上限ちょうどの input を持つ定義は、コンパイル結果の JSON まで作れて 200 になる。</summary>
+    [Fact]
+    public async Task PostValidate_YamlNestingAtLimit_ReturnsOk()
+    {
+        // Arrange
+        using var client = await CreateWriterClientAsync("validate-yaml-depth-limit@example.com");
+        const int depthAboveArrays = 4;
+        const int arrays = DefinitionYamlDeserializer.MaxNestingDepth - depthAboveArrays;
+        var input = $"    input: {{x: {new string('[', arrays)}{new string(']', arrays)}}}\n    on:";
+        var yaml = StatesYaml.Replace("    on:", input, StringComparison.Ordinal);
+
+        // Act
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/v1/definitions/validate", UriKind.Relative),
+            new { yaml });
+
+        // Assert
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    /// <summary>自分自身を指すエイリアスを含む yaml は、プロセスを落とさず 422 VALIDATION_ERROR になる。</summary>
+    [Fact]
+    public async Task PostValidate_YamlWithSelfReferencingAlias_ReturnsValidationError()
+    {
+        // Arrange
+        using var client = await CreateWriterClientAsync("validate-yaml-alias@example.com");
+        var yaml = StatesYaml.Replace("    on:", "    input: &a {k: *a}\n    on:", StringComparison.Ordinal);
+
+        // Act
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/v1/definitions/validate", UriKind.Relative),
+            new { yaml });
+
+        // Assert
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        Assert.Equal(
+            "VALIDATION_ERROR",
+            document.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("aliases are not supported", body, StringComparison.Ordinal);
     }
 
     private async Task<HttpClient> CreateWriterClientAsync(string loginIdentifier)

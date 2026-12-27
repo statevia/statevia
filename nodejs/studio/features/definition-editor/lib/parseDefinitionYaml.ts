@@ -1,4 +1,6 @@
-import { parseDocument } from "yaml";
+import { isCollection, LineCounter, parseDocument, visit } from "yaml";
+import type { Document, Node } from "yaml";
+import { DEFINITION_YAML_MAX_NESTING_DEPTH } from "@/shared/lib/validation/formRules";
 import { NODE_TYPES } from "./types";
 import type {
   DefinitionGraphActionRetry,
@@ -21,6 +23,8 @@ export type ParseDefinitionYamlMessageOptions = Pick<
   DefinitionEditorGraphUiText,
   | "rootObjectRequired"
   | "nodesArrayRequired"
+  | "aliasNotSupported"
+  | "nestedTooDeeply"
 >;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -347,18 +351,51 @@ function buildDocumentMeta(root: Record<string, unknown>): DefinitionGraphMeta |
 }
 
 /**
+ * サーバーが拒否する構造（エイリアスと深すぎるネスト）のうち、最初のものの診断を返す。無ければ null。
+ * 自分自身を指すエイリアスは循環したオブジェクトになり、深いネストは後段の再帰でスタックを使い切るため、`toJS()` の前に調べる。
+ */
+function diagnoseUnsupportedStructure(
+  parsed: Document.Parsed,
+  lineCounter: LineCounter,
+  options: ParseDefinitionYamlMessageOptions
+): string | null {
+  let diagnostic: string | null = null;
+  const report = (node: Node, toMessage: (line: number) => string) => {
+    diagnostic = toMessage(lineCounter.linePos(node.range?.[0] ?? 0).line);
+    return visit.BREAK;
+  };
+  visit(parsed, {
+    Alias: (_key, node) => report(node, options.aliasNotSupported),
+    Collection: (_key, node, path) =>
+      path.filter(isCollection).length >= DEFINITION_YAML_MAX_NESTING_DEPTH
+        ? report(node, (line) => options.nestedTooDeeply(line, DEFINITION_YAML_MAX_NESTING_DEPTH))
+        : undefined
+  });
+  return diagnostic;
+}
+
+/**
  * YAML テキストを DefinitionGraphDocument へ変換する。
  * ここでは構文・基本形のみを扱い、ドメイン整合性検証は呼び出し側で行う。
+ * エイリアスを含む YAML と、ネストが深すぎる YAML は、サーバーと同じく受け付けない。
  */
 export function parseDefinitionYaml(
   yamlText: string,
   options: ParseDefinitionYamlMessageOptions
 ): ParseDefinitionYamlResult {
-  const parsed = parseDocument(yamlText, { prettyErrors: false });
+  const lineCounter = new LineCounter();
+  const parsed = parseDocument(yamlText, { prettyErrors: false, lineCounter });
   if (parsed.errors.length > 0) {
     return {
       document: null,
       diagnostics: parsed.errors.map((error) => error.message)
+    };
+  }
+  const unsupportedDiagnostic = diagnoseUnsupportedStructure(parsed, lineCounter, options);
+  if (unsupportedDiagnostic !== null) {
+    return {
+      document: null,
+      diagnostics: [unsupportedDiagnostic]
     };
   }
   const root = parsed.toJS() as unknown;

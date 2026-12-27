@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.21 |
-| 更新日 | 2026-11-23 |
+| Version | 1.5.22 |
+| 更新日 | 2026-12-27 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
 ---
@@ -20,11 +20,15 @@
 - **MUST**: 同一 Wait 内のイベント名重複、予約語（`Completed` / `Failed` / `Cancelled` / `Joined`）、自己遷移を拒否する（422）。
 - **MUST**: 状態名・ノード名・イベント名・module alias・action の各セグメントは ASCII 識別子（先頭英字、以降英数字と `.` `_` `-`）。YAML コメントと `description` / `label` / `ui` / `metadata` / `tags` は対象外。
 - **MUST**: module alias は大文字小文字を区別せずテナント内で一意であること。
+- **MUST**: YAML のエイリアス（`*name`）は使えない。含む定義は拒否する（422）。参照されないアンカー（`&name`）だけなら受け付ける。
+- **MUST**: マップと配列のネストは 50 段まで（ルートのマップを 1 段目と数える）。超える定義は拒否する（422）。
 - **SHOULD**: 定義は states 形式で記述し、nodes 形式は UI 編集後に正規化する。
 - **禁止**: 実行中に定義版を上書きすること（新版は append のみ）。詳細は [data-integration.md](data-integration.md)。
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.22（2026-12-27）**: YAML のエイリアス（`*name`）と、50 段を超えるネストを拒否する。深いネスト、自分自身を指すエイリアスや、重ね掛けで膨らむ定義で、API が止まるのを防ぐため。同じ値を使うときは、それぞれの場所に書く。保存済みの版も対象で、該当する版の実行は開始・再開・キャンセルができない。反映する前に `definition_versions.source_yaml` に該当が無いかを確かめ、あれば、その版の実行を終わらせてから、エイリアスを使わない（またはネストを浅くした）新しい版を公開する。
 
 **Version 1.5.21（2026-11-23）**: `event.publish` は、発行した実行を開始した Principal が executor 以上で所属し、実行リソース許可に入る実行の購読だけを再開する。開始者が無効化・削除されていれば照合しない（output は変わらない）。
 
