@@ -40,8 +40,11 @@ public sealed class ActionInputSchemaValidationException : ArgumentException
     }
 
     /// <summary>検証エラー一覧を保持して生成する。</summary>
-    /// <param name="errors">1 件以上の検証エラー。</param>
-    public ActionInputSchemaValidationException(IReadOnlyList<ActionInputValidationError> errors)
+    /// <param name="errors">1 件以上の検証エラー。件数の上限は呼び出し側が守る。</param>
+    /// <param name="isTruncated">件数の上限を超え、残りのエラーを省いたか。</param>
+    public ActionInputSchemaValidationException(
+        IReadOnlyList<ActionInputValidationError> errors,
+        bool isTruncated = false)
         : base(BuildMessage(errors))
     {
         ArgumentNullException.ThrowIfNull(errors);
@@ -51,10 +54,14 @@ public sealed class ActionInputSchemaValidationException : ArgumentException
         }
 
         Errors = errors;
+        IsTruncated = isTruncated;
     }
 
     /// <summary>構造化検証エラー。標準コンストラクター経由では空。</summary>
     public IReadOnlyList<ActionInputValidationError> Errors { get; }
+
+    /// <summary>件数の上限を超え、<see cref="Errors"/> に載せずに省いたエラーがあるか。</summary>
+    public bool IsTruncated { get; }
 
     private static string BuildMessage(IReadOnlyList<ActionInputValidationError> errors) =>
         string.Join(

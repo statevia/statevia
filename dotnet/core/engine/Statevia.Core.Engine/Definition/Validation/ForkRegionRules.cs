@@ -489,14 +489,25 @@ internal static class ForkRegionRuleSupport
         return hit.pair is null ? null : new BodyLocation(hit.pair, hit.Head);
     }
 
-    /// <summary>指摘を蓄積する。</summary>
+    /// <summary>指摘を蓄積する。件数の上限を超えたら、残りは調べずに止める。</summary>
     /// <param name="issues">指摘を足す先のコレクション。</param>
     /// <param name="found">足す指摘。</param>
     public static void AddAll(ICollection<ValidationIssue> issues, IEnumerable<ValidationIssue> found)
     {
+        // 1 つのルールが続けて呼ぶことがあるので、列挙を始める前にも上限を見る。
+        var bounded = issues as BoundedErrorCollection<ValidationIssue>;
+        if (bounded is { IsTruncated: true })
+        {
+            return;
+        }
+
         foreach (var issue in found)
         {
             issues.Add(issue);
+            if (bounded is { IsTruncated: true })
+            {
+                return;
+            }
         }
     }
 

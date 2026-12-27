@@ -15,6 +15,10 @@ public static class IdentifierCharset
     /// <summary>JSON Path 未引用セグメント。Contracts の PathIdentifier と同一。</summary>
     public const string PathIdentifierPattern = "^[A-Za-z_][A-Za-z0-9_]*$";
 
+    /// <summary>状態名・ノード名と、<c>on</c> のキーの最大長（256 文字）。Contracts の <c>IdentifierConstraints.StateNameMaxLength</c> と同一。</summary>
+    /// <remarks>採用理由は Contracts 側に書く。検証エラーが名前を複製するので、上限が無いと小さな定義でもメモリを使い切れる。</remarks>
+    public const int StateNameMaxLength = 256;
+
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(100);
 
     /// <summary>空でなく Identifier パターンを満たすか。</summary>
