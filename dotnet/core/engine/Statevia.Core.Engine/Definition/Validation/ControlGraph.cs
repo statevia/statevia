@@ -12,8 +12,8 @@ namespace Statevia.Core.Engine.Definition.Validation;
 /// </remarks>
 internal sealed class ControlGraph
 {
-    private readonly Dictionary<string, int> _ids = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<string> _names = [];
+    private readonly Dictionary<string, int> _ids;
+    private readonly string[] _names;
     private readonly List<int>[] _successors;
     private readonly List<int>[] _predecessors;
     private readonly List<int>[] _supplyPredecessors;
@@ -23,13 +23,13 @@ internal sealed class ControlGraph
     /// <param name="edges">制御辺（Failed を含む）。</param>
     public ControlGraph(IEnumerable<string> names, IReadOnlyList<ControlEdge> edges)
     {
-        foreach (var name in names.Concat(edges.SelectMany(static e => new[] { e.From, e.To })))
-        {
-            if (_ids.TryAdd(name, _names.Count))
-            {
-                _names.Add(name);
-            }
-        }
+        _names = names
+            .Concat(edges.SelectMany(static e => new[] { e.From, e.To }))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        _ids = _names
+            .Select(static (name, id) => (name, id))
+            .ToDictionary(static x => x.name, static x => x.id, StringComparer.OrdinalIgnoreCase);
 
         _successors = CreateAdjacency();
         _predecessors = CreateAdjacency();
@@ -50,7 +50,7 @@ internal sealed class ControlGraph
     }
 
     /// <summary>状態の数。番号は 0 からこの値の 1 つ手前まで。</summary>
-    public int Count => _names.Count;
+    public int Count => _names.Length;
 
     /// <summary>状態名の番号。</summary>
     /// <param name="name">グラフに載せた状態名。</param>
