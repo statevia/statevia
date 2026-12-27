@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Service.Api.Configuration;
@@ -1191,6 +1192,8 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             scopeFactory,
             executionEngine,
             queue,
+            new ExecutionOwnershipTracker(),
+            TimeProvider.System,
             NullLogger<EngineHandlerRegistrationService>.Instance);
         return new ProjectionPipeline(queue, registrar);
     }

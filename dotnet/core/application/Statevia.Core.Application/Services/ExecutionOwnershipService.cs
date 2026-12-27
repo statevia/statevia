@@ -245,6 +245,11 @@ internal sealed class ExecutionOwnershipService(
         return Task.CompletedTask;
     }
 
+    /// <summary>いまの所有で、ステップを保存できずに Engine を打ち切ったか。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <returns>打ち切っていれば <see langword="true"/>。</returns>
+    public bool HasStepSaveFailure(Guid executionId) => ownership.HasStepSaveFailure(executionId);
+
     /// <summary>
     /// ローカル Engine が終端または durable Wait まで進むのを待ち、終端なら記録し、待機なら保存して、Unload する。
     /// </summary>

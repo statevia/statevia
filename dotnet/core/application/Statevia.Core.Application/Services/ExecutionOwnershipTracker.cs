@@ -119,6 +119,29 @@ public sealed class ExecutionOwnershipTracker
         _sessions.TryGetValue(executionId, out var session)
         && string.Equals(session.JoiningForkNodeId, forkNodeId, StringComparison.Ordinal);
 
+    /// <summary>
+    /// いまの所有で、ステップを保存できずに Engine を打ち切ったことを記録する。
+    /// </summary>
+    /// <remarks>
+    /// Engine を降ろす前に呼ぶ。後に呼ぶと、降りたのを見た Worker が、保存できたものとして work item を終えてしまう。
+    /// 記録は所有と一緒に消える。所有が無ければ何もしない。
+    /// </remarks>
+    /// <param name="executionId">Execution ID。</param>
+    public void MarkStepSaveFailed(Guid executionId)
+    {
+        while (_sessions.TryGetValue(executionId, out var session))
+        {
+            if (_sessions.TryUpdate(executionId, session with { StepSaveFailed = true }, session))
+                return;
+        }
+    }
+
+    /// <summary>いまの所有で、ステップを保存できずに Engine を打ち切ったか。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns><see cref="MarkStepSaveFailed"/> で記録した所有が残っていれば <see langword="true"/>。</returns>
+    public bool HasStepSaveFailure(Guid executionId) =>
+        _sessions.TryGetValue(executionId, out var session) && session.StepSaveFailed;
+
     /// <summary>Engine を載せたまま所有の登録を消し、その Engine を最後に動かした世代を控える。</summary>
     /// <remarks>
     /// 控えは、登録を消す前に書く。後に書くと、その間に始まった保存が、どの世代の Engine の断面か分からなくなる。
@@ -160,7 +183,7 @@ public sealed class ExecutionOwnershipTracker
     public IReadOnlyList<Guid> ListLeftoverEnginesBefore(DateTime cutoffUtc) =>
         [.. _leftoverEngines.Where(pair => pair.Value.LeftAtUtc < cutoffUtc).Select(pair => pair.Key)];
 
-    private sealed record OwnedSession(string WorkerId, long OwnerGeneration, long CheckpointSeq, string? JoiningForkNodeId = null);
+    private sealed record OwnedSession(string WorkerId, long OwnerGeneration, long CheckpointSeq, string? JoiningForkNodeId = null, bool StepSaveFailed = false);
 
     private sealed record LeftoverEngine(long OwnerGeneration, DateTime LeftAtUtc);
 }

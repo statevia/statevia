@@ -123,6 +123,10 @@ internal sealed class ExecutionService(
         ownershipSessions.AbandonLocalOwnedSessionAsync(executionId);
 
     /// <inheritdoc />
+    public bool HasStepSaveFailure(Guid executionId) =>
+        ownershipSessions.HasStepSaveFailure(executionId);
+
+    /// <inheritdoc />
     public Task AwaitLocalExecutionLoadAsync(Guid executionId, CancellationToken ct) =>
         AwaitLocalExecutionLoadAsync(executionId, Timeout.InfiniteTimeSpan, ct);
 

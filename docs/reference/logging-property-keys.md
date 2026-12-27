@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.18 |
+| Version | 1.19 |
 | 更新日 | 2026-12-27 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.19（2026-12-27）**: ステップの保存に失敗したときのログを足した。間隔を空けてやり直す（`70413`、Warning。キー `Attempt` / `DelayMs`）、上限に達して Engine を打ち切った（`70414`、Error。キー `Attempts`）、投影の更新を積めなかった（`70415`、Warning）、Worker がローカルだけを捨てて lease 切れに任せた（`70021`、Warning）。
 
 **Version 1.18（2026-12-27）**: 子の終わりを待つだけの親を checkpoint から載せ直し、進むものが無いので Engine から降ろしたログ（`30041`、Information）を足した。`50014`（Warning）の文言を「ステップの checkpoint を渡し先が受け取れなかった」に変えた。このとき、次の Action は呼ばない。キーは既存の `ExecutionId` を使う。
 

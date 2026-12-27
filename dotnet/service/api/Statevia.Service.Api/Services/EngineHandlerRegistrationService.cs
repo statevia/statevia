@@ -1,3 +1,4 @@
+using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Security;
 
@@ -23,19 +24,37 @@ namespace Statevia.Service.Api.Services;
 /// <para>
 /// Checkpoint の渡し先は、渡された Checkpoint を保存せず、保存のゲートの中で Engine から取り直した断面を保存する。
 /// 保存するのは、待機か合流待ちのときだけ（<c>PersistCheckpointKeepLoadedAsync</c>）。
+/// 保存に失敗したら間隔を空けてやり直し、それでも失敗したら Engine を打ち切る（保存できないまま次の Action を呼ばない）。
 /// </para>
 /// <para>ハンドラの中の処理は、実行のテナントを引いてテナントの文脈を設定してから呼ぶ。テナントが無い実行は何もしない。</para>
 /// </remarks>
 /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
 /// <param name="executionEngine">ハンドラを登録する Engine。</param>
 /// <param name="projectionQueue">ステップ完了の後に投影の更新を積む投影キュー。</param>
+/// <param name="ownership">所有の世代と、保存に失敗した記録を持つトラッカー。</param>
+/// <param name="timeProvider">保存をやり直す間隔の計測に使う時計。</param>
 /// <param name="logger">ロガー。</param>
 internal sealed class EngineHandlerRegistrationService(
     IServiceScopeFactory scopeFactory,
     IExecutionEngine executionEngine,
     IExecutionProjectionUpdateQueue projectionQueue,
+    ExecutionOwnershipTracker ownership,
+    TimeProvider timeProvider,
     ILogger<EngineHandlerRegistrationService> logger) : IHostedLifecycleService, IDisposable
 {
+    /// <summary>ステップの保存に失敗したとき、次に試すまでの間隔。使い切ったら打ち切る。</summary>
+    /// <remarks>
+    /// 合計は約 9 秒。DB の再起動や接続の一時的な不足をやり過ごせる長さで、所有の lease（1 分）より十分短くする。
+    /// 最初の待機より前に打ち切ると、続きの Checkpoint が無く実行が Failed になるので、1 回の失敗では打ち切らない。
+    /// </remarks>
+    internal static readonly IReadOnlyList<TimeSpan> StepSaveRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(200),
+        TimeSpan.FromSeconds(1),
+        TimeSpan.FromSeconds(3),
+        TimeSpan.FromSeconds(5),
+    ];
+
     // ハンドラの中の処理に渡す停止トークン。StoppedAsync で取り消す。
     private readonly CancellationTokenSource _handlerStopping = new();
 
@@ -177,37 +196,94 @@ internal sealed class EngineHandlerRegistrationService(
     }
 
     /// <summary>
-    /// ステップ完了: keep-loaded checkpoint ののち投影更新を enqueue する。
+    /// ステップ完了: 休止する断面なら Checkpoint を保存し、続けて投影の更新を積む。
     /// </summary>
-    private async Task HandleStepAsync(string engineExecutionId, CancellationToken ct)
+    /// <remarks>
+    /// 終端のステップでは保存しない（終端は所有を持つ Worker のセッションが記録する）。次の Action も無いので、打ち切りもしない。
+    /// 投影は遅れてよいので、積めなくても例外にしない（追いつきが積み直す）。
+    /// </remarks>
+    private async Task HandleStepAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken ct)
     {
-        if (!Guid.TryParse(engineExecutionId, out var parsedExecutionId))
+        if (!Guid.TryParse(checkpoint.ExecutionId, out var executionId))
             return;
 
+        if (!checkpoint.IsTerminal)
+            await SaveStepOrAbortAsync(executionId, checkpoint.ExecutionId, ct).ConfigureAwait(false);
+
+        try
+        {
+            await projectionQueue.EnqueueAsync(executionId, ct).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // 投影の失敗で実行を止めない。
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.StepProjectionEnqueueFailed(exception, executionId);
+        }
+    }
+
+    /// <summary>ステップを保存する。失敗したら <see cref="StepSaveRetryDelays"/> の間隔でやり直し、それでも失敗したら Engine を打ち切る。</summary>
+    /// <remarks>
+    /// <para>打ち切った後は例外を投げ、Engine に次の Action を呼ばせない。Worker は所有に残した記録を見て、
+    /// 突然の停止と同じく、lease が切れた後に最後の Checkpoint から引き継がせる。</para>
+    /// <para>やり直す間に所有の世代が変わっていても、載っていれば打ち切る。同じ Worker が次の世代で取り直したときは、
+    /// この Engine がそのまま続きに使われているので、残すと次の Action を呼ばないまま止まる。</para>
+    /// </remarks>
+    private async Task SaveStepOrAbortAsync(Guid executionId, string engineExecutionId, CancellationToken ct)
+    {
+        for (var failures = 0; ; failures++)
+        {
+            try
+            {
+                await SaveStepAsync(executionId, engineExecutionId, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception exception) when (!ct.IsCancellationRequested && failures < StepSaveRetryDelays.Count)
+            {
+                var delay = StepSaveRetryDelays[failures];
+                logger.StepSaveRetrying(exception, executionId, failures + 1, delay.TotalMilliseconds);
+                await Task.Delay(delay, timeProvider, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (!ct.IsCancellationRequested)
+            {
+                if (executionEngine.GetSnapshot(engineExecutionId) is not null)
+                {
+                    // 記録が先。Engine が降りたのを Worker が見たときに、記録が見えているようにする。
+                    ownership.MarkStepSaveFailed(executionId);
+                    executionEngine.AbortAndUnload(engineExecutionId);
+                    logger.StepSaveAborted(exception, executionId, failures + 1);
+                }
+
+                throw;
+            }
+        }
+    }
+
+    /// <summary>実行のテナントの文脈で、休止する断面なら Checkpoint を保存する（Unload しない）。</summary>
+    private async Task SaveStepAsync(Guid executionId, string engineExecutionId, CancellationToken ct)
+    {
         using var scope = scopeFactory.CreateScope();
         var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
         var tenantLookup = await platformData
-            .FindExecutionTenantAsync(parsedExecutionId, ct)
+            .FindExecutionTenantAsync(executionId, ct)
             .ConfigureAwait(false);
-        if (tenantLookup is not null)
-        {
-            var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
-            var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
-            var tenantState = new TenantContextState(
-                tenantLookup.TenantId,
-                tenantLookup.TenantKey,
-                PrincipalId: null,
-                tenantLookup.Lifecycle);
+        if (tenantLookup is null)
+            return;
 
-            await TenantExecutionScope
-                .RunAsync(
-                    accessor,
-                    tenantState,
-                    () => executions.PersistCheckpointKeepLoadedAsync(engineExecutionId, ct))
-                .ConfigureAwait(false);
-        }
+        var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
+        var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
+        var tenantState = new TenantContextState(
+            tenantLookup.TenantId,
+            tenantLookup.TenantKey,
+            PrincipalId: null,
+            tenantLookup.Lifecycle);
 
-        await projectionQueue.EnqueueAsync(parsedExecutionId, ct).ConfigureAwait(false);
+        await TenantExecutionScope
+            .RunAsync(
+                accessor,
+                tenantState,
+                () => executions.PersistCheckpointKeepLoadedAsync(engineExecutionId, ct))
+            .ConfigureAwait(false);
     }
 
     /// <summary>ステップごとの Checkpoint を受け取り、保存と投影の更新の投入を呼ぶ渡し先。</summary>
@@ -221,7 +297,7 @@ internal sealed class EngineHandlerRegistrationService(
         public async ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(checkpoint);
-            await owner.HandleStepAsync(checkpoint.ExecutionId, stoppingToken).ConfigureAwait(false);
+            await owner.HandleStepAsync(checkpoint, stoppingToken).ConfigureAwait(false);
         }
     }
 }

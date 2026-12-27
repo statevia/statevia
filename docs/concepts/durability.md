@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.16.0 |
-| 更新日 | 2026-12-23 |
+| Version | 1.17.0 |
+| 更新日 | 2026-12-27 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.17.0（2026-12-27）**: ノードの完了の後の保存に失敗したときの扱い（やり直し、打ち切り、lease が切れた後の引き継ぎ）を書いた。
 
 **Version 1.16.0（2026-12-23）**: 何が正本かを、実行の記録（実行の状態・待機・checkpoint・work item）と投影（グラフ）に分けて書いた。削除した `execution_cursors` の記述を外し、Cancel の受理と終端の記録の分担を書き直した。
 
@@ -106,6 +108,17 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 最初の待機より前の実行は runtime checkpoint の本体を持たないので、続きから再開できません。開始をやり直すと、止まる前に終わっていた Action まで二度動くので、`Failed` にして利用者に判断を委ねます。もう一度開始してよいかは、Action の副作用によります。
 
 待機の後や合流の後で途中だった Action がもう一度動く経路があるので、外部に副作用を残す Action は冪等に作るか、適用済みかを確かめてから処理してください（[Action と Module の「Action が 2 回動く場合」](actions.md#action-が-2-回動く場合)）。
+
+### 保存に失敗したとき
+
+ノードが完了するたびに、Worker は保存が要るかを確かめ、要るときだけ checkpoint を保存してから次の Action を始めます。この確かめか保存が DB の障害などで失敗したら、次の Action を始めずに、間隔を空けて 4 回までやり直します（間隔の合計は約 9 秒。接続の時間切れを待つ分だけ延びることがある。ログ `70413`）。
+
+やり直しても失敗したら、Worker はその実行を打ち切って Engine から降ろします（ログ `70414`・`70021`）。所有と work item は手放さず、lease が切れるのを待ちます（最大 1 分）。その後の扱いは、上の表の「突然の停止」と同じです。
+
+- 待機や合流の後なら、最後に保存した checkpoint から進め直します。途中だった Action は、もう一度動くことがあります。
+- 最初の待機より前なら、続きの checkpoint が無いので `Failed` になり、失敗理由 `execution.interrupted` が付きます。
+
+実行が終端に着いたときの保存と、グラフの更新の失敗は、この扱いになりません。
 
 ## 待機とグラフ
 

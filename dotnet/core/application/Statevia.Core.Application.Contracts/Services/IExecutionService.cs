@@ -283,6 +283,17 @@ public interface IExecutionService
     Task AbandonLocalOwnedSessionAsync(Guid executionId);
 
     /// <summary>
+    /// いまの所有で、ステップを保存できずに Engine を打ち切ったか。
+    /// </summary>
+    /// <remarks>
+    /// true なら、実行は途中で止まっている。Worker は work item を終えず、所有も手放さずに、ローカルだけを捨てる
+    /// （<see cref="AbandonLocalOwnedSessionAsync"/>）。lease が切れた後に、突然の停止と同じ経路で引き継がれる。
+    /// </remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>打ち切っていれば <see langword="true"/>。</returns>
+    bool HasStepSaveFailure(Guid executionId) => false;
+
+    /// <summary>
     /// ローカル Engine の Load が Wait Unload または終端になるまで待つ（Worker の 1 claim = 1 Load）。
     /// watchdog は付けない。
     /// </summary>

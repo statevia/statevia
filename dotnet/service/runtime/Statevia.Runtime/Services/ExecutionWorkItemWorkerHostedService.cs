@@ -570,6 +570,13 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                                 .ConfigureAwait(false);
                         }
 
+                        if (executions.HasStepSaveFailure(item.ExecutionId))
+                        {
+                            sessionStarted = false;
+                            await AbandonUnsavedAsync(item, executions, tenantId).ConfigureAwait(false);
+                            return;
+                        }
+
                         await queue.CompleteAsync(item.WorkItemId, _leaseOwner, processCts.Token)
                             .ConfigureAwait(false);
                     }
@@ -599,6 +606,13 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                             ct)
                         .ConfigureAwait(false);
                 }
+            }
+            catch (Exception exception) when (executions?.HasStepSaveFailure(item.ExecutionId) == true)
+            {
+                // 処理の途中で Engine が打ち切られたときの例外。種別によらず、保存できなかった実行として扱う。
+                logger.WorkItemFailed(exception, item.WorkItemId, tenantId);
+                sessionStarted = false;
+                await AbandonUnsavedAsync(item, executions, tenantId).ConfigureAwait(false);
             }
             catch (ExecutionOwnershipLostException)
             {
@@ -801,6 +815,19 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                 ct)
             .ConfigureAwait(false);
         return false;
+    }
+
+    /// <summary>
+    /// ステップを保存できずに Engine を打ち切った実行を、ローカルだけ捨てる。work item と DB の所有には触らない。
+    /// </summary>
+    /// <remarks>
+    /// 突然の停止と同じ状態にして、lease が切れた後に、所有の回復と work item の取り直しで引き継がせる。
+    /// 所有を手放すと lease 切れとして見つからず、work item を終えると取り直されないので、途中で止まった実行が残る。
+    /// </remarks>
+    private async Task AbandonUnsavedAsync(ExecutionWorkItemRow item, IExecutionService executions, Guid? tenantId)
+    {
+        logger.WorkItemStepNotSaved(item.WorkItemId, item.ExecutionId, tenantId);
+        await executions.AbandonLocalOwnedSessionAsync(item.ExecutionId).ConfigureAwait(false);
     }
 
     /// <summary>
