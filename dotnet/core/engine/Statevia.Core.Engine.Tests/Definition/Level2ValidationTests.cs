@@ -99,7 +99,30 @@ public class Level2ValidationTests
         Assert.Contains(result.Errors, e => e.Contains("Circular join", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Join の all に存在しない状態名が含まれる場合でも HasCircularJoin は continue し、他に循環がなければ検証は通過することを検証する。</summary>
+    /// <summary>循環の外から循環を待つ Join も、循環の中の Join と同じく、定義の順で CircularJoin として拒否する。</summary>
+    [Fact]
+    public void Validate_JoinWaitingOnCycle_ReportsEveryAffectedJoin()
+    {
+        // Arrange: outer → a → b → a。free はどの循環にも行き当たらない
+        var def = new StateWorkflowDefinitionLoader().Load("""
+            workflow: {name: cycle}
+            states:
+              start: {on: {Completed: {fork: [outer, a, b, free]}}}
+              outer: {join: {all: [free, a]}, on: {Joined: {end: true}}}
+              a: {join: {all: [b]}, on: {Joined: {end: true}}}
+              b: {join: {all: [a]}, on: {Joined: {end: true}}}
+              free: {join: {all: [start]}, on: {Joined: {end: true}}}
+            """);
+
+        // Act
+        var result = Level2Validator.Validate(def);
+
+        // Assert
+        Assert.Equal(["outer", "a", "b"], result.Issues.Select(i => i.StateName));
+        Assert.All(result.Issues, i => Assert.Equal("Reachability.CircularJoin", i.RuleId));
+    }
+
+    /// <summary>Join の all に存在しない状態名が含まれる場合は、その名前を循環の判定で無視することを検証する。</summary>
     [Fact]
     public void Validate_JoinAllContainsNonExistentState_DoesNotReportCircularJoin()
     {

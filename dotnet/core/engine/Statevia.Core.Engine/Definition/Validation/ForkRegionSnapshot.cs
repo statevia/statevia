@@ -8,12 +8,6 @@ internal sealed class ForkRegionSnapshot
     /// <summary>制御辺（Failed 含む）。</summary>
     public required IReadOnlyList<ControlEdge> Edges { get; init; }
 
-    /// <summary>始点 → 出辺。</summary>
-    public required IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> Outgoing { get; init; }
-
-    /// <summary>終点 → 入辺。</summary>
-    public required IReadOnlyDictionary<string, IReadOnlyList<ControlEdge>> Incoming { get; init; }
-
     /// <summary>Fork 状態 → 枝先頭。</summary>
     public required IReadOnlyDictionary<string, IReadOnlyList<string>> Forks { get; init; }
 
@@ -22,6 +16,13 @@ internal sealed class ForkRegionSnapshot
 
     /// <summary>対応が取れた Fork-Join ペア。</summary>
     public required IReadOnlyList<ForkJoinPair> Pairs { get; init; }
+
+    /// <summary>Fork 状態 → 対応が取れた Fork-Join ペア。</summary>
+    public required IReadOnlyDictionary<string, ForkJoinPair> PairsByFork { get; init; }
+
+    /// <summary>状態名 → 属するペアと枝先頭。どの枝の Body にも無い状態は載せない。</summary>
+    /// <remarks>複数の Body に入る状態は、ペアの順・枝の順で最初のものに属するとみなす。</remarks>
+    public required IReadOnlyDictionary<string, BodyLocation> BodyLocations { get; init; }
 
     /// <summary>対応 Join が無い Fork。</summary>
     public required IReadOnlyList<string> UnpairedForks { get; init; }

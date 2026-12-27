@@ -30,18 +30,16 @@ internal readonly record struct ControlEdge(string From, string To, ControlEdgeK
 /// <param name="ForkState">Fork 状態（Start）。</param>
 /// <param name="JoinState">対応 Join（End）。</param>
 /// <param name="Branches">枝先頭。</param>
-/// <param name="BranchBodies">枝先頭 → Body 集合（互いに素。Join は含めない）。</param>
+/// <param name="JoinSuppliers">供給辺（Failed 以外）だけで <paramref name="JoinState"/> へ到達できる状態。Join 自身を含む。</param>
+/// <param name="BranchBodies">枝先頭 → Body 集合（合法な定義では互いに素。Join は含めない）。</param>
+/// <param name="SharedBodyStates">2 つ以上の枝の Body に入る状態名。枝の順に Body をたどって最初に現れた順。</param>
 internal sealed record ForkJoinPair(
     string ForkState,
     string JoinState,
     IReadOnlyList<string> Branches,
-    IReadOnlyDictionary<string, IReadOnlySet<string>> BranchBodies)
-{
-    /// <summary>全枝 Body の和（領域内ノード。Fork / Join 自身は含まない）。</summary>
-    public IReadOnlySet<string> RegionBody { get; } = new HashSet<string>(
-        BranchBodies.Values.SelectMany(static b => b),
-        StringComparer.OrdinalIgnoreCase);
-}
+    StateSet JoinSuppliers,
+    IReadOnlyDictionary<string, StateSet> BranchBodies,
+    IReadOnlyList<string> SharedBodyStates);
 
 /// <summary>ノードが属する Fork-Join ペアと枝先頭。</summary>
 /// <param name="Pair">所属ペア。</param>

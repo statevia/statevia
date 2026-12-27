@@ -214,30 +214,43 @@ public static class Level2Validator
         }
     }
 
-    /// <summary>Join の all 依存を辿り循環があれば true。</summary>
+    /// <summary><c>join.all</c> の依存をたどると Join の循環に行き当たる Join 状態名を求める。</summary>
+    /// <remarks>
+    /// 循環の中の Join だけでなく、その Join を待つ Join も含む。
+    /// 依存がすべて解けた Join を順に外し、最後まで残ったものを返す。時間は状態数と依存の数に比例する。
+    /// </remarks>
     /// <param name="definition">検証対象。</param>
-    /// <param name="joinState">起点の Join 状態名。</param>
-    /// <param name="allOf">当該 Join の all。</param>
-    /// <param name="visited">走査中の Join 名。</param>
-    /// <returns>循環があれば true。</returns>
-    internal static bool HasCircularJoin(WorkflowDefinition definition, string joinState, IReadOnlyList<string> allOf, HashSet<string> visited)
+    /// <returns>循環に行き当たる Join 状態名（OrdinalIgnoreCase）。無ければ空。</returns>
+    internal static HashSet<string> FindJoinsWaitingOnCycle(WorkflowDefinition definition)
     {
-        if (!visited.Add(joinState))
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var joins = definition.States
+            .Where(static kv => kv.Value.Join is not null)
+            .ToDictionary(static kv => kv.Key, static kv => kv.Value.Join!.All, comparer);
+        var dependencies = joins
+            .SelectMany(j => j.Value.Where(joins.ContainsKey).Select(dependency => (Join: j.Key, Dependency: dependency)))
+            .ToArray();
+        var waitingJoins = dependencies.ToLookup(static d => d.Dependency, static d => d.Join, comparer);
+        var unresolvedCounts = joins.Keys.ToDictionary(static join => join, static _ => 0, comparer);
+        foreach (var (join, _) in dependencies)
         {
-            return true;
+            unresolvedCounts[join]++;
         }
-        foreach (var dep in allOf)
+
+        var remaining = new HashSet<string>(joins.Keys, comparer);
+        var resolved = new Queue<string>(joins.Keys.Where(join => unresolvedCounts[join] == 0));
+        while (resolved.TryDequeue(out var current))
         {
-            if (!definition.States.TryGetValue(dep, out var depDef))
+            remaining.Remove(current);
+            foreach (var join in waitingJoins[current])
             {
-                continue;
-            }
-            if (depDef.Join != null && HasCircularJoin(definition, dep, depDef.Join.All, visited))
-            {
-                return true;
+                if (--unresolvedCounts[join] == 0)
+                {
+                    resolved.Enqueue(join);
+                }
             }
         }
-        visited.Remove(joinState);
-        return false;
+
+        return remaining;
     }
 }
