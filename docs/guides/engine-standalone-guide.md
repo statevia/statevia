@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.3 |
-| 更新日 | 2026-11-05 |
+| Version | 1.4 |
+| 更新日 | 2026-12-27 |
 | 関連 | [../../dotnet/core/engine/samples/hello-statevia/README.md](../../dotnet/core/engine/samples/hello-statevia/README.md) |
 
 ---
@@ -49,6 +49,39 @@ var compiled = compiler.Compile(definition); // 登録漏れがあればここ�
 
 検査を止めるには `new DefinitionCompiler(factory, requireStateExecutors: false)` とします。実行器を後から用意するファクトリなど、コンパイル時に `GetExecutor` を呼べない場合に使います。検査を止めて実行器の無い状態に遷移すると、実行は Failed になります（[fsm.md](../specifications/execution/fsm.md) の「実行器の無い状態」）。
 
+## 実行のライフサイクル
+
+`Start` は、受け付け（`Create`）と開始（`Run`）を続けて行います。ライブラリだけで使うなら、`Start` で足ります。
+
+自分のアプリ（Host）で状態を保存し、止まった後に続きから動かすときは、次の操作を使います。
+
+| 操作 | すること |
+| --- | --- |
+| `Create` | 実行を受け付け、最初の Checkpoint を返す。Action は呼ばない |
+| `Run` | 受け付けた実行か、復元した実行を進め始める。1 回だけ呼べる |
+| `SetCheckpointSink` | Checkpoint の渡し先を登録する。Engine は、渡し先が受け取ってから次の Action を呼ぶ |
+| `Restore` | Checkpoint を検証して状態を戻す。`Run` を呼ぶまで Action は呼ばない |
+| `CancelAsync` | 利用者のキャンセル。実行は `Cancelled` で終わる |
+| `ParkAsync` | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻るのを待つ |
+| `Abort` | Host の都合で打ち切る。実行は終わらず、最後に渡した Checkpoint から続けられる |
+| `Unload` | メモリから降ろす。休止・打ち切り・終端のどれかのときだけ呼べる |
+
+保存した Checkpoint から続けるコードは、次のようになります。
+
+```csharp
+engine.Restore(compiled, checkpoint);
+
+if (cancelRequested)
+    await engine.CancelAsync(checkpoint.ExecutionId); // Run の前に渡すと、Action は呼ばれない
+
+engine.Run(checkpoint.ExecutionId);
+```
+
+- **渡し先が例外を投げると、その実行は次の Action を呼ばずに止まります。** Engine はやり直しません。渡し先の中でやり直し、それでも失敗したら `Abort` と `Unload` を呼び、保存済みの Checkpoint から `Restore` してください。
+- 結果が分からないまま止まった Action は、`Run` がもう一度呼びます。二度呼びたくない State には、`Run` の `deliveryPolicy` で `ActionDeliveryPolicy.NoRedeliver` を返します。その State の Action の結果が分からなければ、呼ばずに実行を Failed にします。Service API では、まだこの指定を使えません。
+- `Restore` は、読めない Checkpoint を `CheckpointInvalidException` で拒否します。形式の版が Engine より新しいときは `CheckpointVersionNewerException` になり、新しい Engine なら読めます。
+- 同時に呼ぶ Action の数は `ExecutionEngineOptions.MaxParallelism`（既定 4）で変えられます。
+
 ## Engine テストの実行
 
 ```bash
@@ -60,7 +93,7 @@ dotnet test statevia-engine.sln
 
 | 項目 | Engine 単体 | Service API |
 | --- | --- | --- |
-| 永続化 | なし | PostgreSQL |
+| 永続化 | なし（`SetCheckpointSink` で自分で保存できる） | PostgreSQL |
 | Action Module | サンプル内のスタブ | Catalog / Policy / Host |
 | HTTP | なし | `/v1/*` |
 | read-model | in-memory のみ | DB projection |
