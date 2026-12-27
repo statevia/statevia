@@ -27,8 +27,9 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <remarks>
     /// <para><c>a.b.c: x</c> は 3 段、<c>a.b: [[x]]</c> は 4 段と数える。</para>
     /// <para>
-    /// <c>System.Text.Json</c> は既定で 64 段までしか書かない。実行グラフと Checkpoint は input と output を 4 段の中に包むので、
-    /// 1 つの状態なら 60 段まで保存できる。Join の input は枝の名前でさらに 1 段ずつ包み、Fork を入れ子にするとその数だけ増えるので、10 段の余裕を残す。
+    /// <c>System.Text.Json</c> は既定で 64 段までしか書かない。Checkpoint は input と output を 4〜6 段の中に包み、
+    /// 最も深いのは Engine 単体の Fork の枝の範囲（6 段）なので、どこに置いても保存できるのは 58 段までになる。
+    /// Join の input は枝の名前でさらに 1 段ずつ包み、Fork を入れ子にするとその数だけ増えるので、残りの 8 段をその分に充てる。
     /// </para>
     /// <para>YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）と同じ値なので、ドットを使わない input がこの上限で拒否されることは無い。</para>
     /// <para>パス式で入る値の深さは実行時まで分からないので、ここでは数えない。</para>
@@ -255,7 +256,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <summary>論理キーをドットで区切った段数を数える。</summary>
     /// <remarks>空の区切りは数えない（<c>a..b</c> は 2 段）。<see cref="StateInputEvaluator"/> が組み立てるネストの段数と一致する。</remarks>
     private static int CountKeySegments(string key) =>
-        key.Where((character, index) => character != '.' && (index == 0 || key[index - 1] == '.')).Count();
+        key.Split('.', StringSplitOptions.RemoveEmptyEntries).Length;
 
     /// <summary>配列と map のネストの段数を数える（スカラーは 0、空の配列と map は 1）。</summary>
     /// <remarks>再帰の深さは、YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）で抑えられている。</remarks>
