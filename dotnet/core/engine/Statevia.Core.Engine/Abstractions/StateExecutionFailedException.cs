@@ -1,7 +1,7 @@
 namespace Statevia.Core.Engine.Abstractions;
 
 /// <summary>
-/// 状態の実行器が、公開コードつきの失敗理由（<see cref="NodeFailure"/>）を Engine へ渡すための例外。
+/// 状態の失敗を、公開コードつきの失敗理由（<see cref="NodeFailure"/>）で伝える例外。状態の実行器が Engine へ渡すほか、Engine も自分で付ける理由に使う。
 /// </summary>
 /// <remarks>
 /// <para>Engine はこの例外を捕まえると、<see cref="Failure"/> を Node に残して <c>Failed</c> で閉じる。

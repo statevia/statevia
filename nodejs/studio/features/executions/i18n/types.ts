@@ -147,6 +147,8 @@ export type ExecutionsFeatureUiText = {
       sandboxNotConfigured: string;
       /** `execution.interrupted`。実行を動かしていたプロセスが止まり、途中の状態から続けて動かせなかった。 */
       executionInterrupted: string;
+      /** `execution.value.too_deep`。input / output / vars の値が深すぎて、実行の記録に残せなかった。 */
+      executionValueTooDeep: string;
     };
     trace: {
       startedAt: (formattedInstant: string) => string;

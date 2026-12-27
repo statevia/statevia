@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.23 |
+| Version | 1.5.24 |
 | 更新日 | 2026-12-27 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
@@ -28,6 +28,8 @@
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.24（2026-12-27）**: `output` のパスを、`$.vars` の下で 58 段までにする。超えるパスは、実行すると必ず記録に残せずに失敗するため（§1.6「`output` フィールド」）。Join の `input` 写像は使わないと明記し、評価していた Engine 単体を合わせた（§1.4）。
 
 **Version 1.5.23（2026-12-27）**: `input` の論理キーを 256 文字までにする。長いキーの下に多くの子を並べた定義や、ドットを多く含むキーの定義で、サイズの上限内でも API のメモリと時間を使い切れるのを防ぐため（§1.6.1）。
 
@@ -342,7 +344,7 @@ Wait は **Signal**（`events`）と **Subscribe**（`subscribe`）の二モー�
 ### 1.4 Join（合流）
 
 - **join.all**: 待つ枝の先頭の状態名のリスト。Fork の枝の集合と一致させる。各枝は、最後の状態が `next` / `wait.events` などで Join に入った時点で記録される。すべての枝が入ると `Joined` 事実が発生し、`on.Joined` で次へ遷移できる。2 ノード以上の枝でも、先頭の完了だけでは成立しない。
-- **Join の input**: 「枝の先頭の名前 → Join に入った状態の output」の辞書。1 ノードの枝では先頭の output になる。
+- **Join の input**: 「枝の先頭の名前 → Join に入った状態の output」の辞書。1 ノードの枝では先頭の output になる。Join に `input` を書いても使わない（Hosted と Engine 単体で同じ）。
 - Join 状態は合成ノードとして実行され、**`action` は指定しない**（`wait` と同様に `action` 併記は Level 1 検証エラー）。
 - **Hosted Runtime**: Fork は物理子 execution に展開される。定義語彙（`fork` / `join.all` / `$.states…`）は維持する。実行時契約（兄弟参照不可・Join 後の親 Context マージ・読みモデル合成）は [execution/fork-join.md](execution/fork-join.md) を正とする。Engine 単体（Fork 展開ハンドラなし）でも、引き継ぎ・兄弟参照・マージの契約は同じ。
 - **引き継ぎ**: 枝は Fork 到達時点の親の `$.vars` / `$.states` を引き継ぎ、枝のどのノードからでも同じパスで読める。
@@ -474,6 +476,7 @@ State / action ノード完了時に、action 戻り値を `$.vars` へ代入す
 
 - 許可: `$.vars` または `$.vars.<seg>…`（SimpleJsonPath の識別子／引用キー）。未引用セグメントは ASCII（`A-Za-z_` で始まり英数字と `_`）。引用キー（`$["ユーザー"]`）は文字種制限なし
 - 禁止: `$.sys…` / `$.sys.now("…")` 等の CallPath / `$.states…` / `$.input…` / 配列インデックス付き（例: `$.vars.users[0]`）等（Level1 error）
+- パスの段数: `$.vars` の下で 58 段まで。超えると 422（Level1 error）。実行時は、パスの段数と output の深さの合計が 58 段を超えると、その状態が失敗になる（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）
 - 未指定: `$.states` のみ更新し、`$.vars` は変更しない
 - `output` 指定時も `$.states.<Name>.output` への記録は常に行う
 

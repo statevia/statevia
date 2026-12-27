@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.59 |
+| Version | 1.60 |
 | 更新日 | 2026-12-27 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.60（2026-12-27）**: 定義 YAML の `output` のパスが `$.vars` の下で 58 段を超えるときは **422** を返す。実行時に深くなりすぎた値は、実行グラフの `failure.code` が `execution.value.too_deep` のノードとして返す（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）。
 
 **Version 1.59（2026-12-27）**: 定義 YAML の `input` の論理キーが 256 文字を超えるときは **422** を返す。これまでは、長いキーを含む小さな定義で API のメモリと時間を使い切れた（§2.1、§2.1.0、§2.1.1）。
 

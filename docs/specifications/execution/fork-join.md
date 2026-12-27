@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.8.3 |
-| 更新日 | 2026-12-21 |
+| Version | 1.8.4 |
+| 更新日 | 2026-12-27 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [wait-cancel.md](wait-cancel.md), [execution-graph.md](execution-graph.md), [../../concepts/durability.md](../../concepts/durability.md), [../../reference/database-schema.md](../../reference/database-schema.md) |
 
 ---
@@ -153,6 +153,7 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 - Fork と Join は状態ではありません。
 - Join は枝が Join に入るたびに評価されます。枝の途中の状態の完了では評価しません。
 - 必須状態のいずれかが失敗またはキャンセルされた場合、Join は失敗します。
+- 枝の output を枝の名前で包んだ Join の input が深さの上限を超えた場合も、Join は失敗します。分岐先の input が上限を超えた場合は、どの枝も始めずに実行を Failed にします（[execution-graph.md §4.2](execution-graph.md#42-値の深さの上限)）。
 - **定義時の領域**: 枝は単一 Definition。Join 後の Again で同じ Fork に戻る循環は合法。枝内から Join 以外へ出る遷移、領域外からの侵入、兄弟 Body の共有は拒否する。`error` は枝内または当該 Join へ戻し、領域外へ出してはならない。
 - Fork は実行順序を保証しません。
 - 親 Cancel は未終端の物理子へ Cancel をカスケードする（[wait-cancel.md](wait-cancel.md)）。Join の失敗でも同じく未終端の兄弟を取り消す。

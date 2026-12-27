@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.17 |
-| 更新日 | 2026-12-21 |
+| Version | 1.18 |
+| 更新日 | 2026-12-27 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.18（2026-12-27）**: `FailureCode` に `execution.value.too_deep`（値が深すぎて、実行の記録に残せない）が入ることがある。キーは変わらない。
 
 **Version 1.17（2026-12-21）**: 投影の更新が Engine を降ろさなくなり、待機の Checkpoint の保存を 1 つの操作にまとめたので、ログ `30007`・`30020` を廃止した。番号は使い回さない。合流の失敗と Fork の展開の上限で、checkpoint を消す前のグラフの反映に失敗したログ（`30039`、Error）と、適用した再開が保存されていないのでやり直すログ（`30040`、Warning）を足した。キーは既存の `ExecutionId`・`NodeId` を使う。
 
@@ -174,7 +176,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |
 | 内側の例外型 | `InnerErrorTypes` | Engine | 状態失敗。`InnerException` をたどった完全修飾名をカンマ区切り。無ければ空 |
 | スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
-| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`）。HTTP の `error.code` とは別 |
+| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`、深すぎる値は `execution.value.too_deep`）。HTTP の `error.code` とは別 |
 | 中断したノード数 | `InterruptedNodeCount` | Application（Worker） | プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）。失敗理由を残したノードの数。ノードの完了と次の開始のあいだで止まったときは 0 |
 | 待機のノード ID | `NodeId` | Application | 再開を受け付けたログ（`30028`）と、照合の外れた `Resume` を終えたログ（`30029`）。work item が指した待機のノード |
 | イベント名 | `EventName` | Application | 同じログ（`30028` / `30029`）。再開のイベント名。利用者が定義した名前で、値は機密ではない |

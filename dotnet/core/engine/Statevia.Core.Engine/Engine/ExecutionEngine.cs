@@ -70,6 +70,13 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         ForkBranchStart? forkBranch = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        if (RecordedValueDepth.Exceeds(input))
+        {
+            throw new ArgumentException(
+                $"input is nested too deeply (maximum depth is {RecordedValueDepth.MaxDepth}).",
+                nameof(input));
+        }
+
         executionId ??= _executionIdGenerator.NewExecutionId();
         var startState = string.IsNullOrWhiteSpace(initialState)
             ? definition.InitialState
@@ -530,6 +537,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// <summary>
     /// 状態を 1 つ実行し、完了事実から次へ進む。Join 状態なら Join への到着として扱う。
     /// </summary>
+    /// <remarks>input が深すぎて記録に残せないときは、状態を実行せずに失敗にする。ノードの input は空のまま残す。</remarks>
     /// <param name="instance">実行インスタンス。</param>
     /// <param name="eventProvider">実行のイベントプロバイダ。</param>
     /// <param name="stateName">実行する状態名。</param>
@@ -584,11 +592,12 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         var attempt = instance.NextAttempt(stateName);
         var nodeType = ResolveNodeType(def, stateName);
         var waitMetadata = BuildWaitNodeGraphMetadata(def, stateName);
+        var isInputTooDeep = RecordedValueDepth.Exceeds(input);
 
         var nodeId = instance.Graph.AddNode(
             stateName,
             nodeType: nodeType,
-            input: input,
+            input: isInputTooDeep ? null : input,
             attempt: attempt,
             workerId: _workerId,
             wait: waitMetadata);
@@ -597,6 +606,17 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             instance.Graph.AddEdge(fromNodeId, nodeId, edgeType.Value);
         }
         instance.RegisterNodeScope(nodeId, scope);
+        if (isInputTooDeep)
+        {
+            // 並列の枠は待たない。待つ間、未完了の Wait ノードが通常の待機として Checkpoint に保存され、失敗が消えるため。
+            RecordValueTooDeep(instance, stateName, nodeId);
+            await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
+            // on.Failed が循環する定義で、同期の呼び出しが積み重ならないようにする。
+            await Task.Yield();
+            ProcessFact(instance, eventProvider, stateName, Fact.Failed, output: null, nodeId, scope);
+            return;
+        }
+
         instance.AddActiveState(stateName);
 
         _executionLog.LogStateScheduled(instance.ExecutionId, stateName, nodeId);
@@ -732,6 +752,11 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// <summary>
     /// 開始済み（<see cref="Join.IJoinTracker.TryBeginJoinExecution"/> 済み）の Join 状態を実行し、Join の後へ進む。
     /// </summary>
+    /// <remarks>
+    /// Join の input は枝の output を枝の名前で 1 段包むので、枝の値が上限内でも深すぎることがある。
+    /// Join の input はそのまま Join の output になるので、<c>output</c> の代入先のパスの段数も足して先に検査する。
+    /// そのときは Join を失敗にし、通常の失敗と同じ遷移（<see cref="ProcessFact"/>）へ進む。
+    /// </remarks>
     /// <param name="instance">実行インスタンス。</param>
     /// <param name="eventProvider">実行のイベントプロバイダ。</param>
     /// <param name="joinStateName">Join の状態名。</param>
@@ -749,7 +774,8 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         var joinInputs = instance.JoinTracker.GetJoinInputs(joinStateName);
         var joinSourceNodeIds = instance.JoinTracker.GetJoinSourceNodeIds(joinStateName);
         var attempt = instance.NextAttempt(joinStateName);
-        var nodeId = instance.Graph.AddNode(joinStateName, nodeType: "Join", input: joinInputs, attempt: attempt, workerId: _workerId);
+        var isJoinValueTooDeep = instance.IsOutputTooDeep(joinStateName, joinInputs);
+        var nodeId = instance.Graph.AddNode(joinStateName, nodeType: "Join", input: isJoinValueTooDeep ? null : joinInputs, attempt: attempt, workerId: _workerId);
         if (edgeType == EdgeType.Join)
         {
             foreach (var sourceNodeId in joinSourceNodeIds)
@@ -764,6 +790,14 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         instance.RegisterNodeScope(nodeId, scope);
 
         _executionLog.LogJoinStateScheduled(instance.ExecutionId, joinStateName, nodeId);
+
+        if (isJoinValueTooDeep)
+        {
+            RecordValueTooDeep(instance, joinStateName, nodeId);
+            await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
+            ProcessFact(instance, eventProvider, joinStateName, Fact.Failed, output: null, nodeId, scope);
+            return;
+        }
 
         instance.Graph.CompleteNode(nodeId, Fact.Joined, null);
         await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
@@ -795,6 +829,18 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         {
             _executionLog.LogWarningNoTransition(instance.ExecutionId, joinStateName, Fact.Joined);
         }
+    }
+
+    /// <summary>実行しなかったノードを、値が深すぎる失敗（<see cref="NodeFailure.ValueTooDeep"/>）で閉じてログに残す。</summary>
+    private void RecordValueTooDeep(ExecutionInstance instance, string stateName, string nodeId)
+    {
+        instance.Graph.CompleteNode(nodeId, Fact.Failed, null, NodeFailure.ValueTooDeep);
+        _executionLog.LogStateExecuteFailed(
+            new StateExecutionFailedException(NodeFailure.ValueTooDeep),
+            instance.ExecutionId,
+            stateName,
+            nodeId,
+            NodeFailure.ValueTooDeepCode);
     }
 
     /// <summary>
@@ -966,6 +1012,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// <remarks>
     /// Engine 単体の Fork では、枝ごとに範囲を作り（Context は外側の写し）、枝の先頭をその範囲で走らせる。
     /// 枝の先頭の input 写像は写す前に外側の Context で評価する（Hosted と同じ）。
+    /// 枝の先頭の input が 1 つでも深すぎるときは、どの枝も走らせずに実行を Failed にする（<see cref="FailForkWithTooDeepInput"/>）。
     /// </remarks>
     private void ScheduleTransitionContinuation(
         ExecutionInstance instance,
@@ -984,6 +1031,12 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                     nextState,
                     ApplyStateInput(instance, nextState, output, scope)))
                 .ToList();
+
+            if (plans.Find(plan => RecordedValueDepth.Exceeds(plan.MappedInput)) is { } tooDeep)
+            {
+                FailForkWithTooDeepInput(instance, tooDeep.BranchState, nodeId, scope);
+                return;
+            }
 
             if (_forkExpansionHandler is not null)
             {
@@ -1012,6 +1065,31 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
 
         var mappedInput = ApplyStateInput(instance, transition.Next, output, scope);
         _ = ScheduleStateAsync(instance, eventProvider, transition.Next, nodeId, EdgeType.Next, mappedInput, scope);
+    }
+
+    /// <summary>枝の先頭の input が深すぎる Fork で、その枝の先頭のノードに理由を残し、実行を Failed にする。</summary>
+    /// <remarks>
+    /// Hosted では枝が別の実行になり、書けない input を渡せない。枝の側の <c>on.Failed</c> / <c>error</c> は辿らず、
+    /// Engine 単体でも同じ結果にする。
+    /// </remarks>
+    private void FailForkWithTooDeepInput(
+        ExecutionInstance instance,
+        string branchState,
+        string forkNodeId,
+        InProcessBranchScope? scope)
+    {
+        var branchNodeId = instance.Graph.AddNode(
+            branchState,
+            nodeType: ResolveNodeType(instance.Definition, branchState),
+            input: null,
+            attempt: instance.NextAttempt(branchState),
+            workerId: _workerId);
+        instance.Graph.AddEdge(forkNodeId, branchNodeId, EdgeType.Fork);
+        instance.RegisterNodeScope(branchNodeId, scope);
+        RecordValueTooDeep(instance, branchState, branchNodeId);
+        instance.MarkFailed();
+        instance.HaltActiveActions();
+        LogTerminalFact(instance, branchState, Fact.Failed);
     }
 
     /// <summary>
@@ -1107,10 +1185,12 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         _ = RunJoinStateAsync(instance, eventProvider, joinStateName, fromNodeId: null, edgeType: null, scope: null);
     }
 
-    /// <summary>状態の <c>input</c> 写像を範囲の Context で評価する。写像が無ければ候補 input をそのまま返す。</summary>
+    /// <summary>状態の <c>input</c> 写像を範囲の Context で評価する。写像が無い状態と Join では、候補 input をそのまま返す。</summary>
     private object? ApplyStateInput(ExecutionInstance instance, string targetState, object? rawInput, InProcessBranchScope? scope)
     {
-        if (!instance.Definition.StateInputs.TryGetValue(targetState, out var spec))
+        // Join の input は、入ってきた状態の output を枝の名前で並べたもので、定義の input では変えない（Hosted の枝の終端と同じ）。
+        if (instance.Definition.JoinTable.ContainsKey(targetState)
+            || !instance.Definition.StateInputs.TryGetValue(targetState, out var spec))
         {
             return rawInput;
         }

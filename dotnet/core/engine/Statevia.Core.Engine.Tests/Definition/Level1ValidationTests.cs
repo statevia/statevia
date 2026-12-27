@@ -351,6 +351,34 @@ public class Level1ValidationTests
         Assert.True(result.IsValid);
     }
 
+    /// <summary>output のパスは 58 段まで許可し、それだけで必ず深すぎる 59 段は Level1 で失敗することを検証する。</summary>
+    [Theory]
+    [InlineData(58, true)]
+    [InlineData(59, false)]
+    public void Validate_VarsOutputPathDepth_IsLimited(int segments, bool expected)
+    {
+        // Arrange
+        var def = new WorkflowDefinition
+        {
+            Name = "Test",
+            States = new Dictionary<string, StateDefinition>
+            {
+                ["A"] = new StateDefinition
+                {
+                    Output = $"$.vars.{string.Join('.', Enumerable.Repeat("a", segments))}",
+                    On = new Dictionary<string, TransitionDefinition> { ["Completed"] = new TransitionDefinition { End = true } }
+                }
+            }
+        };
+
+        // Act
+        var result = Level1Validator.Validate(def);
+
+        // Assert
+        Assert.Equal(expected, result.IsValid);
+        Assert.Equal(!expected, result.Errors.Any(e => e.Contains("nested too deeply", StringComparison.Ordinal)));
+    }
+
     /// <summary>output が $.vars 以外なら Level1 で失敗することを検証する。</summary>
     [Theory]
     [InlineData("$.sys.now")]
