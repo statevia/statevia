@@ -8,6 +8,20 @@ namespace Statevia.Core.Engine.Definition.Validation;
 /// </summary>
 public static class Level1Validator
 {
+    /// <summary>定義に書く input の深さの上限（50 段。論理キーの段数と、値に書いた配列・map の段数の合計）。</summary>
+    /// <remarks>
+    /// <para><c>a.b.c: x</c> は 3 段、<c>a.b: [[x]]</c> は 4 段と数える。ドットキーも実行時にはネストしたオブジェクトになり、深すぎると実行の記録を JSON に書けない。</para>
+    /// <para>
+    /// <c>System.Text.Json</c> は既定で 64 段までしか書かない。Checkpoint は input と output を 4〜6 段の中に包み、
+    /// 最も深いのは Engine 単体の Fork の枝の範囲（6 段）なので、どこに置いても保存できるのは 58 段までになる。
+    /// Join の input は枝の名前でさらに 1 段ずつ包み、Fork を入れ子にするとその数だけ増えるので、残りの 8 段をその分に充てる。
+    /// </para>
+    /// <para>YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）と同じ値なので、ドットを使わない input がこの上限で拒否されることは無い。</para>
+    /// <para>パス式で入る値の深さは実行時まで分からないので、ここでは数えない。</para>
+    /// <para>読み込みではなくここで検査する。上限を入れる前に保存した版の実行を、再開・キャンセルできるようにするため。</para>
+    /// </remarks>
+    public const int MaxInputDepth = 50;
+
     /// <summary>ワークフロー定義を検証し、エラー一覧を返します（Structural フェーズのみ）。</summary>
     /// <param name="definition">ワークフロー定義。</param>
     /// <returns>検証結果。</returns>
@@ -606,12 +620,34 @@ public static class Level1Validator
                 continue;
             }
 
+            if (CountKeySegments(key) + MeasureDepth(valueDef.Literal) > MaxInputDepth)
+            {
+                errors.Add(
+                    $"input key '{ErrorMessagePreview.Of(key)}' is nested too deeply for state '{stateName}' (maximum depth is {MaxInputDepth}, counting dot-separated segments and nested values).");
+            }
+
             if (valueDef.Path != null)
             {
                 ValidateInputPath(stateName, valueDef.Path, key, errors);
             }
         }
     }
+
+    /// <summary>論理キーをドットで区切った段数を数える。</summary>
+    /// <remarks>空の区切りは数えない（<c>a..b</c> は 2 段）。<see cref="StateInputEvaluator"/> が組み立てるネストの段数と一致する。</remarks>
+    private static int CountKeySegments(string key) =>
+        key.Split('.', StringSplitOptions.RemoveEmptyEntries).Length;
+
+    /// <summary>配列と map のネストの段数を数える（スカラーは 0、空の配列と map は 1）。</summary>
+    /// <remarks>再帰の深さは、YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）で抑えられている。</remarks>
+    private static int MeasureDepth(object? value) =>
+        value switch
+        {
+            string => 0,
+            IDictionary map => 1 + map.Values.Cast<object?>().Select(MeasureDepth).DefaultIfEmpty().Max(),
+            IEnumerable sequence => 1 + sequence.Cast<object?>().Select(MeasureDepth).DefaultIfEmpty().Max(),
+            _ => 0
+        };
 
     /// <summary>
     /// input の CallPath / SimpleJsonPath 妥当性を検証する。
