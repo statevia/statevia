@@ -648,7 +648,7 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void UnloadedStaleEngine(this ILogger logger, Guid executionId);
 
     /// <summary>
-    /// 合流を処理している Fork の展開の通知がもう一度届いたので、待機として保存しなかったことを記録する。
+    /// 合流を処理している間に、その Fork の展開の処理が遅れて届いたので、待機として保存しなかったことを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
@@ -683,4 +683,15 @@ internal static partial class ExecutionServiceLogMessages
         Level = LogLevel.Warning,
         Message = "The applied resume was not saved and will be applied again. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void AppliedResumeNotSaved(this ILogger logger, Guid executionId, string nodeId);
+
+    /// <summary>
+    /// 分岐の子の終わりを待つ親を Checkpoint から載せ直しただけで、進むものが無いので、保存せずに Engine から降ろしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 30041,
+        Level = LogLevel.Information,
+        Message = "Unloaded a restored parent that only waits for its fork children. ExecutionId={executionId}")]
+    public static partial void UnloadedRestoredJoinWait(this ILogger logger, Guid executionId);
 }

@@ -4,7 +4,7 @@ using Statevia.Infrastructure.Security;
 namespace Statevia.Service.Api.Services;
 
 /// <summary>
-/// Engine の 3 つの通知ハンドラ（ステップ完了・待機・Fork 展開）を登録し、実行の記録の書き込みと投影キューへの投入を呼ぶホストサービス。
+/// Engine に Checkpoint の渡し先と 2 つの通知ハンドラ（待機・Fork 展開）を登録し、実行の記録の書き込みと投影キューへの投入を呼ぶホストサービス。
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,6 +19,10 @@ namespace Statevia.Service.Api.Services;
 /// <para>
 /// 停止では <see cref="StopAsync"/> でハンドラを外し、ハンドラに渡した停止トークンは、投影キューのドレインが終わった後の
 /// <see cref="StoppedAsync"/> で取り消す（動いている保存を、投影キューのドレインより先に打ち切らないため）。
+/// </para>
+/// <para>
+/// Checkpoint の渡し先は、渡された Checkpoint を保存せず、保存のゲートの中で Engine から取り直した断面を保存する。
+/// 保存するのは、待機か合流待ちのときだけ（<c>PersistCheckpointKeepLoadedAsync</c>）。
 /// </para>
 /// <para>ハンドラの中の処理は、実行のテナントを引いてテナントの文脈を設定してから呼ぶ。テナントが無い実行は何もしない。</para>
 /// </remarks>
@@ -41,7 +45,7 @@ internal sealed class EngineHandlerRegistrationService(
     /// <inheritdoc />
     public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    /// <summary>Engine の 3 つの通知ハンドラを同期に登録する。</summary>
+    /// <summary>Checkpoint の渡し先と通知ハンドラを同期に登録する。</summary>
     /// <param name="cancellationToken">起動の取り消し（使わない）。</param>
     /// <returns>登録を終えた完了済みのタスク。</returns>
     public Task StartAsync(CancellationToken cancellationToken)
@@ -61,7 +65,7 @@ internal sealed class EngineHandlerRegistrationService(
     /// <returns>ハンドラを外した完了済みのタスク。</returns>
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        executionEngine.SetNodeCompletedHandler(null);
+        executionEngine.SetCheckpointSink(null);
         executionEngine.SetSuspendHandler(null);
         executionEngine.SetForkExpansionHandler(null);
         return Task.CompletedTask;
@@ -88,15 +92,14 @@ internal sealed class EngineHandlerRegistrationService(
     }
 
     /// <summary>
-    /// エンジンのステップ完了・Suspend・Fork 展開の通知ハンドラを登録する。
+    /// Engine の Checkpoint の渡し先と、待機・Fork 展開の通知ハンドラを登録する。
     /// </summary>
     /// <param name="stoppingToken">ハンドラ内の処理に渡す停止トークン。</param>
     private void RegisterEngineHandlers(CancellationToken stoppingToken)
     {
         // Engine からの通知は executionId(string) で届くので Guid へ変換して queue へ流す。
         // ステップ完了ごとに checkpoint（Unload なし）を先に永続化し、続けて投影更新を enqueue する。
-        executionEngine.SetNodeCompletedHandler(executionId =>
-            HandleNodeCompletedAsync(executionId, stoppingToken));
+        executionEngine.SetCheckpointSink(new StepCheckpointSink(this, stoppingToken));
 
         executionEngine.SetSuspendHandler(async (executionId, nodeId) =>
         {
@@ -176,7 +179,7 @@ internal sealed class EngineHandlerRegistrationService(
     /// <summary>
     /// ステップ完了: keep-loaded checkpoint ののち投影更新を enqueue する。
     /// </summary>
-    private async Task HandleNodeCompletedAsync(string engineExecutionId, CancellationToken ct)
+    private async Task HandleStepAsync(string engineExecutionId, CancellationToken ct)
     {
         if (!Guid.TryParse(engineExecutionId, out var parsedExecutionId))
             return;
@@ -205,5 +208,20 @@ internal sealed class EngineHandlerRegistrationService(
         }
 
         await projectionQueue.EnqueueAsync(parsedExecutionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>ステップごとの Checkpoint を受け取り、保存と投影の更新の投入を呼ぶ渡し先。</summary>
+    /// <param name="owner">保存と投入を行う登録役。</param>
+    /// <param name="stoppingToken">保存に渡す停止トークン。Engine から渡されるトークンは使わない。</param>
+    private sealed class StepCheckpointSink(
+        EngineHandlerRegistrationService owner,
+        CancellationToken stoppingToken) : ICheckpointSink
+    {
+        /// <inheritdoc />
+        public async ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(checkpoint);
+            await owner.HandleStepAsync(checkpoint.ExecutionId, stoppingToken).ConfigureAwait(false);
+        }
     }
 }

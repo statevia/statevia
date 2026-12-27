@@ -136,20 +136,24 @@ public interface IExecutionEngine
     string ExportExecutionGraph(string executionId);
 
     /// <summary>
-    /// ノード完了（通常ステート / Join 合成ノード）通知ハンドラを登録または解除します。
-    /// 引数は実行インスタンス ID です。
+    /// ステップごとの Checkpoint の渡し先を登録または解除する。
     /// </summary>
     /// <remarks>
-    /// 直近の登録で上書きされます。<paramref name="handler"/> に <c>null</c> を渡すと解除します。
+    /// <para>登録すると、ステップ（開始・Action の結果・イベントの受け付け・合流・Cancel）を反映するたびに Checkpoint を渡し、
+    /// 受け取りが成功してから次の Action を呼ぶ。失敗したら次の Action を呼ばない。</para>
+    /// <para>未登録なら、保存を待たずに進む（Engine 単体の構成）。直近の登録で上書きする。</para>
     /// </remarks>
-    /// <param name="handler">登録するハンドラ。null なら解除する。</param>
-    void SetNodeCompletedHandler(Func<string, Task>? handler);
+    /// <param name="sink">渡し先。null なら解除する。</param>
+    void SetCheckpointSink(ICheckpointSink? sink);
 
     /// <summary>
-    /// Wait 登録直後の suspend 通知ハンドラを登録または解除します。
-    /// 引数は (executionId, nodeId) です。ホストが checkpoint 保存と Unload に使います。
+    /// 待機に着いたことの通知ハンドラを登録または解除する。
+    /// 引数は (executionId, 待機のノード ID)。Host が Checkpoint の保存と Unload に使う。
     /// </summary>
-    /// <remarks>単体 DLL 利用時は未登録のままでよい（メモリ常駐）。</remarks>
+    /// <remarks>
+    /// <para>待機を置いたステップの Checkpoint を渡し先（<see cref="SetCheckpointSink"/>）が受け取った後に呼ぶ。</para>
+    /// <para>単体 DLL 利用時は未登録のままでよい（メモリ常駐）。</para>
+    /// </remarks>
     /// <param name="handler">登録するハンドラ。null なら解除する。</param>
     void SetSuspendHandler(Func<string, string, Task>? handler);
 

@@ -205,12 +205,12 @@ public sealed partial class ExecutionEngine
             SafeLog(() =>
                 ExecutionLog.ForkExpansionHandlerFailed(_logger, exception, executionId));
 
-        /// <summary>ノード完了通知ハンドラの実行失敗（エンジン進行は継続）。</summary>
+        /// <summary>ステップの Checkpoint を渡し先が受け取れなかった（次の Action は呼ばない）。</summary>
         /// <param name="exception">記録する例外。</param>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
-        public void LogWarningNodeCompletedHandlerFailed(Exception exception, string executionId) =>
+        public void LogWarningCheckpointSinkFailed(Exception exception, string executionId) =>
             SafeLog(() =>
-                ExecutionLog.NodeCompletedHandlerFailed(_logger, exception, executionId));
+                ExecutionLog.CheckpointSinkFailed(_logger, exception, executionId));
 
         /// <summary>協調 Cancel 後に Completed でも次遷移しない。</summary>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>

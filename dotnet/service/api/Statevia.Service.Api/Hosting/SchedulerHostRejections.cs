@@ -47,8 +47,8 @@ internal sealed class SchedulerHostRejectedExecutionEngine : IExecutionEngine
         throw Rejected(executionId);
 
     /// <inheritdoc />
-    public void SetNodeCompletedHandler(Func<string, Task>? handler) =>
-        throw Rejected(handler);
+    public void SetCheckpointSink(ICheckpointSink? sink) =>
+        throw Rejected(sink);
 
     /// <inheritdoc />
     public void SetSuspendHandler(Func<string, string, Task>? handler) =>

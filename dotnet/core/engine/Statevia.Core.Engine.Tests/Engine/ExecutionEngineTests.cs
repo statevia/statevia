@@ -169,21 +169,21 @@ public class ExecutionEngineTests
         Assert.True(snapshot.IsFailed);
     }
 
-    /// <summary>通常ステートの完了時にノード完了通知ハンドラが呼び出されることを検証する。</summary>
+    /// <summary>通常ステートの完了時にCheckpoint の渡し先が呼び出されることを検証する。</summary>
     [Fact]
-    public async Task SetNodeCompletedHandler_InvokesHandler_WhenNormalStateCompleted()
+    public async Task SetCheckpointSink_ReceivesCheckpoint_WhenNormalStateCompleted()
     {
         // Arrange
         var def = CreateMinimalDefinition();
         var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
         var callCount = 0;
         var called = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        engine.SetNodeCompletedHandler(executionId =>
+        engine.SetCheckpointSink(new DelegateCheckpointSink(executionId =>
         {
             Interlocked.Increment(ref callCount);
             called.TrySetResult(true);
             return Task.CompletedTask;
-        });
+        }));
 
         // Act
         engine.Start(def);
@@ -194,22 +194,22 @@ public class ExecutionEngineTests
         Assert.True(callCount >= 1);
     }
 
-    /// <summary>Join 合成ノードの完了時にもノード完了通知ハンドラが呼び出されることを検証する。</summary>
+    /// <summary>Join 合成ノードの完了時にもCheckpoint の渡し先が呼び出されることを検証する。</summary>
     [Fact]
-    public async Task SetNodeCompletedHandler_InvokesHandler_WhenJoinStateCompleted()
+    public async Task SetCheckpointSink_ReceivesCheckpoint_WhenJoinStateCompleted()
     {
         // Arrange
         var def = CreateDefinitionWithForkJoin();
         var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
         var callCount = 0;
         var calledAtJoin = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        engine.SetNodeCompletedHandler(executionId =>
+        engine.SetCheckpointSink(new DelegateCheckpointSink(executionId =>
         {
             var current = Interlocked.Increment(ref callCount);
             if (current >= 4)
                 calledAtJoin.TrySetResult(true);
             return Task.CompletedTask;
-        });
+        }));
 
         // Act
         var executionId = engine.Start(def);

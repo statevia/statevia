@@ -824,7 +824,8 @@ internal sealed class ExecutionLifecycleCommandService(
             return false;
         }
 
-        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
+        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct, cancelBeforeRun: true)
+            .ConfigureAwait(false);
         var cancelApply = await engine.CancelAsync(engineExecutionId, clientEventId).ConfigureAwait(false);
         return cancelApply.IsAlreadyApplied;
     }

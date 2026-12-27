@@ -329,11 +329,11 @@ public sealed class ForkExpansionHandlerTests
         var def = CreateForkDefinition();
         var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
         var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        engine.SetNodeCompletedHandler(_ =>
+        engine.SetCheckpointSink(new DelegateCheckpointSink(_ =>
         {
             completed.TrySetResult(true);
             return Task.CompletedTask;
-        });
+        }));
 
         // Act
         var executionId = engine.Start(def, initialState: "A");

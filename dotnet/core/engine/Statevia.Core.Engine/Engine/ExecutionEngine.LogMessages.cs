@@ -57,8 +57,8 @@ public sealed partial class ExecutionEngine
         [LoggerMessage(EventId = 50013, Level = LogLevel.Error, Message = "No transition ExecutionId={ExecutionId} StateName={StateName} Fact={Fact}")]
         public static partial void NoTransition(ILogger logger, string executionId, string stateName, string fact);
 
-        [LoggerMessage(EventId = 50014, Level = LogLevel.Warning, Message = "Node completion handler failed ExecutionId={ExecutionId}")]
-        public static partial void NodeCompletedHandlerFailed(ILogger logger, Exception exception, string executionId);
+        [LoggerMessage(EventId = 50014, Level = LogLevel.Warning, Message = "Checkpoint sink failed ExecutionId={ExecutionId}")]
+        public static partial void CheckpointSinkFailed(ILogger logger, Exception exception, string executionId);
 
         [LoggerMessage(EventId = 50015, Level = LogLevel.Information, Message = "Execution cancel suppressed transition ExecutionId={ExecutionId} DefinitionName={DefinitionName} StateName={StateName} Fact={Fact}")]
         public static partial void ExecutionCancelSuppressedTransition(ILogger logger, string executionId, string definitionName, string stateName, string fact);

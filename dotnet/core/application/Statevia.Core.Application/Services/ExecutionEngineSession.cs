@@ -30,18 +30,22 @@ internal sealed class ExecutionEngineSession(
     /// ミューテーション前に Engine インスタンスを保証する（未ロードなら checkpoint から hydrate）。
     /// </summary>
     /// <remarks>
-    /// 終端投影かつメモリ未ロード、または checkpoint 欠落・不正時は例外。二重 hydrate は 422 相当へ写像する。
+    /// <para>終端投影かつメモリ未ロード、または checkpoint 欠落・不正時は例外。二重 hydrate は 422 相当へ写像する。</para>
+    /// <para>受け付け済みの Cancel（<see cref="ExecutionRow.CancelRequested"/> か <paramref name="cancelBeforeRun"/>）は、
+    /// Restore の後、Run の前に Engine へ渡す。取り消された実行の Action を再発行しないため。このとき Engine は終端で載る。</para>
     /// </remarks>
     /// <param name="executionId">実行 UUID。</param>
     /// <param name="execution">投影行（テナント・定義バージョン・status）。</param>
     /// <param name="ct">キャンセル。</param>
+    /// <param name="cancelBeforeRun">呼び出し元がこれから Cancel を適用するか。新しく載せるときだけ効く。</param>
     /// <exception cref="ArgumentException">終端未ロード、checkpoint 欠落、または二重 hydrate。</exception>
     /// <exception cref="InvalidOperationException">定義バージョン欠落または checkpoint 不正。</exception>
     /// <returns>Engine にランタイムが載ると完了するタスク。</returns>
     public async Task EnsureEngineRuntimeLoadedForMutationAsync(
         Guid executionId,
         ExecutionRow execution,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool cancelBeforeRun = false)
     {
         ArgumentNullException.ThrowIfNull(execution);
         if (engine.GetSnapshot(executionId.ToString()) is not null)
@@ -92,6 +96,9 @@ internal sealed class ExecutionEngineSession(
         try
         {
             engine.Restore(compiled, checkpoint);
+            if (cancelBeforeRun || execution.CancelRequested)
+                await engine.CancelAsync(checkpoint.ExecutionId).ConfigureAwait(false);
+
             engine.Run(checkpoint.ExecutionId);
         }
         catch (InvalidOperationException ex)

@@ -69,7 +69,7 @@ public sealed class ExecutionOwnershipTracker
     /// 所有を持って始めた処理が、このプロセスでまだ同じ所有を持っているかを確かめる。手放していれば例外にする。
     /// </summary>
     /// <remarks>
-    /// 親を Checkpoint から載せ直すと、Fork 展開の通知がもう一度出て、その保存が今の処理の所有を手放すことがある。
+    /// 遅れた Fork 展開の処理の保存などが、今の処理の所有を手放すことがある。
     /// 気付かずに続けると、終端を記録できないまま実行が止まる。例外にすれば、保存済みの Checkpoint から取り直せる。
     /// </remarks>
     /// <param name="executionId">実行 ID。</param>
@@ -100,7 +100,7 @@ public sealed class ExecutionOwnershipTracker
 
     /// <summary>いまの所有で、この Fork の合流を処理していることを控える。</summary>
     /// <remarks>
-    /// 合流のために親を Checkpoint から載せると、Fork 展開の通知がもう一度出る。その待機の保存が、合流を処理している所有を手放さないようにする。
+    /// Fork 展開の処理は遅れることがある。その待機の保存が、合流を処理している所有を手放さないようにする。
     /// 控えは所有と一緒に消える。所有が無ければ何もしない。
     /// </remarks>
     /// <param name="executionId">親の Execution ID。</param>

@@ -68,11 +68,11 @@ internal sealed class ExecutionRecoveryService(
         // Engine を動かす前に控える。動かした後だと、待機の保存で所有を手放した後の値（null）になり得る。
         var graphSource = projection.GetGraphSourceOrNull(executionId);
 
-        // Worker が BeginOwnedSession 済み前提。hydrate 後、完了フロンティア／PendingWaits から継続する。
+        // Worker が BeginOwnedSession 済み前提。載せた後は、発行済みのまま残った Action の再発行と待機から続く。
         await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
 
         var engineId = executionId.ToString();
-        // ImportCheckpoint が起動した継続（Wait 復元または完了フロンティア遷移）が落ち着くのを待つ。
+        // Run が再発行した Action が落ち着くのを待つ。
         await waitEvents.WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
 
         // 断面を取ってからコミットするまでに、待機の保存に追い越されないようにする。

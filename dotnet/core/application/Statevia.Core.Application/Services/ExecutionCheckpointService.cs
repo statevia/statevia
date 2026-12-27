@@ -151,7 +151,7 @@ internal sealed class ExecutionCheckpointService(
         string nodeId,
         CancellationToken ct)
     {
-        // 合流のために親を載せ直すと、Fork 展開の通知がもう一度出る。子はもうそろっているので、待機として保存せず、所有も手放さない。
+        // Fork 展開の処理が遅れ、先に合流が始まることがある。子はもうそろっているので、待機として保存せず、所有も手放さない。
         if (ownership.IsJoining(executionId, nodeId))
         {
             logger.SkipForkExpansionPersistWhileJoining(executionId, nodeId);
@@ -345,8 +345,7 @@ internal sealed class ExecutionCheckpointService(
     /// <c>ExpandFork</c> 完了より先に進みうる。その場合の Unload は decide Wait を失わせる。
     /// </para>
     /// <para>
-    /// 親を checkpoint から復元すると、物理 Fork の元ノードは出辺が無いため完了フロンティアとして再処理され、
-    /// Fork 展開の通知がもう一度出る。この遅れた Persist が Join → 後続 State の途中で Running の断面を書いて
+    /// 復元では Fork 展開の通知は出ないので、対象は最初の展開の処理が遅れたときだけである。この遅れた Persist が Join → 後続 State の途中で Running の断面を書いて
     /// Unload すると、後続の完了（Execution の Completed）が投影されずに失われる。
     /// </para>
     /// <para>

@@ -19,7 +19,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 {
     private sealed class FakeExecutionEngine : IExecutionEngine
     {
-        private Func<string, Task>? _nodeCompletedHandler;
+        private ICheckpointSink? _checkpointSink;
         private Func<string, string, Task>? _suspendHandler;
         private Func<ForkExpansionEvent, Task>? _forkExpansionHandler;
 
@@ -52,9 +52,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public string ExportExecutionGraph(string executionId) =>
             throw new NotSupportedException();
 
-        public void SetNodeCompletedHandler(Func<string, Task>? handler)
+        public void SetCheckpointSink(ICheckpointSink? sink)
         {
-            _nodeCompletedHandler = handler;
+            _checkpointSink = sink;
         }
 
         public void SetSuspendHandler(Func<string, string, Task>? handler)
@@ -104,14 +104,36 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         // ステップ完了・Suspend・Fork 展開の 3 つのハンドラがすべて登録されているか。
         internal bool HasAllHandlers =>
-            _nodeCompletedHandler is not null && _suspendHandler is not null && _forkExpansionHandler is not null;
+            _checkpointSink is not null && _suspendHandler is not null && _forkExpansionHandler is not null;
 
         // 3 つのハンドラのどれかが登録されたまま残っているか。
         internal bool HasAnyHandler =>
-            _nodeCompletedHandler is not null || _suspendHandler is not null || _forkExpansionHandler is not null;
+            _checkpointSink is not null || _suspendHandler is not null || _forkExpansionHandler is not null;
 
         internal Task EmitNodeCompletedAsync(Guid executionId) =>
-            _nodeCompletedHandler?.Invoke(executionId.ToString("D")) ?? Task.CompletedTask;
+            _checkpointSink?.AcceptAsync(CreateCheckpoint(executionId), CancellationToken.None).AsTask() ?? Task.CompletedTask;
+
+        /// <summary>渡し先が使うのは実行 ID だけなので、ほかは空の Checkpoint を作る。</summary>
+        private static ExecutionRuntimeCheckpoint CreateCheckpoint(Guid executionId) =>
+            new()
+            {
+                ExecutionId = executionId.ToString("D"),
+                DefinitionName = "def",
+                ActiveStates = [],
+                StateAttempts = new Dictionary<string, int>(),
+                StateOutputs = new Dictionary<string, System.Text.Json.JsonElement?>(),
+                AppliedPublishClientEventIds = [],
+                AppliedCancelClientEventIds = [],
+                Context = new CheckpointContextData { States = new Dictionary<string, System.Text.Json.JsonElement?>() },
+                Graph = new CheckpointGraphData { Nodes = [], Edges = [] },
+                Join = new CheckpointJoinData
+                {
+                    JoinStateResults = new Dictionary<string, IReadOnlyDictionary<string, CheckpointJoinObserved>>(),
+                    JoinSourceNodeIds = new Dictionary<string, IReadOnlyDictionary<string, string>>(),
+                    StartedJoins = []
+                },
+                PendingWaits = []
+            };
 
         internal Task EmitSuspendAsync(string executionId, string nodeId) =>
             _suspendHandler?.Invoke(executionId, nodeId) ?? Task.CompletedTask;

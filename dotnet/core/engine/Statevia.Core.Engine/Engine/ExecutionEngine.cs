@@ -29,7 +29,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     private readonly string _workerId;
     private readonly ConcurrentDictionary<string, ExecutionInstance> _instances = new();
     private readonly ConcurrentDictionary<string, EventProvider> _eventProviders = new();
-    private Func<string, Task>? _nodeCompletedHandler;
     private Func<string, string, Task>? _suspendHandler;
     private Func<ForkExpansionEvent, Task>? _forkExpansionHandler;
     private ICheckpointSink? _checkpointSink;
@@ -157,8 +156,13 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
+        // 休止・終端の実行は打ち切る Action が無い。Host が手放すたびに打ち切りとして記録しない。
+        var interruptsWork = !instance.CanUnload;
         instance.MarkAborted();
-        _executionLog.LogExecutionAborted(executionId, instance.Definition.Name);
+        if (interruptsWork)
+        {
+            _executionLog.LogExecutionAborted(executionId, instance.Definition.Name);
+        }
     }
 
     private static EventProvider CreateEventProvider(string executionId)
@@ -379,15 +383,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         _instances.TryGetValue(executionId, out var instance) ? instance.Graph.ExportJson() : "{}";
 
     /// <inheritdoc />
-    public void SetNodeCompletedHandler(Func<string, Task>? handler)
-    {
-        _nodeCompletedHandler = handler;
-    }
-
-    /// <summary>
-    /// ステップごとの Checkpoint の渡し先を設定する。null なら、保存を待たずに進む（移行の間は、ノード完了通知ハンドラがあればそれを呼ぶ）。
-    /// </summary>
-    /// <param name="sink">渡し先。</param>
     public void SetCheckpointSink(ICheckpointSink? sink) => _checkpointSink = sink;
 
     /// <inheritdoc />
@@ -559,35 +554,25 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// ステップの Checkpoint を渡し先へ渡す。渡せなければ false を返し、呼び出し元は次の Action を呼ばない。
     /// </summary>
     /// <remarks>
-    /// <see cref="ICheckpointSink"/> を設定していればそれへ渡す。設定していなければ、移行の間だけ、ノード完了通知ハンドラ
-    /// （Host が <see cref="ExportCheckpoint"/> で取り出して保存する）を呼ぶ。どちらも無ければ、待たずに進む。
+    /// <see cref="ICheckpointSink"/> を設定していなければ、待たずに進む。
     /// </remarks>
     private async Task<bool> AcceptCheckpointAsync(string executionId, ExecutionRuntimeCheckpoint checkpoint)
     {
         var sink = _checkpointSink;
-        var handler = _nodeCompletedHandler;
-        if (sink is null && handler is null)
+        if (sink is null)
         {
             return true;
         }
 
         try
         {
-            if (sink is not null)
-            {
-                await sink.AcceptAsync(checkpoint, CancellationToken.None).ConfigureAwait(false);
-            }
-            else if (handler is not null)
-            {
-                await handler(executionId).ConfigureAwait(false);
-            }
-
+            await sink.AcceptAsync(checkpoint, CancellationToken.None).ConfigureAwait(false);
             return true;
         }
 #pragma warning disable CA1031 // 保存できなかったステップは次を呼ばずに残し、失敗はログに残す
         catch (Exception exception)
         {
-            _executionLog.LogWarningNodeCompletedHandlerFailed(exception, executionId);
+            _executionLog.LogWarningCheckpointSinkFailed(exception, executionId);
             return false;
         }
 #pragma warning restore CA1031

@@ -18,7 +18,7 @@ public sealed class ExecutionRuntimeCheckpointTests
         var definition = CreateTwoStepDefinition();
         using var engine1 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
         ExecutionRuntimeCheckpoint? captured = null;
-        engine1.SetNodeCompletedHandler(executionId =>
+        engine1.SetCheckpointSink(new DelegateCheckpointSink(executionId =>
         {
             if (captured is not null)
                 return Task.CompletedTask;
@@ -27,7 +27,7 @@ public sealed class ExecutionRuntimeCheckpointTests
             engine1.Abort(executionId);
             engine1.Unload(executionId);
             return Task.CompletedTask;
-        });
+        }));
 
         var executionId = engine1.Start(definition);
         await WaitUntilAsync(() => captured is not null);
@@ -95,11 +95,11 @@ public sealed class ExecutionRuntimeCheckpointTests
         await WaitUntilAsync(() => engine.ExportCheckpoint(executionId)?.PendingWaits.Count == 1);
 
         var completedAfterPark = 0;
-        engine.SetNodeCompletedHandler(_ =>
+        engine.SetCheckpointSink(new DelegateCheckpointSink(_ =>
         {
             Interlocked.Increment(ref completedAfterPark);
             return Task.CompletedTask;
-        });
+        }));
 
         // Act
         Assert.True(engine.Unload(executionId));
