@@ -293,6 +293,139 @@ public sealed class NestedInputMapDefinitionLoadTests
         Assert.Equal("$100", literal[0]);
     }
 
+    /// <summary>展開後の論理キーが上限ちょうどの長さなら、トップレベルでもネスト map でも受理する。</summary>
+    [Fact]
+    public void Load_InputKeyAtMaxLength_Loads()
+    {
+        // Arrange
+        var topLevelKey = new string('t', WorkflowDefinitionLoaderBase.MaxInputKeyLength);
+        var childKey = new string('c', WorkflowDefinitionLoaderBase.MaxInputKeyLength - "body.".Length);
+        var yaml = CreateYaml($"    input: {{{topLevelKey}: a, body: {{{childKey}: b}}}}");
+
+        // Act
+        var values = LoadInputValues(yaml);
+
+        // Assert
+        Assert.Equal("a", values[topLevelKey].Literal);
+        Assert.Equal("b", values[$"body.{childKey}"].Literal);
+    }
+
+    /// <summary>トップレベルのキーが上限を 1 文字でも超えると拒否し、メッセージにキーの全文を入れない。</summary>
+    [Fact]
+    public void Load_TopLevelInputKeyOverMaxLength_ThrowsWithoutFullKey()
+    {
+        // Arrange
+        var key = new string('t', WorkflowDefinitionLoaderBase.MaxInputKeyLength + 1);
+        var yaml = CreateYaml($"    input: {{{key}: a}}");
+
+        // Act
+        var ex = Assert.Throws<ArgumentException>(() => new StateWorkflowDefinitionLoader().Load(yaml));
+
+        // Assert
+        Assert.Contains("is too long (maximum length is 256 characters).", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(key, ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>子キーを連結した長さが上限を 1 文字でも超えると拒否し、メッセージに子キーの全文を入れない。</summary>
+    [Fact]
+    public void Load_JoinedInputKeyOverMaxLength_ThrowsWithoutFullKey()
+    {
+        // Arrange
+        var childKey = new string('c', WorkflowDefinitionLoaderBase.MaxInputKeyLength - "body.".Length + 1);
+        var yaml = CreateYaml($"    input: {{body: {{{childKey}: b}}}}");
+
+        // Act
+        var ex = Assert.Throws<ArgumentException>(() => new StateWorkflowDefinitionLoader().Load(yaml));
+
+        // Assert
+        Assert.Contains("input key 'body' contains a child key", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("maximum length is 256 characters", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(childKey, ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>配列の中の長いキーは受理するが、その下のパス式を拒否するメッセージには全文を入れない。</summary>
+    [Fact]
+    public void Load_PathExpressionUnderLongKeyInsideArray_ThrowsWithoutFullKey()
+    {
+        // Arrange
+        var key = new string('k', 1_000);
+        var yaml = CreateYaml($"    input: {{items: [{{? {key} : [$.input.a]}}]}}");
+
+        // Act
+        var ex = Assert.Throws<ArgumentException>(() => new StateWorkflowDefinitionLoader().Load(yaml));
+
+        // Assert
+        Assert.Contains("path expressions are not allowed inside arrays.", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(key, ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>長いキーの下に多数の子を並べても、ドットだけの長いキーを書いても、少ない割り当てで拒否する。</summary>
+    /// <remarks>時間は環境で揺れるので、割り当て量で確かめる。上限が無いと、どちらも 700MB を超える。</remarks>
+    /// <param name="input">input の YAML（フロー形式）。</param>
+    [Theory]
+    [MemberData(nameof(OversizedKeyInputs))]
+    public void Load_OversizedInputKey_ThrowsWithSmallAllocation(string input)
+    {
+        // Arrange
+        var yaml = CreateYaml($"    input: {input}");
+
+        // Act
+        var (ex, allocatedBytes) = MeasureAllocation(() =>
+            Record.Exception(() => new StateWorkflowDefinitionLoader().Load(yaml)));
+
+        // Assert
+        Assert.IsType<ArgumentException>(ex);
+        Assert.InRange(allocatedBytes, 0, MaxLoadAllocatedBytes);
+    }
+
+    /// <summary>上限内のキーや、上限の無い配列の中のキーでも、子の数だけ親をたどり直したりキーを複製したりしない。</summary>
+    /// <param name="input">input の YAML（フロー形式）。</param>
+    [Theory]
+    [MemberData(nameof(ManyChildrenInputs))]
+    public void Load_ManyChildrenUnderLongKey_LoadsWithSmallAllocation(string input)
+    {
+        // Arrange
+        var yaml = CreateYaml($"    input: {input}");
+
+        // Act
+        var (values, allocatedBytes) = MeasureAllocation(() => LoadInputValues(yaml));
+
+        // Assert
+        Assert.NotEmpty(values);
+        Assert.InRange(allocatedBytes, 0, MaxLoadAllocatedBytes);
+    }
+
+    /// <summary>拒否するべき input。長いキーの下の 2,000 個の子と、ドットが 20,000 個のキー。</summary>
+    public static TheoryData<string> OversizedKeyInputs => new()
+    {
+        $"{{? {new string('k', 120_000)} : {{{ChildEntries(2_000)}}}}}",
+        $"{{? {string.Concat(Enumerable.Repeat("a.", 20_000))} : x}}",
+    };
+
+    /// <summary>受理するべき input。ドットの多い上限近くのキーの下の子と、配列の中の長いキーの下の要素。</summary>
+    public static TheoryData<string> ManyChildrenInputs => new()
+    {
+        $"{{{string.Concat(Enumerable.Repeat("a.", 124))}a: {{{ChildEntries(8_000)}}}}}",
+        $"{{items: [{{? {new string('k', 120_000)} : [{string.Join(',', Enumerable.Repeat('x', 2_000))}]}}]}}",
+    };
+
+    /// <summary>1 回の読み込みで許す割り当ての上限（64MB）。数千個の子を持つ YAML を読む分より大きく、直す前の量より小さい。</summary>
+    private const long MaxLoadAllocatedBytes = 64L * 1024 * 1024;
+
+    /// <summary><c>c0: x, c1: x, …</c> の形の子を並べる。</summary>
+    /// <param name="count">子の数。</param>
+    private static string ChildEntries(int count) =>
+        string.Join(", ", Enumerable.Range(0, count).Select(index => $"c{index}: x"));
+
+    /// <summary>処理の結果と、処理がこのスレッドで割り当てたバイト数を返す。</summary>
+    /// <param name="action">測る処理。</param>
+    private static (T Result, long AllocatedBytes) MeasureAllocation<T>(Func<T> action)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = action();
+        return (result, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     /// <summary>YAML を読み込み、状態 A の input values を返す。</summary>
     /// <param name="yaml">定義 YAML。</param>
     private static IReadOnlyDictionary<string, StateInputValueDefinition> LoadInputValues(string yaml)
