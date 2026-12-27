@@ -78,6 +78,8 @@ export type DefinitionEditorFeatureUiText = {
       rootObjectRequired: () => string;
       /** nodes が配列でないときのメッセージを返す。 */
       nodesArrayRequired: () => string;
+      /** YAML がエイリアス（`*name`）を含むときのメッセージを返す。 */
+      aliasNotSupported: () => string;
       /** nodes が空のときのメッセージを返す。 */
       nodesRequired: () => string;
       /** node.name が無いときのメッセージを返す。 */

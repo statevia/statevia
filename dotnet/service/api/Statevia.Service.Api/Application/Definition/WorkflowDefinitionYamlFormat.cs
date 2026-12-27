@@ -1,6 +1,5 @@
 using System.Collections;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
+using Statevia.Core.Engine.Definition;
 
 namespace Statevia.Service.Api.Application.Definition;
 
@@ -20,7 +19,7 @@ internal static class WorkflowDefinitionYamlFormat
     /// <summary>
     /// ルートをパースし形式を返す。
     /// </summary>
-    /// <exception cref="ArgumentException">nodes と states が併存、または nodes が配列でない等。</exception>
+    /// <exception cref="ArgumentException">YAML として読めない、エイリアスを含む、nodes と states が併存、または nodes が配列でない等。</exception>
     /// <param name="content">定義のテキスト。</param>
     /// <returns>形式。本文が空なら states 形式。</returns>
     public static WorkflowDefinitionYamlFormatKind Analyze(string content)
@@ -31,17 +30,12 @@ internal static class WorkflowDefinitionYamlFormat
             return WorkflowDefinitionYamlFormatKind.States;
         }
 
-        var deserializer = new DeserializerBuilder()
-            .WithNamingConvention(CamelCaseNamingConvention.Instance)
-            .IgnoreUnmatchedProperties()
-            .Build();
-
         object? raw;
         try
         {
-            raw = deserializer.Deserialize<object>(new StringReader(content));
+            raw = DefinitionYamlDeserializer.Deserialize(content);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not ArgumentException)
         {
             throw new ArgumentException("Invalid YAML/JSON for workflow definition.", ex);
         }

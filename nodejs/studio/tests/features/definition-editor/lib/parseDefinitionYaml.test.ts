@@ -4,10 +4,23 @@ import { serializeDefinitionYaml } from "@/features/definition-editor/lib/serial
 
 const parseOpts = {
   rootObjectRequired: () => "root",
-  nodesArrayRequired: () => "nodes"
+  nodesArrayRequired: () => "nodes",
+  aliasNotSupported: () => "alias"
 };
 
 describe("parseDefinitionYaml / serializeDefinitionYaml（ローダー整合）", () => {
+  it("自分自身を指すエイリアスを含む YAML は診断を返す", () => {
+    // Arrange
+    const yaml = "version: 1\nnodes:\n  - name: a\n    type: action\n    input: &a { k: *a }\n";
+
+    // Act
+    const result = parseDefinitionYaml(yaml, parseOpts);
+
+    // Assert
+    expect(result.document).toBeNull();
+    expect(result.diagnostics).toEqual(["alias"]);
+  });
+
   it("action の input を文字列で保持し、往復できる", () => {
     const yaml = `version: 1
 workflow:

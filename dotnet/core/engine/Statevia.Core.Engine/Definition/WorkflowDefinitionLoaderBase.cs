@@ -1,8 +1,6 @@
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition.Validation;
 using System.Collections;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 namespace Statevia.Core.Engine.Definition;
 
@@ -12,34 +10,21 @@ namespace Statevia.Core.Engine.Definition;
 /// </summary>
 public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
 {
-    private readonly IDeserializer _deserializer;
+    private readonly bool _preserveScalarTypes;
 
     /// <summary>
-    /// デシリアライザを構築する。
+    /// 読み込み方を決めて初期化する。
     /// </summary>
     /// <param name="useScalarPreservingNodeTypeResolver">
     /// <see langword="true"/> のとき、スカラー型を保持するノード型リゾルバを有効にする。
     /// </param>
-    protected WorkflowDefinitionLoaderBase(bool useScalarPreservingNodeTypeResolver = false)
-    {
-        var builder = new DeserializerBuilder()
-            .WithNamingConvention(CamelCaseNamingConvention.Instance)
-            .IgnoreUnmatchedProperties();
-
-        if (useScalarPreservingNodeTypeResolver)
-        {
-            builder = builder.WithNodeTypeResolver(new ScalarPreservingNodeTypeResolver());
-        }
-
-        _deserializer = builder.Build();
-    }
+    protected WorkflowDefinitionLoaderBase(bool useScalarPreservingNodeTypeResolver = false) =>
+        _preserveScalarTypes = useScalarPreservingNodeTypeResolver;
 
     /// <inheritdoc />
     public WorkflowDefinition Load(string content)
     {
-        ArgumentNullException.ThrowIfNull(content);
-
-        var raw = _deserializer.Deserialize<object>(new StringReader(content))
+        var raw = DefinitionYamlDeserializer.Deserialize(content, _preserveScalarTypes)
             ?? throw new InvalidOperationException("Invalid YAML/JSON");
         var root = ToStringDict(raw);
         return BuildDefinition(root);

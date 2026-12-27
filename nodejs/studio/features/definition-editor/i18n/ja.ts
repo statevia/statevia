@@ -62,6 +62,7 @@ export const definitionEditorUiTextJa: DefinitionEditorFeatureUiText = {
       closeDialog: "閉じる",
       rootObjectRequired: () => "YAML ルートはオブジェクトである必要があります。",
       nodesArrayRequired: () => "nodes は配列で指定してください。",
+      aliasNotSupported: () => "YAML のエイリアス（*name）は使えません。値をそのまま書いてください。",
       nodesRequired: () => "nodes は1件以上必要です。",
       nodeNameRequired: () => "node.name は必須です。",
       duplicateNodeName: (nodeName: string) => `重複 node.name: '${nodeName}'`,

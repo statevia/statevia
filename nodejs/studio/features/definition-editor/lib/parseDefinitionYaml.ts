@@ -1,4 +1,5 @@
-import { parseDocument } from "yaml";
+import { parseDocument, visit } from "yaml";
+import type { Document } from "yaml";
 import { NODE_TYPES } from "./types";
 import type {
   DefinitionGraphActionRetry,
@@ -21,6 +22,7 @@ export type ParseDefinitionYamlMessageOptions = Pick<
   DefinitionEditorGraphUiText,
   | "rootObjectRequired"
   | "nodesArrayRequired"
+  | "aliasNotSupported"
 >;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -346,9 +348,22 @@ function buildDocumentMeta(root: Record<string, unknown>): DefinitionGraphMeta |
   return Object.keys(mergedLayout).length > 0 ? { layout: mergedLayout } : undefined;
 }
 
+/** エイリアス（`*name`）を含むか。自分自身を指すと循環したオブジェクトになるため、`toJS()` の前に調べる。 */
+function hasAlias(parsed: Document.Parsed): boolean {
+  let found = false;
+  visit(parsed, {
+    Alias: () => {
+      found = true;
+      return visit.BREAK;
+    }
+  });
+  return found;
+}
+
 /**
  * YAML テキストを DefinitionGraphDocument へ変換する。
  * ここでは構文・基本形のみを扱い、ドメイン整合性検証は呼び出し側で行う。
+ * エイリアスを含む YAML は、サーバーと同じく受け付けない。
  */
 export function parseDefinitionYaml(
   yamlText: string,
@@ -359,6 +374,12 @@ export function parseDefinitionYaml(
     return {
       document: null,
       diagnostics: parsed.errors.map((error) => error.message)
+    };
+  }
+  if (hasAlias(parsed)) {
+    return {
+      document: null,
+      diagnostics: [options.aliasNotSupported()]
     };
   }
   const root = parsed.toJS() as unknown;

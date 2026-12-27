@@ -354,9 +354,14 @@ export function useDefinitionEditorPage({
   const parseYamlMessageOptions = useMemo<ParseDefinitionYamlMessageOptions>(
     () => ({
       rootObjectRequired: uiText.definitionEditor.graph.rootObjectRequired,
-      nodesArrayRequired: uiText.definitionEditor.graph.nodesArrayRequired
+      nodesArrayRequired: uiText.definitionEditor.graph.nodesArrayRequired,
+      aliasNotSupported: uiText.definitionEditor.graph.aliasNotSupported
     }),
-    [uiText.definitionEditor.graph.nodesArrayRequired, uiText.definitionEditor.graph.rootObjectRequired]
+    [
+      uiText.definitionEditor.graph.aliasNotSupported,
+      uiText.definitionEditor.graph.nodesArrayRequired,
+      uiText.definitionEditor.graph.rootObjectRequired
+    ]
   );
   const isCreateMode = !definitionId;
   const [loadingMeta, setLoadingMeta] = useState(!isCreateMode);

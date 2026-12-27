@@ -65,6 +65,7 @@ export const definitionEditorUiTextEn: DefinitionEditorFeatureUiText = {
       closeDialog: "Close",
       rootObjectRequired: () => "YAML root must be an object.",
       nodesArrayRequired: () => "nodes must be an array.",
+      aliasNotSupported: () => "YAML aliases (*name) are not supported. Write the value directly.",
       nodesRequired: () => "nodes requires at least one item.",
       nodeNameRequired: () => "node.name is required.",
       duplicateNodeName: (nodeName: string) => `Duplicate node.name: '${nodeName}'`,
