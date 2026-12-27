@@ -78,8 +78,10 @@ export type DefinitionEditorFeatureUiText = {
       rootObjectRequired: () => string;
       /** nodes が配列でないときのメッセージを返す。 */
       nodesArrayRequired: () => string;
-      /** YAML がエイリアス（`*name`）を含むときのメッセージを返す。 */
-      aliasNotSupported: () => string;
+      /** YAML がエイリアス（`*name`）を含むときのメッセージを、その行番号（1 始まり）を入れて返す。 */
+      aliasNotSupported: (line: number) => string;
+      /** ネストが深すぎるときのメッセージを、超えた行番号（1 始まり）と上限の段数を入れて返す。 */
+      nestedTooDeeply: (line: number, maxDepth: number) => string;
       /** nodes が空のときのメッセージを返す。 */
       nodesRequired: () => string;
       /** node.name が無いときのメッセージを返す。 */

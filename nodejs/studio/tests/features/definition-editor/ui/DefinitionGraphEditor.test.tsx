@@ -23,7 +23,8 @@ import { apiGet } from "@/shared/api";
 const parseOpts = {
   rootObjectRequired: () => "root",
   nodesArrayRequired: () => "nodes",
-  aliasNotSupported: () => "alias"
+  aliasNotSupported: () => "alias",
+  nestedTooDeeply: () => "nested"
 };
 
 /**
