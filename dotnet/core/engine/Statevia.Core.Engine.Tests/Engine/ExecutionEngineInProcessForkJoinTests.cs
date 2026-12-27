@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.Definition.Validation;
 using Statevia.Core.Engine.Engine;
 using Statevia.Core.Engine.Execution;
 using Statevia.Core.Engine.FSM;
@@ -302,13 +303,13 @@ public sealed class ExecutionEngineInProcessForkJoinTests
     }
 
     /// <summary>定義に書ける上限の深さの値を枝の output に持っていても、枝が Wait で止まっている間の checkpoint を JSON に書ける。</summary>
-    /// <remarks>枝の範囲は値を最も深く包むので、<see cref="WorkflowDefinitionLoaderBase.MaxInputDepth"/> の余裕をここで確かめる。</remarks>
+    /// <remarks>枝の範囲は値を最も深く包むので、<see cref="Level1Validator.MaxInputDepth"/> の余裕をここで確かめる。</remarks>
     [Fact]
     public async Task ExportCheckpoint_BranchOutputAtMaxInputDepth_SerializesToJson()
     {
         // Arrange
         var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        var deepValue = Enumerable.Range(0, WorkflowDefinitionLoaderBase.MaxInputDepth)
+        var deepValue = Enumerable.Range(0, Level1Validator.MaxInputDepth)
             .Aggregate((object?)"deep-leaf", (inner, _) => new Dictionary<string, object?> { ["a"] = inner });
         var def = TwoBranchDefinition(captured, afterInput: new() { ["a"] = "$.states.WaitA.output" })
             .State("A1", _ => deepValue, next: "WaitA")

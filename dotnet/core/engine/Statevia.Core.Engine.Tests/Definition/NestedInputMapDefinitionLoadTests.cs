@@ -1,4 +1,5 @@
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.Definition.Validation;
 using Statevia.Core.Engine.Engine;
 using Statevia.Core.Engine.ExecutionGraphs;
 using System.Collections;
@@ -345,36 +346,37 @@ public sealed class NestedInputMapDefinitionLoadTests
         Assert.DoesNotContain(childKey, ex.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>キーの段数と値の段数の合計が上限ちょうどの input は、書き方によらず受理する。</summary>
+    /// <summary>キーの段数と値の段数の合計が上限ちょうどの input は、書き方によらず検証を通る。</summary>
     /// <param name="input">input の YAML（フロー形式）。</param>
     [Theory]
     [MemberData(nameof(InputsAtMaxDepth))]
-    public void Load_InputAtMaxDepth_Loads(string input)
+    public void Validate_InputAtMaxDepth_IsValid(string input)
     {
         // Arrange
         var yaml = CreateYaml($"    input: {input}");
 
         // Act
-        var values = LoadInputValues(yaml);
+        var result = Level1Validator.Validate(new StateWorkflowDefinitionLoader().Load(yaml));
 
         // Assert
-        Assert.Single(values);
+        Assert.Empty(result.Errors);
     }
 
-    /// <summary>キーの段数と値の段数の合計が上限を 1 段でも超える input は、書き方によらず拒否する。</summary>
+    /// <summary>キーの段数と値の段数の合計が上限を 1 段でも超える input は、書き方によらず、読み込めるが検証でエラーになる。</summary>
     /// <param name="input">input の YAML（フロー形式）。</param>
     [Theory]
     [MemberData(nameof(InputsOverMaxDepth))]
-    public void Load_InputOverMaxDepth_Throws(string input)
+    public void Validate_InputOverMaxDepth_ReturnsError(string input)
     {
         // Arrange
         var yaml = CreateYaml($"    input: {input}");
 
         // Act
-        var ex = Assert.Throws<ArgumentException>(() => new StateWorkflowDefinitionLoader().Load(yaml));
+        var result = Level1Validator.Validate(new StateWorkflowDefinitionLoader().Load(yaml));
 
         // Assert
-        Assert.Contains("is nested too deeply (maximum depth is 50", ex.Message, StringComparison.Ordinal);
+        var error = Assert.Single(result.Errors);
+        Assert.Contains("is nested too deeply for state 'A' (maximum depth is 50", error, StringComparison.Ordinal);
     }
 
     /// <summary>上限ちょうどの深さの input は、Join の input として枝の名前で包まれても、実行グラフを JSON に書ける。</summary>
@@ -382,7 +384,7 @@ public sealed class NestedInputMapDefinitionLoadTests
     public void ExportJson_InputAtMaxDepthInsideNestedJoins_Succeeds()
     {
         // Arrange
-        var values = LoadInputValues(CreateYaml($"    input: {{{DottedKey(WorkflowDefinitionLoaderBase.MaxInputDepth)}: x}}"));
+        var values = LoadInputValues(CreateYaml($"    input: {{{DottedKey(Level1Validator.MaxInputDepth)}: x}}"));
         var input = StateInputEvaluator.Apply(
             new StateInputDefinition { Values = values },
             WorkflowExecutionContext.Create(null),
@@ -400,10 +402,10 @@ public sealed class NestedInputMapDefinitionLoadTests
     }
 
     /// <summary>深さが上限ちょうどの input。順に、ドットキー、ドットキーとネスト map、ドットキーと配列、空の区切りを含むキー。</summary>
-    public static TheoryData<string> InputsAtMaxDepth => CreateInputsOfDepth(WorkflowDefinitionLoaderBase.MaxInputDepth);
+    public static TheoryData<string> InputsAtMaxDepth => CreateInputsOfDepth(Level1Validator.MaxInputDepth);
 
     /// <summary>深さが上限を 1 段超える input。書き方は <see cref="InputsAtMaxDepth"/> と同じ。</summary>
-    public static TheoryData<string> InputsOverMaxDepth => CreateInputsOfDepth(WorkflowDefinitionLoaderBase.MaxInputDepth + 1);
+    public static TheoryData<string> InputsOverMaxDepth => CreateInputsOfDepth(Level1Validator.MaxInputDepth + 1);
 
     /// <summary>指定した深さの input を、書き方を変えて並べる。</summary>
     /// <param name="depth">input の深さ。</param>
@@ -481,7 +483,7 @@ public sealed class NestedInputMapDefinitionLoadTests
     /// <summary>受理するべき input。ドットの多い上限近くのキーの下の子と、配列の中の長いキーの下の要素。</summary>
     public static TheoryData<string> ManyChildrenInputs => new()
     {
-        $"{{{string.Concat(Enumerable.Repeat("aaaa.", 48))}a: {{{ChildEntries(8_000)}}}}}",
+        $"{{{string.Concat(Enumerable.Repeat("a.", 124))}a: {{{ChildEntries(8_000)}}}}}",
         $"{{items: [{{? {new string('k', 120_000)} : [{string.Join(',', Enumerable.Repeat('x', 2_000))}]}}]}}",
     };
 

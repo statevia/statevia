@@ -354,7 +354,7 @@ public sealed class DefinitionsValidateApiIntegrationTests : IClassFixture<Secur
         Assert.Equal(
             "VALIDATION_ERROR",
             document.RootElement.GetProperty("error").GetProperty("code").GetString());
-        Assert.Contains("is nested too deeply (maximum depth is 50", body, StringComparison.Ordinal);
+        Assert.Contains("(maximum depth is 50", body, StringComparison.Ordinal);
     }
 
     private async Task<HttpClient> CreateWriterClientAsync(string loginIdentifier)
