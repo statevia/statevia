@@ -195,6 +195,32 @@ public sealed class DefinitionsValidateApiIntegrationTests : IClassFixture<Secur
         Assert.Contains("aliases are not supported", body, StringComparison.Ordinal);
     }
 
+    /// <summary>input の論理キーが長すぎる yaml は 422 VALIDATION_ERROR になり、応答にキーの全文を載せない。</summary>
+    [Fact]
+    public async Task PostValidate_YamlWithOversizedInputKey_ReturnsValidationErrorWithoutFullKey()
+    {
+        // Arrange
+        using var client = await CreateWriterClientAsync("validate-yaml-input-key@example.com");
+        var key = new string('k', 120_000);
+        var children = string.Join(", ", Enumerable.Range(0, 2_000).Select(index => $"c{index}: x"));
+        var yaml = StatesYaml.Replace("    on:", $"    input: {{? {key} : {{{children}}}}}\n    on:", StringComparison.Ordinal);
+
+        // Act
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/v1/definitions/validate", UriKind.Relative),
+            new { yaml });
+
+        // Assert
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        Assert.Equal(
+            "VALIDATION_ERROR",
+            document.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("is too long (maximum length is 256 characters)", body, StringComparison.Ordinal);
+        Assert.InRange(body.Length, 0, 1_000);
+    }
+
     private async Task<HttpClient> CreateWriterClientAsync(string loginIdentifier)
     {
         var principalId = await _factory.SeedUserWithPermissionsAsync(
