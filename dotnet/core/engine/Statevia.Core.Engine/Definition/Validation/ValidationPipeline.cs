@@ -2,7 +2,7 @@ namespace Statevia.Core.Engine.Definition.Validation;
 
 /// <summary>
 /// <see cref="IValidationRule"/> 列をフェーズ順・Weight 順に実行する。
-/// Structural / Reachability 失敗時は後続フェーズをスキップする。ForkRegion はフェーズ内全件収集。
+/// Structural / Reachability 失敗時は後続フェーズをスキップする。フェーズ内は <see cref="DefinitionValidator.MaxIssues"/> 件まで集める。
 /// </summary>
 internal static class ValidationPipeline
 {
@@ -19,29 +19,28 @@ internal static class ValidationPipeline
     {
         ArgumentNullException.ThrowIfNull(definition);
         var context = new DefinitionValidationContext(definition);
-        var issues = new List<ValidationIssue>();
+        var issues = new BoundedErrorCollection<ValidationIssue>(DefinitionValidator.MaxIssues);
         var phases = onlyPhase is { } single
             ? [single]
             : new[] { ValidationPhase.Structural, ValidationPhase.Reachability, ValidationPhase.ForkRegion };
 
         foreach (var phase in phases)
         {
-            var phaseIssues = new List<ValidationIssue>();
-            foreach (var rule in RulesFor(phase))
+            foreach (var rule in RulesFor(phase).TakeWhile(_ => !issues.IsTruncated))
             {
-                rule.Validate(definition, context, phaseIssues);
+                rule.Validate(definition, context, issues);
             }
 
-            issues.AddRange(phaseIssues);
-            if (onlyPhase is null
-                && phase != ValidationPhase.ForkRegion
-                && phaseIssues.Count > 0)
+            // 前のフェーズに指摘があればここへ来ないので、溜まっている指摘はこのフェーズのもの。
+            if (onlyPhase is null && issues.Count > 0)
             {
                 break;
             }
         }
 
-        return new ValidationResult(issues);
+        return new ValidationResult(issues.IsTruncated
+            ? [.. issues, DefinitionValidator.TruncationNotice]
+            : issues.ToArray());
     }
 
     private static IEnumerable<IValidationRule> RulesFor(ValidationPhase phase) =>

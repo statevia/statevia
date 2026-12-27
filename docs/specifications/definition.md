@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.23 |
+| Version | 1.5.24 |
 | 更新日 | 2026-12-27 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
@@ -23,11 +23,14 @@
 - **MUST**: YAML のエイリアス（`*name`）は使えない。含む定義は拒否する（422）。参照されないアンカー（`&name`）だけなら受け付ける。
 - **MUST**: マップと配列のネストは 50 段まで（ルートのマップを 1 段目と数える）。超える定義は拒否する（422）。
 - **MUST**: `input` の論理キーは、ネスト map をドットキーへ展開した後の長さで 256 文字まで（ドットを含む）。超える定義は拒否する（422、§1.6.1）。
+- **MUST**: 状態名・ノード名と、`on` のキーは 256 文字まで。超える定義は拒否する（422、§4）。
 - **SHOULD**: 定義は states 形式で記述し、nodes 形式は UI 編集後に正規化する。
 - **禁止**: 実行中に定義版を上書きすること（新版は append のみ）。詳細は [data-integration.md](data-integration.md)。
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.24（2026-12-27）**: 状態名・ノード名と `on` のキーを 256 文字までにし、1 回の検証で返すエラーを 100 件までにする。エラーは 1 件ごとに名前を複製するので、サイズの上限内の小さな定義でも API のメモリを使い切れるのを防ぐため（§4）。
 
 **Version 1.5.23（2026-12-27）**: `input` の論理キーを 256 文字までにする。長いキーの下に多くの子を並べた定義や、ドットを多く含むキーの定義で、サイズの上限内でも API のメモリと時間を使い切れるのを防ぐため（§1.6.1）。
 
@@ -887,10 +890,13 @@ Nodes 形式は、実行前に **states 形式の CompiledWorkflowDefinition に
 
 エンジンが States 形式に対して行う検証。`DefinitionValidator` はフェーズ順に実行し、各ルールが安定 `code`（`RuleId`）を持つ。HTTP 422 の details はルール単位の `code` を載せる。
 
+**エラーの件数の上限**: 1 回の検証で返すエラーは **100 件**まで。超えると収集を打ち切り、一覧の末尾に `code` が `Validation.TooManyErrors` の 1 件を足して、省いたエラーがあることを知らせる。示されたエラーを直してから、もう一度検証する。Action の input schema の検証（§1.1.2）も同じ上限で、すべての状態を合わせて数える。
+
 **Structural（旧 LEVEL 1）**
 
 - 構文・参照整合性
 - 自己遷移の禁止
+- 状態名・ノード名と `on` のキーは 256 文字まで（実行開始の HTTP `initialState` と同じ上限）。超える名前があれば、名前の先頭だけを示したエラーを返し、残りの検査はしない。上限を入れる前に保存した版が超えていても、その版の実行の開始と再開はできる。新しい版を公開するときに名前を短くする
 - 失敗時は Reachability / ForkRegion を実行しない
 
 **Reachability（旧 LEVEL 2）**
@@ -904,7 +910,7 @@ Nodes 形式は、実行前に **states 形式の CompiledWorkflowDefinition に
 - 枝＝単一 Definition（侵入・脱出・兄弟横断・ネスト横断）
 - Join 供給（`next` / `wait.events` / `wait.subscribe[].next` / `edges` の 1 経路。`error` は供給に数えない）
 - 禁止パターン（他枝 `$.states`、領域外 `wait.events` / `wait.subscribe[].next`）
-- フェーズ内は **Weight 昇順**のうえ **全件収集**
+- フェーズ内は **Weight 昇順**に、上限の件数まで集める
 
 Nodes 形式は変換後の states に対して同じ検証を適用する。Loader の Join 照合も同じ供給定義（`JoinSupply`）を使う。
 
