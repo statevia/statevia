@@ -21,9 +21,6 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// </remarks>
     public const int MaxInputKeyLength = 256;
 
-    /// <summary>長いキーをエラーメッセージに示すときに残す、先頭の文字数。長いキーの全文を応答やログに載せないため。</summary>
-    private const int InputKeyPreviewLength = 64;
-
     private readonly bool _preserveScalarTypes;
 
     /// <summary>
@@ -209,7 +206,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         return parentKey.Length + 1 + childKey.Length > MaxInputKeyLength
             ? throw new ArgumentException(Format(
                 ownerLabel,
-                $"input key '{Preview(parentKey)}' contains a child key '{Preview(childKey)}' that makes the key too long (maximum length is {MaxInputKeyLength} characters)."))
+                $"input key '{ErrorMessagePreview.Of(parentKey)}' contains a child key '{ErrorMessagePreview.Of(childKey)}' that makes the key too long (maximum length is {MaxInputKeyLength} characters)."))
             : $"{parentKey}.{childKey}";
     }
 
@@ -222,12 +219,8 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         key.Length > MaxInputKeyLength
             ? throw new ArgumentException(Format(
                 ownerLabel,
-                $"input key '{Preview(key)}' is too long (maximum length is {MaxInputKeyLength} characters)."))
+                $"input key '{ErrorMessagePreview.Of(key)}' is too long (maximum length is {MaxInputKeyLength} characters)."))
             : key;
-
-    /// <summary>長いキーを、エラーメッセージに載せられる長さへ切り詰める。</summary>
-    private static string Preview(string key) =>
-        key.Length > InputKeyPreviewLength ? $"{key[..InputKeyPreviewLength]}..." : key;
 
     /// <summary>
     /// 配列の input 値を literal にする。配列の中のパス式は評価できないため拒否する。
@@ -261,7 +254,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         {
             string text => IsPathExpression(text) ? string.Empty : null,
             IDictionary map => ToStringDict(map)
-                .Select(child => FindPathExpressionInArray(child.Value) is { } rest ? $".{Preview(child.Key)}{rest}" : null)
+                .Select(child => FindPathExpressionInArray(child.Value) is { } rest ? $".{ErrorMessagePreview.Of(child.Key)}{rest}" : null)
                 .FirstOrDefault(found => found is not null),
             IEnumerable sequence => sequence.Cast<object?>()
                 .Select((item, index) => FindPathExpressionInArray(item) is { } rest ? $"[{index}]{rest}" : null)

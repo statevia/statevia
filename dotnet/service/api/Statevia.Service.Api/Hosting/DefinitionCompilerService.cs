@@ -183,6 +183,11 @@ internal sealed class DefinitionCompilerService : IDefinitionCompilerService
         return _actionCatalog.TryGetRegistration(moduleId, version, actionName, out registration);
     }
 
+    /// <summary>各状態の input を、束縛した Action の input schema に照合する。</summary>
+    /// <remarks>エラーは <see cref="DefinitionValidator.MaxIssues"/> 件まで集める。超えたら残りの状態を調べずに打ち切る。</remarks>
+    /// <param name="def">検証対象の定義。</param>
+    /// <param name="bindings">状態名 → Action の束縛。</param>
+    /// <exception cref="ActionInputSchemaValidationException">schema に合わない input があるとき。</exception>
     private void ValidateActionInputs(
         WorkflowDefinition def,
         IReadOnlyDictionary<string, Statevia.Core.Engine.Definition.StateActionBinding> bindings)
@@ -190,6 +195,11 @@ internal sealed class DefinitionCompilerService : IDefinitionCompilerService
         var errors = new List<ActionInputValidationError>();
         foreach (var (stateName, binding) in bindings)
         {
+            if (errors.Count > DefinitionValidator.MaxIssues)
+            {
+                break;
+            }
+
             if (!def.States.TryGetValue(stateName, out var state))
             {
                 continue;
@@ -211,7 +221,9 @@ internal sealed class DefinitionCompilerService : IDefinitionCompilerService
 
         if (errors.Count > 0)
         {
-            throw new ActionInputSchemaValidationException(errors);
+            throw new ActionInputSchemaValidationException(
+                errors.Take(DefinitionValidator.MaxIssues).ToArray(),
+                isTruncated: errors.Count > DefinitionValidator.MaxIssues);
         }
     }
 

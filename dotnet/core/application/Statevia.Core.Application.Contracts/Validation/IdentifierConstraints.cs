@@ -15,8 +15,16 @@ public static class IdentifierConstraints
     /// <summary>イベント名・resumeKey の最大長。Studio 現行イベント名と一致させるため 64。</summary>
     public const int EventNameMaxLength = 64;
 
-    /// <summary>topic / 非空 key / HTTP initialState の最大長。ingress 現行 StringLength と一致させるため 256。</summary>
+    /// <summary>topic / 非空 key の最大長。ingress 現行 StringLength と一致させるため 256。</summary>
     public const int TopicMaxLength = 256;
+
+    /// <summary>定義の状態名・ノード名と、実行開始の HTTP initialState の最大長（256 文字）。</summary>
+    /// <remarks>
+    /// <para>initialState は以前から 256 文字までで、それより長い状態名は開始状態に指定できなかった。その値にそろえる。</para>
+    /// <para>検証エラーは 1 件ごとに状態名を複製するので、上限が無いと小さな定義でも API のメモリを使い切れる。</para>
+    /// <para>Engine の <c>IdentifierCharset.StateNameMaxLength</c> と同じ値であること。</para>
+    /// </remarks>
+    public const int StateNameMaxLength = 256;
 
     /// <summary>許可文字の正規表現。先頭は英字。</summary>
     public const string AllowedPattern = "^[A-Za-z][A-Za-z0-9._-]*$";

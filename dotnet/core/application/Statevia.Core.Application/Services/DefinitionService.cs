@@ -564,6 +564,9 @@ internal sealed class DefinitionService : IDefinitionService
         }
     }
 
+    /// <summary>input schema の検証エラーを 422 details へ写す。件数の上限で省いたときは、末尾にその旨を 1 件足す。</summary>
+    /// <param name="ex">input schema の検証例外。</param>
+    /// <returns>details 配列。</returns>
     private static object[] MapActionInputValidationDetails(ActionInputSchemaValidationException ex) =>
         ex.Errors
             .Select(error => (object)new
@@ -574,6 +577,7 @@ internal sealed class DefinitionService : IDefinitionService
                 actionId = error.ActionId,
                 jsonPath = error.JsonPath,
             })
+            .Concat(ex.IsTruncated ? [ToDetail(DefinitionValidator.TruncationNotice)] : [])
             .ToArray();
 
     /// <summary>Engine 検証のルール単位 <c>code</c> を 422 details へ写す。</summary>
@@ -581,14 +585,17 @@ internal sealed class DefinitionService : IDefinitionService
     /// <returns>details 配列。</returns>
     private static object[] MapDefinitionValidationDetails(DefinitionValidationException ex) =>
         ex.Issues
-            .Select(issue => (object)new
-            {
-                code = issue.RuleId,
-                message = issue.Message,
-                field = "yaml",
-                state = issue.StateName,
-            })
+            .Select(ToDetail)
             .ToArray();
+
+    private static object ToDetail(ValidationIssue issue) =>
+        new
+        {
+            code = issue.RuleId,
+            message = issue.Message,
+            field = "yaml",
+            state = issue.StateName,
+        };
 
     private static DefinitionListItemResponse ToListItem(
         DefinitionDetail detail,

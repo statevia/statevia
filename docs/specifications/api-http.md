@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.60 |
+| Version | 1.62 |
 | 更新日 | 2026-12-27 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
@@ -28,7 +28,11 @@
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 
-**Version 1.60（2026-12-27）**: 定義 YAML の `output` のパスが `$.vars` の下で 58 段を超えるときは **422** を返す。実行時に深くなりすぎた値は、実行グラフの `failure.code` が `execution.value.too_deep` のノードとして返す（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）。
+**Version 1.62（2026-12-27）**: 定義 YAML の `output` のパスが `$.vars` の下で 58 段を超えるときは **422** を返す。実行時に深くなりすぎた値は、実行グラフの `failure.code` が `execution.value.too_deep` のノードとして返す（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）。
+
+**Version 1.61（2026-12-27）**: 定義 YAML の `input` の深さが 50 段を超えるときは **422** を返す。これまでは、ドットの多いキーの定義を保存でき、その実行は記録を書けずに `FAILED` になるか、`ACTIVE` のまま残った（§2.1、§2.1.0、§2.1.1）。
+
+**Version 1.60（2026-12-27）**: 定義の検証エラーは 100 件までを返し、省いたときは `error.details` の末尾に `code` が `Validation.TooManyErrors` の 1 件を足す。状態名・ノード名と `on` のキーが 256 文字を超える定義は **422** を返す。これまでは、小さな定義で応答が数百 MB になり、API のメモリを使い切れた（§2.1、§2.1.0、§2.1.1）。
 
 **Version 1.59（2026-12-27）**: 定義 YAML の `input` の論理キーが 256 文字を超えるときは **422** を返す。これまでは、長いキーを含む小さな定義で API のメモリと時間を使い切れた（§2.1、§2.1.0、§2.1.1）。
 
@@ -237,18 +241,19 @@ Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 
 **POST /v1/definitions** — リクエスト / 応答スキーマは OpenAPI の `CreateDefinitionRequest` / `DefinitionResponse`（`201 Created`）を参照。
 
-- `name` / `yaml` / `projectId` 必須。`yaml` は UTF-8 で **262144 バイト（256KB）以内**。超過は **422**（`field=yaml`。Studio の上限と同値）。サイズが上限内でも、マップと配列のネストが **50 段**（ルートのマップを 1 段目と数える）を超える YAML と、YAML のエイリアス（`*name`）を含む YAML と、状態の `input` の論理キーが **256 文字**（ネスト map を `親.子` へ展開した後の長さ。[definition.md §1.6.1](definition.md#161-input-マップ形式複数ネストリテラル)）を超える YAML は **422**。リクエストボディ全体が 2MiB（2097152 バイト）を超えると、モデルバインド前に打ち切って **413**（`PAYLOAD_TOO_LARGE`）。2MiB は JSON エスケープで膨らんでも上限内の YAML が必ず収まる大きさ。`projectId` の省略と空 GUID は **422**（`field=projectId`）。`default` へは落とさない。未所属または当該テナントに無い Project は **404**。Publisher 未満は **403**（`PROJECT_ACCESS_DENIED`）。`name` は ASCII 識別子（1〜100。先頭英字）。検証・コンパイルして **初版（version=1）** を `definition_versions` に保存し、`definitions` 行を作成。新規行では `updatedAt` は `createdAt` と同一。`latestVersion` は `1`。不正時は 422（`error.details` に field/message を含む）。
+- `name` / `yaml` / `projectId` 必須。`yaml` は UTF-8 で **262144 バイト（256KB）以内**。超過は **422**（`field=yaml`。Studio の上限と同値）。サイズが上限内でも、マップと配列のネストが **50 段**（ルートのマップを 1 段目と数える）を超える YAML と、YAML のエイリアス（`*name`）を含む YAML と、状態の `input` の論理キーが **256 文字**（ネスト map を `親.子` へ展開した後の長さ。[definition.md §1.6.1](definition.md#161-input-マップ形式複数ネストリテラル)）を超える YAML と、`input` の深さ（論理キーの段数と、値に書いた配列・map の段数の合計。同 §1.6.1）が **50 段**を超える YAML と、状態名・ノード名か `on` のキーが **256 文字**を超える YAML は **422**。リクエストボディ全体が 2MiB（2097152 バイト）を超えると、モデルバインド前に打ち切って **413**（`PAYLOAD_TOO_LARGE`）。2MiB は JSON エスケープで膨らんでも上限内の YAML が必ず収まる大きさ。`projectId` の省略と空 GUID は **422**（`field=projectId`）。`default` へは落とさない。未所属または当該テナントに無い Project は **404**。Publisher 未満は **403**（`PROJECT_ACCESS_DENIED`）。`name` は ASCII 識別子（1〜100。先頭英字）。検証・コンパイルして **初版（version=1）** を `definition_versions` に保存し、`definitions` 行を作成。新規行では `updatedAt` は `createdAt` と同一。`latestVersion` は `1`。不正時は 422（`error.details` に field/message を含む）。
+- `error.details` に載せる検証エラーは **100 件**まで。超えると収集を打ち切り、末尾に `{ "code": "Validation.TooManyErrors", "field": "yaml", "message", "state": null }` を 1 件足す（合わせて 101 件）。決まりは [definition.md §4](definition.md#4-検証レベルstates-形式)。
 - テナントの削除していない定義の件数がテナント上限 `tenant.definitions`（上書きが無ければ 2000）に達していると **422**（`TENANT_LIMIT_EXCEEDED`）。`error.details` は `{ "limitKey", "limit" }`。版は数えず、何も保存しない。`PUT /v1/definitions/{definitionId}`（版の追加）は件数では止めない。決まりは [actions/platform.md §4.3](actions/platform.md#43-テナント上限ソフトリミット)。
 
 ### 2.1.0 定義検証（dry-run）
 
-**POST /v1/definitions/validate** — リクエストは OpenAPI の `ValidateDefinitionRequest`（`yaml` 必須、`name` 任意）。`yaml` のサイズ上限は create と同じ（UTF-8 で 262144 バイト以内。超過は **422**。ボディ 2MiB 超過は **413**）。ネストの深さ、エイリアス、`input` の論理キーの長さの扱いも create と同じ。応答は `ValidateDefinitionResponse`（**200 OK**）。
+**POST /v1/definitions/validate** — リクエストは OpenAPI の `ValidateDefinitionRequest`（`yaml` 必須、`name` 任意）。`yaml` のサイズ上限は create と同じ（UTF-8 で 262144 バイト以内。超過は **422**。ボディ 2MiB 超過は **413**）。ネストの深さ、エイリアス、`input` の論理キーの長さと `input` の深さ、状態名・ノード名と `on` のキーの長さの扱いも create と同じ。応答は `ValidateDefinitionResponse`（**200 OK**）。
 
 - create / publish と同じ `ValidateAndCompile`（states / nodes）。`definitions` / `definition_versions` は増やさない。プロジェクト行も作らない。
 - 権限は **`definitions.write`**。認証なしは **401**、権限不足は **403**（`PERMISSION_DENIED`）。
 - 成功: `{ "valid": true, "name": "<実効名>" }`。compiled JSON は返さない。
 - 実効名はリクエスト `name`（非空白）優先。省略時はコンパイル結果の `Name`。両方空なら **422**（`field: name`）。
-- 構文・構造・到達不能・未登録 Action・input schema 違反は **422**（`VALIDATION_ERROR`）。`error.details` は create / publish と同形。
+- 構文・構造・到達不能・未登録 Action・input schema 違反は **422**（`VALIDATION_ERROR`）。`error.details` は create / publish と同形で、件数の上限も同じ。
 - `X-Idempotency-Key` は使わない（永続化しない）。
 
 ### 2.1.1 定義 publish（版追加）
@@ -256,7 +261,7 @@ Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 **PUT /v1/definitions/{definitionId}**
 
 - `id`: displayId または UUID
-- Request: `POST` と同形（`name`, `yaml` 必須）。`yaml` のサイズ上限、ネストの深さ、エイリアス、`input` の論理キーの長さの扱いも `POST` と同じ（ボディ 2MiB 超過の 413 も同じ）
+- Request: `POST` と同形（`name`, `yaml` 必須）。`yaml` のサイズ上限、ネストの深さ、エイリアス、`input` の論理キーの長さと `input` の深さ、状態名・ノード名と `on` のキーの長さの扱いも `POST` と同じ（ボディ 2MiB 超過の 413 も同じ）
 - 既存版は変更せず **新版を append** する（mutable 上書きではない）。
 - Response: **200 OK**、`DefinitionResponse`（`latestVersion` が増加。`GET` と同様に **最新版**の `yaml` を含む）。
 - 存在しない／他テナント: **404**。検証・コンパイル失敗: **422**（`POST` と同様の `error.details`）。

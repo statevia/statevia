@@ -256,6 +256,69 @@ public sealed class DefinitionCompilerServiceTests
         Assert.Equal("End", compiled.WaitEventRouteTable["A"]["E"].Next);
     }
 
+    /// <summary>上限を入れる前に保存した、256 文字を超える状態名の版は、新しくは保存できないが復元はできる。</summary>
+    [Fact]
+    public void RestoreFromStoredVersion_StateNameOverLimit_Restores()
+    {
+        // Arrange
+        var svc = CreateSut();
+        const string placeholder = "PlaceholderState";
+        var longName = new string('s', 300);
+        var yaml = $$"""
+            workflow:
+              name: W
+            states:
+              ? {{placeholder}}
+              : action: statevia.action.builtin.execution.noop
+                on:
+                  Completed:
+                    end: true
+            """;
+        var (_, compiledJson) = svc.ValidateAndCompile("W", yaml);
+        var storedYaml = yaml.Replace(placeholder, longName, StringComparison.Ordinal);
+        var storedJson = compiledJson.Replace(placeholder, longName, StringComparison.Ordinal);
+
+        // Act
+        var restored = svc.RestoreFromStoredVersion(storedYaml, storedJson);
+
+        // Assert
+        Assert.Equal(longName, restored.InitialState);
+        Assert.Throws<DefinitionValidationException>(() => svc.ValidateAndCompile("W", storedYaml));
+    }
+
+    /// <summary>上限を入れる前に保存した、input が 50 段より深い版は、新しくは保存できないが復元はできる。</summary>
+    /// <remarks>復元できないと、その版で動いている実行を再開もキャンセルもできなくなる。</remarks>
+    [Fact]
+    public void RestoreFromStoredVersion_InputDepthOverLimit_Restores()
+    {
+        // Arrange
+        var svc = CreateSut();
+        const string placeholder = "placeholderKey";
+        var deepKey = string.Join('.', Enumerable.Repeat('a', 55));
+        var yaml = $$"""
+            workflow:
+              name: W
+            states:
+              Start:
+                action: statevia.action.builtin.execution.noop
+                input:
+                  {{placeholder}}: x
+                on:
+                  Completed:
+                    end: true
+            """;
+        var (_, compiledJson) = svc.ValidateAndCompile("W", yaml);
+        var storedYaml = yaml.Replace(placeholder, deepKey, StringComparison.Ordinal);
+        var storedJson = compiledJson.Replace(placeholder, deepKey, StringComparison.Ordinal);
+
+        // Act
+        var restored = svc.RestoreFromStoredVersion(storedYaml, storedJson);
+
+        // Assert
+        Assert.Equal("Start", restored.InitialState);
+        Assert.Throws<DefinitionValidationException>(() => svc.ValidateAndCompile("W", storedYaml));
+    }
+
     /// <summary>wait.subscribe は実行器と購読表を持ち、JSON 欠落時も YAML から復元する。</summary>
     [Fact]
     public void RestoreFromStoredVersion_WaitSubscribe_RebuildsSubscriptionsWhenJsonOmitsThem()

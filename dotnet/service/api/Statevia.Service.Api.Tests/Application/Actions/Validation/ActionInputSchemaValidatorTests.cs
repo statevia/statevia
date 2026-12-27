@@ -1,4 +1,5 @@
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.Definition.Validation;
 using Statevia.Service.Api.Application.Actions;
 using Statevia.Service.Api.Application.Actions.Publication;
 using Statevia.Service.Api.Application.Actions.Validation;
@@ -567,6 +568,23 @@ public sealed class ActionInputSchemaValidatorTests
 
         // Assert
         Assert.NotEmpty(errors);
+    }
+
+    /// <summary>schema に無いキーが大量にあるときは、必須キーの不足も含めて、上限を 1 件超えたところで収集を打ち切る。</summary>
+    [Theory]
+    [InlineData(DefinitionValidator.MaxIssues + 1)]
+    [InlineData(5_000)]
+    public void Validate_ManyUnknownProperties_StopsJustOverLimit(int unknownCount)
+    {
+        // Arrange
+        var input = CreateValuesInput(
+            Enumerable.Range(0, unknownCount).Select(index => ($"k{index}", "x")).ToArray());
+
+        // Act
+        var errors = ActionInputSchemaValidator.Validate(StateName, ActionId, input, RestLikeSchema());
+
+        // Assert
+        Assert.Equal(DefinitionValidator.MaxIssues + 1, errors.Count);
     }
 
     private static StateInputDefinition CreateValuesInput(params (string Key, string Value)[] entries)
