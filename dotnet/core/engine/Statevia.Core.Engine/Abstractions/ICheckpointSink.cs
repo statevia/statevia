@@ -7,6 +7,9 @@ namespace Statevia.Core.Engine.Abstractions;
 /// <para>Engine は、<see cref="AcceptAsync"/> が成功してから、そのステップで決めた Action を呼ぶ。
 /// 失敗したら次の Action を呼ばず、呼ばないまま残す（保存できなければ進まない）。</para>
 /// <para>渡す Checkpoint は、実行の排他を出てから渡す。受け取る側は、同じ実行の Engine の操作を呼んでもよい。</para>
+/// <para>分岐の枝が並んで進むと、呼び出しは重なり、<see cref="ExecutionRuntimeCheckpoint.CheckpointSeq"/> の順に来るとは限らない。
+/// 古い連番が、終端の Checkpoint より後に届くこともある。受け取る側は、より新しい連番を保存済みなら、古いほうを書かずに成功として返す
+/// （新しいほうが古いほうの内容を含む）。</para>
 /// <para>設定しない構成は、保存を待たずに進む。</para>
 /// </remarks>
 public interface ICheckpointSink
