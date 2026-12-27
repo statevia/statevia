@@ -9,8 +9,10 @@ namespace Statevia.Core.Engine.Definition;
 /// デシリアライズと Template Method の骨格を提供する。
 /// </summary>
 /// <remarks>
-/// input の論理キーは <see cref="MaxInputKeyLength"/> 文字までにする。ネスト map の展開は子の数だけ親のキーを複製するので、
-/// 上限が無いと、サイズの上限に収まる小さな定義でもメモリと時間を使い切れる。
+/// <para>input の論理キーは <see cref="MaxInputKeyLength"/> 文字までにする。ネスト map の展開は子の数だけ親のキーを複製するので、
+/// 上限が無いと、サイズの上限に収まる小さな定義でもメモリと時間を使い切れる。</para>
+/// <para>input の深さは <see cref="MaxInputDepth"/> 段までにする。ドットキーも実行時にはネストしたオブジェクトになり、
+/// 深すぎると実行の記録を JSON に書けず、実行が進まないため。</para>
 /// </remarks>
 public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
 {
@@ -20,6 +22,18 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <para>定義の大きさの上限（256KB）いっぱいに短い子を並べて親のキーを複製しても、展開後のキーの合計は数十 MB に収まる（コンパイル結果の JSON などは別に要る）。</para>
     /// </remarks>
     public const int MaxInputKeyLength = 256;
+
+    /// <summary>定義に書く input の深さの上限（50 段。論理キーの段数と、値に書いた配列・map の段数の合計）。</summary>
+    /// <remarks>
+    /// <para><c>a.b.c: x</c> は 3 段、<c>a.b: [[x]]</c> は 4 段と数える。</para>
+    /// <para>
+    /// <c>System.Text.Json</c> は既定で 64 段までしか書かない。実行グラフと Checkpoint は input と output を 4 段の中に包むので、
+    /// 1 つの状態なら 60 段まで保存できる。Join の input は枝の名前でさらに 1 段ずつ包み、Fork を入れ子にするとその数だけ増えるので、10 段の余裕を残す。
+    /// </para>
+    /// <para>YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）と同じ値なので、ドットを使わない input がこの上限で拒否されることは無い。</para>
+    /// <para>パス式で入る値の深さは実行時まで分からないので、ここでは数えない。</para>
+    /// </remarks>
+    public const int MaxInputDepth = 50;
 
     private readonly bool _preserveScalarTypes;
 
@@ -136,7 +150,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <param name="map">キーと値の input 辞書。</param>
     /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
     /// <returns>各論理キーを path または literal として解釈した定義。</returns>
-    /// <exception cref="ArgumentException">不正なパス・テンプレート・空キー・長すぎる論理キー・配列の中のパス式・論理キーの重複や競合があるとき。</exception>
+    /// <exception cref="ArgumentException">不正なパス・テンプレート・空キー・長すぎる論理キー・深すぎる input・配列の中のパス式・論理キーの重複や競合があるとき。</exception>
     private static StateInputDefinition ParseStrictInputFromMap(
         Dictionary<string, object?> map,
         string? ownerLabel)
@@ -150,6 +164,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         foreach (var (logicalKey, value) in map.SelectMany(entry =>
             FlattenStrictInputEntry(EnsureInputKeyLength(entry.Key, ownerLabel), entry.Value, ownerLabel)))
         {
+            EnsureInputDepth(logicalKey, value, ownerLabel);
             if (!values.TryAdd(logicalKey, value))
             {
                 throw new ArgumentException(Format(ownerLabel, $"duplicate input key '{logicalKey}'."));
@@ -221,6 +236,37 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
                 ownerLabel,
                 $"input key '{ErrorMessagePreview.Of(key)}' is too long (maximum length is {MaxInputKeyLength} characters)."))
             : key;
+
+    /// <summary>論理キーの段数と、literal の配列・map の段数の合計を検査する。</summary>
+    /// <param name="logicalKey">展開後の論理キー。</param>
+    /// <param name="value">論理キーの値定義。</param>
+    /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
+    /// <exception cref="ArgumentException">合計が <see cref="MaxInputDepth"/> を超えるとき。</exception>
+    private static void EnsureInputDepth(string logicalKey, StateInputValueDefinition value, string? ownerLabel)
+    {
+        if (CountKeySegments(logicalKey) + MeasureDepth(value.Literal) > MaxInputDepth)
+        {
+            throw new ArgumentException(Format(
+                ownerLabel,
+                $"input key '{ErrorMessagePreview.Of(logicalKey)}' is nested too deeply (maximum depth is {MaxInputDepth}, counting dot-separated segments and nested values)."));
+        }
+    }
+
+    /// <summary>論理キーをドットで区切った段数を数える。</summary>
+    /// <remarks>空の区切りは数えない（<c>a..b</c> は 2 段）。<see cref="StateInputEvaluator"/> が組み立てるネストの段数と一致する。</remarks>
+    private static int CountKeySegments(string key) =>
+        key.Where((character, index) => character != '.' && (index == 0 || key[index - 1] == '.')).Count();
+
+    /// <summary>配列と map のネストの段数を数える（スカラーは 0、空の配列と map は 1）。</summary>
+    /// <remarks>再帰の深さは、YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）で抑えられている。</remarks>
+    private static int MeasureDepth(object? value) =>
+        value switch
+        {
+            string => 0,
+            IDictionary map => 1 + map.Values.Cast<object?>().Select(MeasureDepth).DefaultIfEmpty().Max(),
+            IEnumerable sequence => 1 + sequence.Cast<object?>().Select(MeasureDepth).DefaultIfEmpty().Max(),
+            _ => 0
+        };
 
     /// <summary>
     /// 配列の input 値を literal にする。配列の中のパス式は評価できないため拒否する。

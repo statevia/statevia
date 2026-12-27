@@ -1,4 +1,6 @@
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.Engine;
+using Statevia.Core.Engine.ExecutionGraphs;
 using System.Collections;
 using Xunit;
 
@@ -343,6 +345,80 @@ public sealed class NestedInputMapDefinitionLoadTests
         Assert.DoesNotContain(childKey, ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>キーの段数と値の段数の合計が上限ちょうどの input は、書き方によらず受理する。</summary>
+    /// <param name="input">input の YAML（フロー形式）。</param>
+    [Theory]
+    [MemberData(nameof(InputsAtMaxDepth))]
+    public void Load_InputAtMaxDepth_Loads(string input)
+    {
+        // Arrange
+        var yaml = CreateYaml($"    input: {input}");
+
+        // Act
+        var values = LoadInputValues(yaml);
+
+        // Assert
+        Assert.Single(values);
+    }
+
+    /// <summary>キーの段数と値の段数の合計が上限を 1 段でも超える input は、書き方によらず拒否する。</summary>
+    /// <param name="input">input の YAML（フロー形式）。</param>
+    [Theory]
+    [MemberData(nameof(InputsOverMaxDepth))]
+    public void Load_InputOverMaxDepth_Throws(string input)
+    {
+        // Arrange
+        var yaml = CreateYaml($"    input: {input}");
+
+        // Act
+        var ex = Assert.Throws<ArgumentException>(() => new StateWorkflowDefinitionLoader().Load(yaml));
+
+        // Assert
+        Assert.Contains("is nested too deeply (maximum depth is 50", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>上限ちょうどの深さの input は、Join の input として枝の名前で包まれても、実行グラフを JSON に書ける。</summary>
+    [Fact]
+    public void ExportJson_InputAtMaxDepthInsideNestedJoins_Succeeds()
+    {
+        // Arrange
+        var values = LoadInputValues(CreateYaml($"    input: {{{DottedKey(WorkflowDefinitionLoaderBase.MaxInputDepth)}: x}}"));
+        var input = StateInputEvaluator.Apply(
+            new StateInputDefinition { Values = values },
+            WorkflowExecutionContext.Create(null),
+            candidateInput: null);
+        var joined = Enumerable.Range(0, 10)
+            .Aggregate(input, (inner, _) => new Dictionary<string, object?> { ["branch"] = inner });
+        var graph = new ExecutionGraph();
+        graph.AddNode("J", input: joined);
+
+        // Act
+        var json = graph.ExportJson();
+
+        // Assert
+        Assert.Contains("\"branch\"", json, StringComparison.Ordinal);
+    }
+
+    /// <summary>深さが上限ちょうどの input。順に、ドットキー、ドットキーとネスト map、ドットキーと配列、空の区切りを含むキー。</summary>
+    public static TheoryData<string> InputsAtMaxDepth => CreateInputsOfDepth(WorkflowDefinitionLoaderBase.MaxInputDepth);
+
+    /// <summary>深さが上限を 1 段超える input。書き方は <see cref="InputsAtMaxDepth"/> と同じ。</summary>
+    public static TheoryData<string> InputsOverMaxDepth => CreateInputsOfDepth(WorkflowDefinitionLoaderBase.MaxInputDepth + 1);
+
+    /// <summary>指定した深さの input を、書き方を変えて並べる。</summary>
+    /// <param name="depth">input の深さ。</param>
+    private static TheoryData<string> CreateInputsOfDepth(int depth) => new()
+    {
+        $"{{{DottedKey(depth)}: x}}",
+        $"{{{DottedKey(depth - 20)}: {{{DottedKey(19)}: {{b: x}}}}}}",
+        $"{{{DottedKey(depth - 3)}: [[{{b: x}}]]}}",
+        $"{{{DottedKey(depth - 1)}..b: x}}",
+    };
+
+    /// <summary><c>a.a.….a</c> の形のキーを作る。</summary>
+    /// <param name="segments">段数。</param>
+    private static string DottedKey(int segments) => string.Join('.', Enumerable.Repeat('a', segments));
+
     /// <summary>配列の中の長いキーは受理するが、その下のパス式を拒否するメッセージには全文を入れない。</summary>
     [Fact]
     public void Load_PathExpressionUnderLongKeyInsideArray_ThrowsWithoutFullKey()
@@ -405,7 +481,7 @@ public sealed class NestedInputMapDefinitionLoadTests
     /// <summary>受理するべき input。ドットの多い上限近くのキーの下の子と、配列の中の長いキーの下の要素。</summary>
     public static TheoryData<string> ManyChildrenInputs => new()
     {
-        $"{{{string.Concat(Enumerable.Repeat("a.", 124))}a: {{{ChildEntries(8_000)}}}}}",
+        $"{{{string.Concat(Enumerable.Repeat("aaaa.", 48))}a: {{{ChildEntries(8_000)}}}}}",
         $"{{items: [{{? {new string('k', 120_000)} : [{string.Join(',', Enumerable.Repeat('x', 2_000))}]}}]}}",
     };
 

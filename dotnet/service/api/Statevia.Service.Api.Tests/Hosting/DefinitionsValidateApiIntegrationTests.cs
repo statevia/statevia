@@ -329,6 +329,34 @@ public sealed class DefinitionsValidateApiIntegrationTests : IClassFixture<Secur
         return $"workflow:\n  name: many-errors\nstates:\n{string.Join("\n", states)}\n";
     }
 
+    /// <summary>input のドットキーが深すぎる yaml は、長さが上限内でも 422 VALIDATION_ERROR になる。</summary>
+    /// <param name="segments">ドットキーの段数。</param>
+    [Theory]
+    [InlineData(51)]
+    [InlineData(60)]
+    [InlineData(120)]
+    public async Task PostValidate_YamlWithTooDeepInputKey_ReturnsValidationError(int segments)
+    {
+        // Arrange
+        using var client = await CreateWriterClientAsync($"validate-yaml-input-depth-{segments}@example.com");
+        var key = string.Join('.', Enumerable.Repeat('a', segments));
+        var yaml = StatesYaml.Replace("    on:", $"    input: {{{key}: x}}\n    on:", StringComparison.Ordinal);
+
+        // Act
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/v1/definitions/validate", UriKind.Relative),
+            new { yaml });
+
+        // Assert
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        Assert.Equal(
+            "VALIDATION_ERROR",
+            document.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("is nested too deeply (maximum depth is 50", body, StringComparison.Ordinal);
+    }
+
     private async Task<HttpClient> CreateWriterClientAsync(string loginIdentifier)
     {
         var principalId = await _factory.SeedUserWithPermissionsAsync(
