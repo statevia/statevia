@@ -16,6 +16,7 @@ public interface IExecutionEngine
     /// <c>$.input</c> を <see cref="ForkBranchStart.WorkflowInput"/> にする。省略時は通常の開始。
     /// </param>
     /// <returns>開始した Execution の実行 ID。<paramref name="executionId"/> を省略したときは採番した ID。</returns>
+    /// <exception cref="ArgumentException">開始の input が深すぎて、実行の記録に残せないとき（58 段まで）。</exception>
     string Start(
         CompiledWorkflowDefinition definition,
         string? executionId = null,

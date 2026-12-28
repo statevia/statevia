@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.7 |
-| 更新日 | 2026-12-20 |
+| Version | 1.8 |
+| 更新日 | 2026-12-27 |
 | 関連 | [api-http.md](../api-http.md), [concepts/execution-model.md](../../concepts/execution-model.md), [fork-join.md](fork-join.md) |
 
 ---
+
+**Version 1.8（2026-12-27）**: 公開コードに `execution.value.too_deep`（値のネストが深すぎて、実行の記録に残せない）を足した。`input` / `output` / `vars` の深さの上限を 58 段と決めた（§4.2）。
 
 **Version 1.7（2026-12-20）**: `conditionRouting` を checkpoint にも保存するようにした。これまでは、待機から再開した後のグラフで、再開より前のノードの `conditionRouting` が `null` になっていた。
 
@@ -22,6 +24,7 @@
 - **MUST**: HTTP GET graph の正本は DB projection と整合させる（in-process export はデバッグ用途）。
 - **MUST**: Hosted で物理 Fork がある親の `GET …/graph` は、永続生グラフを **GET 時に論理 Fork/Join へ合成**して返す（UI は分割非認知。[fork-join.md](fork-join.md)）。
 - **MUST**: `Failed` のノードの失敗理由は `failure`（公開コードと許可引数）だけで表し、例外本文や内部の英文を含めない（[§4.1](#41-failure-契約nodefailure)）。
+- **MUST**: 記録する `input` / `output` / `vars` の深さは 58 段まで。超える値を作ったノードは `Failed` にする（[§4.2](#42-値の深さの上限)）。
 - **SHOULD**: `input` / `output` を外部ログへ載せる前に機微 IO 方針に従いマスキングする。
 
 ---
@@ -160,6 +163,7 @@
 | `action.sandbox.not_configured` | サンドボックスのランタイムが構成されていない | なし |
 | `action.failed` | 上記以外の Action の失敗（モジュールの任意コード、捕捉した一般例外を含む） | なし |
 | `execution.interrupted` | 実行を動かしていたプロセスが最初の待機より前に止まり、続きから再開できなかった（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Action の失敗ではなく、Action は成功する途中だったかもしれない。`completedAt` は中断と判定した時刻 | なし |
+| `execution.value.too_deep` | `input` / `output` / `vars` の値のネストが深すぎて、実行の記録に残せない（[§4.2](#42-値の深さの上限)） | なし |
 
 許可引数:
 
@@ -175,6 +179,24 @@
 - `failure` が無い `Failed` のノード（本機能より前に保存された実行グラフ）は、理由不明として扱う。
 - 並列分岐の子が失敗したとき、親の Fork / Join のノードには `failure` を載せない。理由は合成して返る子のノードの `failure` で見る。
 - 公開コードは HTTP エラーレスポンスの `error.code`（[api-http.md](../api-http.md)）とは別の一覧である。
+
+### 4.2 値の深さの上限
+
+実行グラフと Checkpoint に残す `input` / `output` / `vars` は、値の深さを **58 段**までにする。深さは、値の中のオブジェクトと配列のネストの段数で、スカラーは 0 段、`{ "a": { "b": 1 } }` は 2 段と数える。記録の JSON は 64 段までしか読み書きできず、記録が値を最大 6 段の中に包むためである。
+
+Engine は値を受け取った時点で検査し、超えたノードを `fact: Failed`、`failure.code: execution.value.too_deep` にする。深すぎる値はノードに残さない。
+
+| 超えた値 | 失敗になるノード | Action |
+| --- | --- | --- |
+| 状態の `input` | その状態 | 動かさない |
+| 状態の `output`、または `vars` の代入先のパスの段数と `output` の深さの合計 | その状態 | 1 回動いた後に失敗にする |
+| Join の `input`（枝の output を枝の名前で 1 段包む）、または Join の `output` の代入先のパスとの合計 | Join | なし |
+| Fork の分岐先の `input` | 分岐先の先頭の状態。どの枝も始めない | 動かさない |
+
+- 失敗の後は、ほかの失敗と同じく `on.Failed` / `error` を辿る。遷移が無ければ実行を `Failed` にする（[fsm.md](fsm.md)「失敗事実と on.Failed」）。
+- Fork の分岐先の `input` だけは、分岐先の `on.Failed` / `error` を辿らず、実行を `Failed` にする。Hosted では枝が別の実行になり、書けない値を渡せないためで、Engine 単体でも同じにする。
+- `output` で失敗になった Action は外部への副作用を終えていることがある。`on.Failed` でやり直す定義は、Action を冪等にする。
+- 定義の `output` のパスだけで 58 段を超えるものは、定義の検証で拒否する（[definition.md](../definition.md) §1.6「`output` フィールド」）。
 
 ---
 

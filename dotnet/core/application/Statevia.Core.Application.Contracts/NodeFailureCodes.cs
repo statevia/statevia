@@ -50,4 +50,7 @@ public static class NodeFailureCodes
     /// Action の失敗ではない（Action は成功する途中だったかもしれない）。引数は無い。
     /// </remarks>
     public const string ExecutionInterrupted = "execution.interrupted";
+
+    /// <summary>input / output / vars の値が深すぎて、実行の記録に残せない（<see cref="NodeFailure.ValueTooDeepCode"/> と同じ値）。引数は無い。</summary>
+    public const string ExecutionValueTooDeep = NodeFailure.ValueTooDeepCode;
 }

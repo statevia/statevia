@@ -143,6 +143,8 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
       sandboxNotConfigured: "アクションを隔離して動かす環境が設定されていません。",
       executionInterrupted:
         "実行を動かしていたプロセスが止まったため中断しました。途中の状態から続けて動かすことはできません。アクションが外部に副作用を残す場合は、その結果を確かめてから新しい実行を開始してください。",
+      executionValueTooDeep:
+        "値のネストが深すぎるため、実行の記録に残せませんでした。上限は 58 段で、合流で枝の名前に包む分と、output の代入先（$.vars）のパスの段数も数えます。定義の input / output か、アクションが返す値を直してから、新しい実行を開始してください。アクションが動いた後に失敗した場合は、外部への副作用の結果も確かめてください。",
     },
     trace: {
       startedAt: (formattedInstant: string) => `開始: ${formattedInstant}`,

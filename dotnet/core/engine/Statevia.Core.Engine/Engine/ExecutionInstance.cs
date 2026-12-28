@@ -87,8 +87,12 @@ public sealed class ExecutionInstance : IDisposable
     /// <param name="stateName">状態名。</param>
     /// <param name="output">状態の output。</param>
     /// <param name="scope">状態が属する枝の範囲。null なら実行の Context。</param>
+    /// <exception cref="StateExecutionFailedException">output が深すぎて記録に残せないとき。何も書かない。</exception>
     internal void SetOutput(string stateName, object? output, InProcessBranchScope? scope)
     {
+        if (IsOutputTooDeep(stateName, output))
+            throw new StateExecutionFailedException(NodeFailure.ValueTooDeep);
+
         var context = ContextOf(scope);
         lock (_lock)
         {
@@ -100,6 +104,16 @@ public sealed class ExecutionInstance : IDisposable
             }
         }
     }
+
+    /// <summary>状態の output が、深すぎて記録に残せないか。</summary>
+    /// <remarks>定義の <c>output</c> が <c>vars</c> のパスを指すときは、代入先のパスの段数を足した深さで見る。</remarks>
+    /// <param name="stateName">状態名。</param>
+    /// <param name="output">状態の output。</param>
+    /// <returns>残せないとき <see langword="true"/>。</returns>
+    internal bool IsOutputTooDeep(string stateName, object? output) =>
+        RecordedValueDepth.Exceeds(
+            output,
+            RecordedValueDepth.GetVarsPathDepth(Definition.StateOutputs.GetValueOrDefault(stateName)));
 
     /// <summary>範囲の Context を返す。</summary>
     /// <param name="scope">枝の範囲。null なら実行の Context。</param>

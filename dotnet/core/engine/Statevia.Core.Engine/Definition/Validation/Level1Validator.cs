@@ -715,6 +715,15 @@ public static class Level1Validator
 
             errors.Add(
                 $"output must be under $.{ExecutionContextKeys.Vars} for state '{stateName}': {output}");
+            return;
+        }
+
+        // 代入先のパスだけで深さの上限を超える定義は、実行すると必ず失敗する。
+        if (RecordedValueDepth.GetVarsPathDepth(output) > RecordedValueDepth.MaxDepth)
+        {
+            errors.Add(
+                $"output path is nested too deeply for state '{stateName}' " +
+                $"(maximum depth is {RecordedValueDepth.MaxDepth} segments under $.{ExecutionContextKeys.Vars})");
         }
     }
 

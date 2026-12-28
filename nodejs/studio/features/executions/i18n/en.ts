@@ -149,6 +149,8 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
       sandboxNotConfigured: "No sandbox is configured to run the action in isolation.",
       executionInterrupted:
         "The process running this execution stopped, so it was interrupted and cannot continue from where it was. If the action leaves side effects outside Statevia, check their results before starting a new execution.",
+      executionValueTooDeep:
+        "A value was nested too deeply to be recorded. The limit is 58 levels, including the level a join adds for each branch name and the segments of the $.vars path that output is assigned to. Fix the input or output in the definition, or the value the action returns, before starting a new execution. If the action had already run, also check the results of its side effects.",
     },
     trace: {
       startedAt: (formattedInstant: string) => `Started: ${formattedInstant}`,
