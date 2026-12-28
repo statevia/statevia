@@ -186,7 +186,7 @@ public sealed class ExecutionEngineDeepValueTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
         var id = engine.Start(Compile(
             yaml,
-            ("A", _ => { releaseA.Wait(TimeSpan.FromSeconds(10)); return Deep(MaxDepth); }),
+            ("A", _ => WaitThenDeep(releaseA, MaxDepth)),
             ("W", _ => null),
             ("End", _ => null)));
         await WaitUntilAsync(() => _ran.Contains("A"));
@@ -252,7 +252,7 @@ public sealed class ExecutionEngineDeepValueTests
                 yaml,
                 ("Start", _ => Deep(MaxDepth)),
                 ("L", _ => Deep(MaxDepth - 1)),
-                ("R", _ => { release.Wait(TimeSpan.FromSeconds(10)); return Deep(MaxDepth - 1); }),
+                ("R", _ => WaitThenDeep(release, MaxDepth - 1)),
                 ("End", input => input)),
             input: Deep(MaxDepth));
         await WaitUntilAsync(() => engine.ExportCheckpoint(id)!.Join.JoinStateResults.Count > 0);
@@ -352,5 +352,12 @@ public sealed class ExecutionEngineDeepValueTests
             Assert.True(DateTime.UtcNow < deadline, "Condition was not met within the timeout.");
             await Task.Delay(20);
         }
+    }
+
+    /// <summary>合図を待ってから、指定した深さの値を返す。</summary>
+    private static object? WaitThenDeep(ManualResetEventSlim release, int depth)
+    {
+        release.Wait(TimeSpan.FromSeconds(10));
+        return Deep(depth);
     }
 }

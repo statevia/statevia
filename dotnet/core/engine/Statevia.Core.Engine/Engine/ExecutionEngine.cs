@@ -557,24 +557,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         var def = instance.Definition;
         if (def.JoinTable.ContainsKey(stateName))
         {
-            if (_forkExpansionHandler is null)
-            {
-                await ArriveAtJoinAsync(instance, eventProvider, stateName, fromNodeId, input, scope).ConfigureAwait(false);
-                return;
-            }
-
-            // Hosted 物理子: 親側 Join に到達してもローカル事実が揃わないときは
-            // Join を実行せず子 execution として終端する（ネスト Fork の内側→外側 Join）。
-            // 通常のアクション完了時の「next が Join なら MarkCompleted」と同契約。
-            if (!instance.JoinTracker.IsJoinReadyToExecute(stateName))
-            {
-                instance.MarkCompleted(input);
-                _executionLog.LogExecutionCompleted(instance.ExecutionId, instance.Definition.Name);
-                await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
-                return;
-            }
-
-            await RunJoinStateAsync(instance, eventProvider, stateName, fromNodeId, edgeType, scope: null).ConfigureAwait(false);
+            await EnterJoinAsync(instance, eventProvider, stateName, fromNodeId, edgeType, input, scope).ConfigureAwait(false);
             return;
         }
 
@@ -677,6 +660,45 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         }
 
         ProcessFact(instance, eventProvider, stateName, fact, output, nodeId, scope);
+    }
+
+    /// <summary>
+    /// 遷移先が Join のときの処理。Engine 単体では枝の到着を記録し、Hosted では Join を実行するか、子の実行を終端する。
+    /// </summary>
+    /// <param name="instance">実行インスタンス。</param>
+    /// <param name="eventProvider">実行のイベントプロバイダ。</param>
+    /// <param name="joinStateName">入る Join の状態名。</param>
+    /// <param name="fromNodeId">直前のノード ID（先頭は null）。</param>
+    /// <param name="edgeType">直前のノードからの辺の種類（先頭は null）。</param>
+    /// <param name="input">Join に入ってきた状態の output。</param>
+    /// <param name="scope">Join に入った枝の範囲（Engine 単体の Fork の中だけ。外は null）。</param>
+    private async Task EnterJoinAsync(
+        ExecutionInstance instance,
+        EventProvider eventProvider,
+        string joinStateName,
+        string? fromNodeId,
+        EdgeType? edgeType,
+        object? input,
+        InProcessBranchScope? scope)
+    {
+        if (_forkExpansionHandler is null)
+        {
+            await ArriveAtJoinAsync(instance, eventProvider, joinStateName, fromNodeId, input, scope).ConfigureAwait(false);
+            return;
+        }
+
+        // Hosted 物理子: 親側 Join に到達してもローカル事実が揃わないときは
+        // Join を実行せず子 execution として終端する（ネスト Fork の内側→外側 Join）。
+        // 通常のアクション完了時の「next が Join なら MarkCompleted」と同契約。
+        if (!instance.JoinTracker.IsJoinReadyToExecute(joinStateName))
+        {
+            instance.MarkCompleted(input);
+            _executionLog.LogExecutionCompleted(instance.ExecutionId, instance.Definition.Name);
+            await NotifyNodeCompletedAsync(instance.ExecutionId).ConfigureAwait(false);
+            return;
+        }
+
+        await RunJoinStateAsync(instance, eventProvider, joinStateName, fromNodeId, edgeType, scope: null).ConfigureAwait(false);
     }
 
     /// <summary>
