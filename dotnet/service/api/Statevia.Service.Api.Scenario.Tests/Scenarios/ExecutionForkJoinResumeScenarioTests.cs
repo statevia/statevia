@@ -146,6 +146,34 @@ public sealed class ExecutionForkJoinResumeScenarioTests : ScenarioTestBase
     }
 
     /// <summary>
+    /// 子の終わりを待つ親を recovery で載せ直しても、Worker は所有を握り続けずに降ろし、後の子の完了で合流して終わる。
+    /// </summary>
+    /// <remarks>載せたまま残すと、recovery の work item が無進捗の上限（既定 10 分）まで終わらず、合流も進まない。</remarks>
+    [SkippableFact]
+    public async Task Recovery_WhenParentWaitsForChildren_ReleasesParentAndJoinsLater()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        using var arrangement = await ArrangeAsync(ForkTwoWaitsWorkflow);
+        var started = await StartAsync(arrangement);
+        await ExecutionSettleProbe.WaitUntilAsync(
+            arrangement.Client, started.DisplayId, snapshot => snapshot.Waits.Count == 2, "子の待機が 2 件");
+        Assert.Equal(0, await WaitForNoOutstandingWorkItemsAsync(started.ResourceId));
+
+        // Act
+        await EnqueueRecoveryAsync(started.ResourceId);
+        var outstandingAfterRecovery = await WaitForNoOutstandingWorkItemsAsync(started.ResourceId);
+        await PublishEventAsync(arrangement, started.DisplayId, "GoA");
+        await PublishEventAsync(arrangement, started.DisplayId, "GoB");
+
+        // Assert
+        Assert.Equal(0, outstandingAfterRecovery);
+        var settled = await ExecutionSettleProbe.WaitUntilAsync(
+            arrangement.Client, started.DisplayId, snapshot => snapshot.Status == CompletedStatus, "status=COMPLETED");
+        Assert.Single(settled.Nodes, node => node.NodeName == JoinStateName);
+    }
+
+    /// <summary>
     /// 分岐した 2 つの枝が別々のイベント（<c>GoA</c> / <c>GoB</c>）を待ち、両方が届いたら合流して終わる定義を返す。
     /// </summary>
     /// <param name="nameSuffix">定義名に付ける一意のサフィックス。</param>
@@ -332,7 +360,23 @@ public sealed class ExecutionForkJoinResumeScenarioTests : ScenarioTestBase
     /// <summary>子の完了の通知（<c>child.completed</c> の Resume）を、親へもう一度積む。</summary>
     /// <param name="executionId">親の実行 ID。</param>
     /// <param name="forkNodeId">Fork 到達ノードの ID。</param>
-    private async Task EnqueueChildCompletedAsync(Guid executionId, string forkNodeId)
+    private Task EnqueueChildCompletedAsync(Guid executionId, string forkNodeId) =>
+        EnqueueResumeAsync(
+            executionId,
+            new ExecutionResumeWorkItemPayload(
+                ExecutionResumeWorkItemModes.Event,
+                forkNodeId,
+                ExecutionWaitEventNames.ChildCompleted));
+
+    /// <summary>所有の期限切れの後と同じ、recovery の Resume を積む。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    private Task EnqueueRecoveryAsync(Guid executionId) =>
+        EnqueueResumeAsync(executionId, new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Recovery));
+
+    /// <summary>Resume の work item を積む。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="payload">Resume の内容。</param>
+    private async Task EnqueueResumeAsync(Guid executionId, ExecutionResumeWorkItemPayload payload)
     {
         using var scope = Fixture.Factory!.Services.CreateScope();
         var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<CoreDbContext>>();
@@ -343,12 +387,7 @@ public sealed class ExecutionForkJoinResumeScenarioTests : ScenarioTestBase
             WorkItemId = Guid.NewGuid(),
             ExecutionId = executionId,
             Kind = ExecutionWorkItemKinds.Resume,
-            Payload = JsonSerializer.Serialize(
-                new ExecutionResumeWorkItemPayload(
-                    ExecutionResumeWorkItemModes.Event,
-                    forkNodeId,
-                    ExecutionWaitEventNames.ChildCompleted),
-                ExecutionWorkItemPayloadJson.Options),
+            Payload = JsonSerializer.Serialize(payload, ExecutionWorkItemPayloadJson.Options),
             AvailableAt = now,
             Attempts = 0,
             CreatedAt = now

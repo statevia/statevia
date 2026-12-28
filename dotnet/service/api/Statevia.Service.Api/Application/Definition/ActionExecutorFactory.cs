@@ -2,13 +2,12 @@ using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
-using Statevia.Core.Engine.Execution;
-using Statevia.Service.Api.Application.Actions.Builtins;
 using Statevia.Service.Api.Application.Actions.Execution;
 
 namespace Statevia.Service.Api.Application.Definition;
 
-/// <summary>状態定義の wait（events / subscribe）または action に応じて <see cref="IStateExecutor"/> を解決する（引擎は状態名のみ参照）。</summary>
+/// <summary>状態定義の action に応じて <see cref="IStateExecutor"/> を解決する（Engine は状態名のみ参照）。</summary>
+/// <remarks>wait の State は Engine が待機のノードとして持つので、実行器を返さない（呼ばれもしない）。</remarks>
 internal sealed class ActionExecutorFactory : IStateExecutorFactory
 {
     private readonly WorkflowDefinition _definition;
@@ -44,15 +43,9 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
     /// <inheritdoc />
     public IStateExecutor? GetExecutor(string stateName)
     {
-        if (!_definition.States.TryGetValue(stateName, out var state))
+        if (!_definition.States.ContainsKey(stateName))
         {
             return null;
-        }
-
-        if (state.Wait is not null)
-        {
-            var eventNames = ResolveWaitEventNames(stateName, state.Wait);
-            return DefaultStateExecutor.Create(new WaitOnlyState(eventNames));
         }
 
         if (!_stateActionBindings.TryGetValue(stateName, out var binding))
@@ -75,31 +68,6 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
             tenantId,
             _actionExecutor,
             nodeBindings);
-    }
-
-    /// <summary>
-    /// Wait が待つイベント名を解決する。Subscribe は内部 resume 名、Signal は <c>events</c> キー。
-    /// </summary>
-    /// <param name="stateName">状態名（例外メッセージ用）。</param>
-    /// <param name="wait">Wait 定義。</param>
-    /// <returns>非空のイベント名一覧。</returns>
-    /// <exception cref="InvalidOperationException">events / subscribe のどちらも空のとき。</exception>
-    private static string[] ResolveWaitEventNames(string stateName, WaitDefinition wait)
-    {
-        if (wait.Subscribe.Count > 0)
-        {
-            return wait.Subscribe
-                .Select((_, index) => WaitSubscribeEventNames.ForIndex(index))
-                .ToArray();
-        }
-
-        var eventNames = wait.Events.Keys.ToArray();
-        if (eventNames.Length == 0)
-        {
-            throw new InvalidOperationException($"Wait state '{stateName}' has no events.");
-        }
-
-        return eventNames;
     }
 
     private bool CatalogRegistrationExists(StateActionBinding binding)

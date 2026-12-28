@@ -38,22 +38,6 @@ public class DefaultStateExecutorTests
         Assert.Equal(42, result);
     }
 
-    /// <summary>状態が IEventProvider.WaitForEventAsync を呼ぶ経路を検証する。</summary>
-    [Fact]
-    public async Task ExecuteAsync_StateCanCallWaitForEventAsync()
-    {
-        // Arrange
-        var state = new StateThatWaits();
-        var executor = DefaultStateExecutor.Create(state);
-        var ctx = CreateContext();
-
-        // Act
-        var result = await executor.ExecuteAsync(ctx, Unit.Value, CancellationToken.None);
-
-        // Assert
-        Assert.Equal("waited", result);
-    }
-
     /// <summary>状態が IReadOnlyStateStore.TryGetOutput を呼ぶ経路を検証する。</summary>
     [Fact]
     public async Task ExecuteAsync_StateCanCallTryGetOutput()
@@ -90,26 +74,12 @@ public class DefaultStateExecutorTests
 
     private sealed class NullEventProvider : IEventProvider
     {
-        public Task<string> WaitForEventAsync(string nodeId, IReadOnlyList<string> eventNames, CancellationToken ct) =>
-            Task.FromResult(eventNames[0]);
-
-        public void Resume(string nodeId, string eventName) { }
-
         public void PublishTopic(string topic, object? payloadSummary) { }
     }
 
     private sealed class NullStateStore : IReadOnlyStateStore
     {
         public bool TryGetOutput(string stateName, out object? output) { output = null; return false; }
-    }
-
-    private sealed class StateThatWaits : IState<Unit, string>
-    {
-        public async Task<string> ExecuteAsync(StateContext ctx, Unit _, CancellationToken ct)
-        {
-            await ctx.Events.WaitForEventAsync("node", ["ev"], ct);
-            return "waited";
-        }
     }
 
     private sealed class StateThatReadsStore : IState<Unit, bool>

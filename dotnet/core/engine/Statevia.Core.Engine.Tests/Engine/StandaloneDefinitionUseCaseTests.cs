@@ -468,7 +468,6 @@ public sealed class StandaloneDefinitionUseCaseTests
         var visited = new ConcurrentQueue<string>();
         var states = new StateTable()
             .Add("Submit", _ => null)
-            .AddWait("Review", "approve", "reject")
             .Add("Approved", _ => { visited.Enqueue("Approved"); return null; })
             .Add("Rejected", _ => { visited.Enqueue("Rejected"); return null; });
         using var engine = ExecutionEngineTestHarness.Create();
@@ -484,23 +483,18 @@ public sealed class StandaloneDefinitionUseCaseTests
     }
 
     /// <summary>
-    /// Wait の状態がイベント名を返さず業務の値（ここでは承認者名）を返しても、Engine は再開に使ったイベントで遷移先を決める。
+    /// Wait の State は実行器を登録しなくてよい。再開で受けたイベントで遷移先が決まり、イベント名は Wait の output（<c>{ "event": イベント名 }</c>）として次の State に渡る。
     /// </summary>
     [Theory]
     [InlineData("approve", "Approved")]
     [InlineData("reject", "Rejected")]
-    public async Task ResumeWaitNode_WaitStateReturnsDomainValue_RoutesByResumedEvent(string eventName, string expectedState)
+    public async Task ResumeWaitNode_WithoutExecutor_RoutesByResumedEventAndPassesEventNameAsOutput(string eventName, string expectedState)
     {
         // Arrange
         var visited = new ConcurrentQueue<string>();
         var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         var states = new StateTable()
             .Add("Submit", _ => null)
-            .Add("Review", async (ctx, _, ct) =>
-            {
-                await ctx.Events.WaitForEventAsync(ctx.NodeId!, ["approve", "reject"], ct);
-                return "reviewer-1";
-            })
             .Add("Approved", input => { visited.Enqueue("Approved"); captured["next"] = input; return null; })
             .Add("Rejected", input => { visited.Enqueue("Rejected"); captured["next"] = input; return null; });
         using var engine = ExecutionEngineTestHarness.Create();
@@ -513,31 +507,33 @@ public sealed class StandaloneDefinitionUseCaseTests
 
         // Assert
         Assert.Equal([expectedState], visited.ToArray());
-        Assert.Equal("reviewer-1", captured["next"]);
+        var waitOutput = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(captured["next"]);
+        Assert.Equal(eventName, waitOutput["event"]);
     }
 
     /// <summary>
-    /// Wait の状態がイベントを待たずに完了すると（再開イベントが分からない）、遷移先が決まらないので実行は Failed で終わる。
+    /// Wait の State に着くと、実行器を呼ばずに待機（Waiting）のノードを作る。ノードは Action として配送されない（配送回数 0）ので、実行は待機のまま止まる。
     /// </summary>
     [Fact]
-    public async Task Start_WaitStateCompletesWithoutWaiting_ExecutionFails()
+    public async Task Start_WaitState_CreatesWaitingNodeWithoutDeliveringAction()
     {
         // Arrange
-        var visited = new ConcurrentQueue<string>();
         var states = new StateTable()
             .Add("Submit", _ => null)
-            .Add("Review", _ => "no-wait")
-            .Add("Approved", _ => { visited.Enqueue("Approved"); return null; })
-            .Add("Rejected", _ => { visited.Enqueue("Rejected"); return null; });
+            .Add("Approved", _ => null)
+            .Add("Rejected", _ => null);
         using var engine = ExecutionEngineTestHarness.Create();
 
         // Act
         var id = engine.Start(Compile(ReviewYaml, states));
-        await WaitUntilAsync(() => engine.GetSnapshot(id) is { IsTerminal: true });
+        await WaitUntilAsync(() => ActiveWaitNodeIds(engine, id).Count == 1);
 
         // Assert
-        Assert.True(engine.GetSnapshot(id)!.IsFailed);
-        Assert.Empty(visited);
+        var snapshot = engine.GetSnapshot(id)!;
+        Assert.False(snapshot.IsTerminal);
+        var waitNode = Assert.Single(engine.ExportCheckpoint(id)!.Graph.Nodes, node => node.NodeType == "Wait");
+        Assert.Equal(NodeState.Waiting, waitNode.State);
+        Assert.Equal(0, waitNode.DeliveryCount);
     }
 
     /// <summary><c>Submit</c> → Wait <c>Review</c>（approve → Approved / reject → Rejected）の定義。</summary>
@@ -586,7 +582,6 @@ public sealed class StandaloneDefinitionUseCaseTests
             """;
         var done = false;
         var states = new StateTable()
-            .AddWait("Hold", "Go")
             .Add("Done", _ => { done = true; return null; });
         using var engine = ExecutionEngineTestHarness.Create();
         var id = engine.Start(Compile(yaml, states));
@@ -601,8 +596,8 @@ public sealed class StandaloneDefinitionUseCaseTests
     }
 
     /// <summary>
-    /// hello-statevia サンプルと同じ定義（Fork の片方の枝が Wait）。Wait の状態はサンプルと同じく <c>bool</c> を返す。
-    /// イベントで Wait を再開すると Join が成立し、<c>Work</c> は枝の先頭の名前をキーにした辞書を受け取る。
+    /// hello-statevia サンプルと同じ定義（Fork の片方の枝が Wait）。
+    /// イベントで Wait を再開すると Join が成立し、<c>Work</c> は枝の先頭の名前をキーにした辞書を受け取る（Wait の枝の値は、再開で受けたイベント名）。
     /// </summary>
     [Fact]
     public async Task PublishEvent_HelloSampleDefinition_JoinsAndPassesBranchOutputs()
@@ -643,11 +638,6 @@ public sealed class StandaloneDefinitionUseCaseTests
         var states = new StateTable()
             .Add("Start", _ => null)
             .Add("Prepare", _ => "prepared")
-            .Add("AskUser", async (ctx, _, ct) =>
-            {
-                await ctx.Events.WaitForEventAsync(ctx.NodeId!, ["UserApproved"], ct);
-                return true;
-            })
             .Add("Work", input => { captured["Work"] = input; return null; })
             .Add("End", _ => null);
         using var engine = ExecutionEngineTestHarness.Create();
@@ -661,7 +651,8 @@ public sealed class StandaloneDefinitionUseCaseTests
         // Assert
         var workInput = AsMap(captured["Work"]);
         Assert.Equal("prepared", workInput["Prepare"]);
-        Assert.True(Assert.IsType<bool>(workInput["AskUser"]));
+        var askUserOutput = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(workInput["AskUser"]);
+        Assert.Equal("UserApproved", askUserOutput["event"]);
     }
 
     /// <summary>
@@ -738,7 +729,7 @@ public sealed class StandaloneDefinitionUseCaseTests
     /// 再開後の Join で、保存前に終わった枝の書き込みと Wait の枝の書き込みがどちらも親に戻る。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_WaitInBranch_ResumesOnAnotherEngineAndJoins()
+    public async Task Restore_WaitInBranch_ResumesOnAnotherEngineAndJoins()
     {
         // Arrange
         const string yaml = """
@@ -782,7 +773,6 @@ public sealed class StandaloneDefinitionUseCaseTests
         StateTable States() => new StateTable()
             .Add("Request", _ => new Dictionary<string, object?> { ["id"] = "REQ-1" })
             .Add("AutoCheck", _ => "ok")
-            .AddWait("Approval", "approve")
             .Add("Record", _ => "approved")
             .Add("Final", input => { captured["Final"] = input; return null; });
         using var engine1 = ExecutionEngineTestHarness.Create();
@@ -795,7 +785,9 @@ public sealed class StandaloneDefinitionUseCaseTests
 
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create();
-        engine2.ImportCheckpoint(Compile(yaml, States()), JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!);
+        var restored = JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!;
+        engine2.Restore(restored.ExecutionId, Compile(yaml, States()), restored);
+        engine2.Run(restored.ExecutionId);
         engine2.ResumeWaitNode(id, waitNodeId, "approve");
         await WaitUntilAsync(() => engine2.GetSnapshot(id) is { IsCompleted: true });
 
@@ -827,7 +819,6 @@ public sealed class StandaloneDefinitionUseCaseTests
             """;
         var done = false;
         var states = new StateTable()
-            .AddWait("Hold", "go")
             .Add("Done", _ => { done = true; return null; });
         using var engine = ExecutionEngineTestHarness.Create();
         var id = engine.Start(Compile(yaml, states));
@@ -927,15 +918,5 @@ public sealed class StandaloneDefinitionUseCaseTests
             Executors[name] = new DefaultStateExecutor(run);
             return this;
         }
-
-        /// <summary>
-        /// <c>wait.events</c> の状態を登録する。ノード単位でイベントを待ち、受け取ったイベント名を <c>event</c> に載せて返す。
-        /// </summary>
-        public StateTable AddWait(string name, params string[] eventNames) =>
-            Add(name, async (ctx, _, ct) =>
-            {
-                var eventName = await ctx.Events.WaitForEventAsync(ctx.NodeId!, eventNames, ct);
-                return new Dictionary<string, object?> { ["event"] = eventName };
-            });
     }
 }

@@ -1,3 +1,4 @@
+using Statevia.Core.Engine.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Application.Contracts.Auditing;
@@ -810,7 +811,8 @@ public sealed partial class ExecutionScheduleDispatchServiceTests
             CancellationToken ct) =>
             throw new NotSupportedException();
 
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) =>
+        public bool HasStepSaveFailure(Guid executionId) => false;
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) =>
             throw new NotSupportedException();
 
         public Task<long?> BeginOwnedSessionAsync(

@@ -54,11 +54,11 @@ public sealed partial class ExecutionEngine
         [LoggerMessage(EventId = 50012, Level = LogLevel.Warning, Message = "Condition path resolution warning ExecutionId={ExecutionId} StateName={StateName} Fact={Fact} Path={Path} Reason={Reason}")]
         public static partial void ConditionPathResolutionWarning(ILogger logger, string executionId, string stateName, string fact, string path, string reason);
 
-        [LoggerMessage(EventId = 50013, Level = LogLevel.Warning, Message = "No transition ExecutionId={ExecutionId} StateName={StateName} Fact={Fact}")]
+        [LoggerMessage(EventId = 50013, Level = LogLevel.Error, Message = "No transition ExecutionId={ExecutionId} StateName={StateName} Fact={Fact}")]
         public static partial void NoTransition(ILogger logger, string executionId, string stateName, string fact);
 
-        [LoggerMessage(EventId = 50014, Level = LogLevel.Warning, Message = "Node completion handler failed ExecutionId={ExecutionId}")]
-        public static partial void NodeCompletedHandlerFailed(ILogger logger, Exception exception, string executionId);
+        [LoggerMessage(EventId = 50014, Level = LogLevel.Warning, Message = "Checkpoint sink failed ExecutionId={ExecutionId}")]
+        public static partial void CheckpointSinkFailed(ILogger logger, Exception exception, string executionId);
 
         [LoggerMessage(EventId = 50015, Level = LogLevel.Information, Message = "Execution cancel suppressed transition ExecutionId={ExecutionId} DefinitionName={DefinitionName} StateName={StateName} Fact={Fact}")]
         public static partial void ExecutionCancelSuppressedTransition(ILogger logger, string executionId, string definitionName, string stateName, string fact);
@@ -83,5 +83,14 @@ public sealed partial class ExecutionEngine
 
         [LoggerMessage(EventId = 50022, Level = LogLevel.Error, Message = "State executor not found ExecutionId={ExecutionId} DefinitionName={DefinitionName} StateName={StateName}")]
         public static partial void ExecutorNotFound(ILogger logger, string executionId, string definitionName, string stateName);
+
+        [LoggerMessage(EventId = 50023, Level = LogLevel.Error, Message = "Action outcome unknown and not redelivered ExecutionId={ExecutionId} DefinitionName={DefinitionName} StateName={StateName} NodeId={NodeId} DeliveryCount={DeliveryCount}")]
+        public static partial void ActionOutcomeUnknown(ILogger logger, string executionId, string definitionName, string stateName, string nodeId, int deliveryCount);
+
+        [LoggerMessage(EventId = 50024, Level = LogLevel.Information, Message = "Execution aborted ExecutionId={ExecutionId} DefinitionName={DefinitionName}")]
+        public static partial void ExecutionAborted(ILogger logger, string executionId, string definitionName);
+
+        [LoggerMessage(EventId = 50025, Level = LogLevel.Information, Message = "Execution parked ExecutionId={ExecutionId} DefinitionName={DefinitionName}")]
+        public static partial void ExecutionParked(ILogger logger, string executionId, string definitionName);
     }
 }

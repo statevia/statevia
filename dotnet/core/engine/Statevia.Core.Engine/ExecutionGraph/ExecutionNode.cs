@@ -47,6 +47,11 @@ public sealed class ExecutionNode
     public object? Input { get; set; }
     /// <summary>試行回数（現時点では 1 固定）。</summary>
     public int Attempt { get; set; } = 1;
+
+    /// <summary>
+    /// 同じ論理的な呼び出しを Action に届けた回数。発行済み（Action を呼ぶ）ノードは 1 から数え、Wait と未発行のノードは 0。
+    /// </summary>
+    public int DeliveryCount { get; set; }
     /// <summary>ワーカー識別子。現時点では実行ノード ID を格納する。</summary>
     public string? WorkerId { get; set; }
     /// <summary>

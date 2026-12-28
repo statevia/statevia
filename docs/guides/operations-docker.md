@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.22 |
-| 更新日 | 2026-12-22 |
+| Version | 1.23 |
+| 更新日 | 2026-12-27 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.23（2026-12-27）**: Checkpoint の形式が変わる版へ更新する手順と、Action の並列枠の変え方を書いた。
 
 **Version 1.22（2026-12-22）**: 表を消すマイグレーションを当てる順番を書いた。
 
@@ -92,6 +94,8 @@ docker compose -f docker-compose.yml -f compose/split-runtime.yml \
   up -d --scale worker=2 --force-recreate worker
 ```
 
+1 台の Worker が同時に呼ぶ Action の数（Action の並列枠）は、既定で 4 です。時間のかかる Action が多いときは、`worker` の `environment` に `Statevia__Runtime__Worker__ActionParallelism` を足して広げます。`.env` からは変えられません。目安は [service-capacity.md](../reference/service-capacity.md#action-の並列枠と完了レート) です。
+
 ### Worker を安全に止める
 
 Worker は停止の合図（SIGTERM）を受けると、処理中の実行を待機か終端まで進めてから止まります（ドレイン。動きは [durability.md](../concepts/durability.md#計画的な停止ドレイン)）。この時間を確保できるように、コンテナの実行環境が強制終了するまでの猶予を設定してください。
@@ -125,6 +129,25 @@ Worker は停止の合図（SIGTERM）を受けると、処理中の実行を待
 docker compose -f docker-compose.yml -f compose/split-runtime.yml down
 docker compose up -d
 ```
+
+## Checkpoint の形式が変わる版へ更新する
+
+Checkpoint（実行を続きから再開するための記録）の形式の版は、2026-12 に 1 から 2 へ変わりました。新しい Worker は版 1 を読めず、変換する仕組みもありません。**版 1 の Checkpoint を書く版から更新するときは、先に、終わっていない実行をすべて終わらせてください。**
+
+終わらせずに更新すると、待機などで止まっていた実行は再開に失敗し続け、`ACTIVE` のまま残ります。更新した後では、キャンセルしても終わりません。
+
+1. 新しい実行が始まらないようにする。定期実行を無効にし、外部からの開始も止める。
+2. 古い版のまま、動いている実行が終わるのを待つ。待機中の実行は、再開するかキャンセルする。
+3. 残りが 0 件になったことを、全テナントについて DB で確かめる。
+
+   ```sql
+   SELECT count(*) FROM executions WHERE status NOT IN ('Completed', 'Failed', 'Cancelled');
+   ```
+
+4. Service API と Worker をすべて止めてから、新しい版で起動する。古い Worker と新しい Worker を同時に動かさない。
+5. 止めた定期実行を有効に戻す。
+
+実行を残さなくてよい開発環境では、代わりに DB を作り直せます。定義・ユーザー・監査記録も含めて、DB のデータはすべて消えます。
 
 ## ログ収集例（任意: Fluent Bit / Loki / Grafana）
 

@@ -1,4 +1,5 @@
 using Statevia.Core.Application.Contracts.Persistence;
+using Statevia.Core.Engine.Abstractions;
 
 namespace Statevia.Core.Application.Contracts.Services;
 
@@ -238,12 +239,12 @@ public interface IExecutionService
         CancellationToken ct);
 
     /// <summary>
-    /// ステップ完了時に checkpoint を保存する（Unload しない）。
+    /// ステップ完了時に、休止する断面なら checkpoint を保存する（Unload しない）。
     /// </summary>
-    /// <param name="engineExecutionId">Engine 辞書キー。</param>
+    /// <param name="stepCheckpoint">Engine が渡したステップの Checkpoint。休止する断面かの判定に使う。保存するのは、書き込みの直前に取り直した断面。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
-    Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct);
+    Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct);
 
     /// <summary>
     /// Worker セッションの所有を獲得しトラッカーへ登録する。
@@ -281,6 +282,17 @@ public interface IExecutionService
     /// <param name="executionId">Execution ID。</param>
     /// <returns>放棄と Unload が終わると完了するタスク。</returns>
     Task AbandonLocalOwnedSessionAsync(Guid executionId);
+
+    /// <summary>
+    /// いまの所有で、ステップを保存できずに Engine を打ち切ったか。
+    /// </summary>
+    /// <remarks>
+    /// true なら、実行は途中で止まっている。Worker は work item を終えず、所有も手放さずに、ローカルだけを捨てる
+    /// （<see cref="AbandonLocalOwnedSessionAsync"/>）。lease が切れた後に、突然の停止と同じ経路で引き継がれる。
+    /// </remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>打ち切っていれば <see langword="true"/>。</returns>
+    bool HasStepSaveFailure(Guid executionId);
 
     /// <summary>
     /// ローカル Engine の Load が Wait Unload または終端になるまで待つ（Worker の 1 claim = 1 Load）。

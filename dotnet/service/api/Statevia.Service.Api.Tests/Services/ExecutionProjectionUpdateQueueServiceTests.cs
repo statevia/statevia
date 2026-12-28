@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Contracts.Limits;
+using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Service.Api.Configuration;
@@ -19,7 +20,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 {
     private sealed class FakeExecutionEngine : IExecutionEngine
     {
-        private Func<string, Task>? _nodeCompletedHandler;
+        private ICheckpointSink? _checkpointSink;
         private Func<string, string, Task>? _suspendHandler;
         private Func<ForkExpansionEvent, Task>? _forkExpansionHandler;
 
@@ -52,9 +53,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public string ExportExecutionGraph(string executionId) =>
             throw new NotSupportedException();
 
-        public void SetNodeCompletedHandler(Func<string, Task>? handler)
+        public void SetCheckpointSink(ICheckpointSink? sink)
         {
-            _nodeCompletedHandler = handler;
+            _checkpointSink = sink;
         }
 
         public void SetSuspendHandler(Func<string, string, Task>? handler)
@@ -77,7 +78,26 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         public ExecutionRuntimeCheckpoint? ExportCheckpoint(string executionId) => null;
 
-        public void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+        public void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+        {
+        }
+
+        public ExecutionRuntimeCheckpoint Create(
+            CompiledWorkflowDefinition definition,
+            string? executionId = null,
+            object? input = null,
+            string? initialState = null,
+            ForkBranchStart? forkBranch = null) =>
+            throw new NotSupportedException();
+
+        public void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null)
+        {
+        }
+
+        public Task ParkAsync(string executionId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public void Abort(string executionId)
         {
         }
 
@@ -85,14 +105,36 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         // ステップ完了・Suspend・Fork 展開の 3 つのハンドラがすべて登録されているか。
         internal bool HasAllHandlers =>
-            _nodeCompletedHandler is not null && _suspendHandler is not null && _forkExpansionHandler is not null;
+            _checkpointSink is not null && _suspendHandler is not null && _forkExpansionHandler is not null;
 
         // 3 つのハンドラのどれかが登録されたまま残っているか。
         internal bool HasAnyHandler =>
-            _nodeCompletedHandler is not null || _suspendHandler is not null || _forkExpansionHandler is not null;
+            _checkpointSink is not null || _suspendHandler is not null || _forkExpansionHandler is not null;
 
         internal Task EmitNodeCompletedAsync(Guid executionId) =>
-            _nodeCompletedHandler?.Invoke(executionId.ToString("D")) ?? Task.CompletedTask;
+            _checkpointSink?.AcceptAsync(CreateCheckpoint(executionId), CancellationToken.None).AsTask() ?? Task.CompletedTask;
+
+        /// <summary>渡し先が使うのは実行 ID だけなので、ほかは空の Checkpoint を作る。</summary>
+        private static ExecutionRuntimeCheckpoint CreateCheckpoint(Guid executionId) =>
+            new()
+            {
+                ExecutionId = executionId.ToString("D"),
+                DefinitionName = "def",
+                ActiveStates = [],
+                StateAttempts = new Dictionary<string, int>(),
+                StateOutputs = new Dictionary<string, System.Text.Json.JsonElement?>(),
+                AppliedPublishClientEventIds = [],
+                AppliedCancelClientEventIds = [],
+                Context = new CheckpointContextData { States = new Dictionary<string, System.Text.Json.JsonElement?>() },
+                Graph = new CheckpointGraphData { Nodes = [], Edges = [] },
+                Join = new CheckpointJoinData
+                {
+                    JoinStateResults = new Dictionary<string, IReadOnlyDictionary<string, CheckpointJoinObserved>>(),
+                    JoinSourceNodeIds = new Dictionary<string, IReadOnlyDictionary<string, string>>(),
+                    StartedJoins = []
+                },
+                PendingWaits = []
+            };
 
         internal Task EmitSuspendAsync(string executionId, string nodeId) =>
             _suspendHandler?.Invoke(executionId, nodeId) ?? Task.CompletedTask;
@@ -137,7 +179,8 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
         public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct)
+        public bool HasStepSaveFailure(Guid executionId) => false;
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct)
         {
             LastKeepLoadedToken = ct;
             return Task.CompletedTask;
@@ -224,7 +267,8 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
         public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) => Task.CompletedTask;
+        public bool HasStepSaveFailure(Guid executionId) => false;
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) => Task.CompletedTask;
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
         public Task<bool> RenewOwnedSessionLeaseAsync(Guid executionId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult(true);
         public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct) => Task.CompletedTask;
@@ -303,7 +347,8 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
         public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) => Task.CompletedTask;
+        public bool HasStepSaveFailure(Guid executionId) => false;
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) => Task.CompletedTask;
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
         public Task<bool> RenewOwnedSessionLeaseAsync(Guid executionId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult(true);
         public Task EndOwnedSessionAsync(Guid executionId, CancellationToken ct) => Task.CompletedTask;
@@ -1150,6 +1195,8 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             scopeFactory,
             executionEngine,
             queue,
+            new ExecutionOwnershipTracker(),
+            TimeProvider.System,
             NullLogger<EngineHandlerRegistrationService>.Instance);
         return new ProjectionPipeline(queue, registrar);
     }

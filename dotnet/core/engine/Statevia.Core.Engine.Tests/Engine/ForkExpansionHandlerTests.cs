@@ -60,6 +60,9 @@ public sealed class ForkExpansionHandlerTests
             SchemaVersion = exported.SchemaVersion,
             ExecutionId = exported.ExecutionId,
             DefinitionName = exported.DefinitionName,
+            GraphHash = exported.GraphHash,
+            CheckpointSeq = exported.CheckpointSeq,
+            Phase = exported.Phase,
             IsCompleted = exported.IsCompleted,
             IsCancelled = exported.IsCancelled,
             IsFailed = exported.IsFailed,
@@ -86,7 +89,8 @@ public sealed class ForkExpansionHandlerTests
                 }
             }
         };
-        engine.ImportCheckpoint(def, checkpoint);
+        engine.Restore(checkpoint.ExecutionId, def, checkpoint);
+        engine.Run(checkpoint.ExecutionId);
 
         // Act
         engine.CompletePhysicalJoin(
@@ -325,11 +329,11 @@ public sealed class ForkExpansionHandlerTests
         var def = CreateForkDefinition();
         var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
         var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        engine.SetNodeCompletedHandler(_ =>
+        engine.SetCheckpointSink(new DelegateCheckpointSink(_ =>
         {
             completed.TrySetResult(true);
             return Task.CompletedTask;
-        });
+        }));
 
         // Act
         var executionId = engine.Start(def, initialState: "A");

@@ -55,23 +55,24 @@ internal sealed class ExecutionCheckpointService(
     /// </para>
     /// <para>所有中と、所有を手放した後に残った Engine は、その世代が DB と一致するときだけ保存する（一致しなければログのみ）。
     /// 世代が分からなければ、所有を獲得した Worker がまだいない実行だけ保存する。</para>
-    /// <para>Engine ID が GUID でない、export が null、または Engine が終端のときは何もしない。終端は Worker のセッションが記録する。</para>
+    /// <para>Engine ID が GUID でない、Engine に載っていない、または終端のときは何もしない。終端は Worker のセッションが記録する。</para>
     /// </remarks>
-    /// <param name="engineExecutionId">Engine 辞書キー。</param>
+    /// <param name="stepCheckpoint">ステップの Checkpoint。休止する断面かの判定に使う（保存するのは、ゲートの中で取り直した断面）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
-    public async Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct)
+    public async Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(engineExecutionId);
+        ArgumentNullException.ThrowIfNull(stepCheckpoint);
+        var engineExecutionId = stepCheckpoint.ExecutionId;
         if (!Guid.TryParse(engineExecutionId, out var executionId))
         {
             logger.SkipKeepLoadedCheckpointInvalidExecutionId(engineExecutionId);
             return;
         }
 
-        // 保存しない実行がほとんどなので、ゲートで待たせる前に確かめる。
-        if (engine.ExportCheckpoint(engineExecutionId) is not { IsTerminal: false } candidate
-            || !await progressRecorder.IsPausePointAsync(executionId, candidate, ct).ConfigureAwait(false))
+        // 保存しない実行がほとんどなので、ゲートで待たせる前に、渡された断面で確かめる（Engine から取り直さない）。
+        if (stepCheckpoint.IsTerminal
+            || !await progressRecorder.IsPausePointAsync(executionId, stepCheckpoint, ct).ConfigureAwait(false))
         {
             return;
         }
@@ -80,6 +81,13 @@ internal sealed class ExecutionCheckpointService(
         var engineGeneration = ownership.GetEngineGenerationOrNull(executionId);
         if (engine.ExportCheckpoint(engineExecutionId) is not { IsTerminal: false } checkpoint)
             return;
+
+        // 待つ間に Engine が先へ進んでいたら、進んだ断面で確かめ直す。休止しない断面は、次の休止まで保存しない。
+        if (checkpoint.CheckpointSeq != stepCheckpoint.CheckpointSeq
+            && !await progressRecorder.IsPausePointAsync(executionId, checkpoint, ct).ConfigureAwait(false))
+        {
+            return;
+        }
 
         try
         {
@@ -151,7 +159,7 @@ internal sealed class ExecutionCheckpointService(
         string nodeId,
         CancellationToken ct)
     {
-        // 合流のために親を載せ直すと、Fork 展開の通知がもう一度出る。子はもうそろっているので、待機として保存せず、所有も手放さない。
+        // Fork 展開の処理が遅れ、先に合流が始まることがある。子はもうそろっているので、待機として保存せず、所有も手放さない。
         if (ownership.IsJoining(executionId, nodeId))
         {
             logger.SkipForkExpansionPersistWhileJoining(executionId, nodeId);
@@ -198,7 +206,7 @@ internal sealed class ExecutionCheckpointService(
             // Engine だけが動いているなら、終わった実行を進めないように降ろす。所有は Worker が処理の終わりに手放す。
             if (engine.GetSnapshot(engineExecutionId) is not { IsTerminal: true })
             {
-                engine.Unload(engineExecutionId);
+                engine.AbortAndUnload(engineExecutionId);
                 logger.UnloadAfterWaitAlreadyTerminal(executionId, nodeId);
             }
 
@@ -219,7 +227,7 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
-        engine.Unload(engineExecutionId);
+        engine.AbortAndUnload(engineExecutionId);
 
         if (fenceLost)
         {
@@ -345,8 +353,7 @@ internal sealed class ExecutionCheckpointService(
     /// <c>ExpandFork</c> 完了より先に進みうる。その場合の Unload は decide Wait を失わせる。
     /// </para>
     /// <para>
-    /// 親を checkpoint から復元すると、物理 Fork の元ノードは出辺が無いため完了フロンティアとして再処理され、
-    /// Fork 展開の通知がもう一度出る。この遅れた Persist が Join → 後続 State の途中で Running の断面を書いて
+    /// 復元では Fork 展開の通知は出ないので、対象は最初の展開の処理が遅れたときだけである。この遅れた Persist が Join → 後続 State の途中で Running の断面を書いて
     /// Unload すると、後続の完了（Execution の Completed）が投影されずに失われる。
     /// </para>
     /// <para>

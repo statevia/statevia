@@ -323,4 +323,16 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Level = LogLevel.Warning,
         Message = "A leftover engine for execution {ExecutionId} could not be unloaded")]
     public static partial void LeftoverEngineDiscardFailed(this ILogger logger, Exception exception, Guid executionId);
+
+    /// <summary>ステップを保存できずに打ち切った実行を、ローカルだけ捨てたことを記録する。</summary>
+    /// <remarks>work item と所有は残し、lease が切れた後に引き継がれる。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70021,
+        Level = LogLevel.Warning,
+        Message = "Execution work item {WorkItemId} stopped because a step of execution {ExecutionId} could not be saved; it will be taken over after the lease expires. TenantId={tenantId}")]
+    public static partial void WorkItemStepNotSaved(this ILogger logger, Guid workItemId, Guid executionId, Guid? tenantId);
 }

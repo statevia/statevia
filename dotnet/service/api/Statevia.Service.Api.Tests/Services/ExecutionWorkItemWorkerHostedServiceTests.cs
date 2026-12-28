@@ -338,6 +338,54 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
     }
 
     /// <summary>
+    /// ステップを保存できずに Engine が打ち切られたら、処理が例外で終わったかによらず、ローカルだけを捨てて、work item も所有も手放さない
+    /// （lease が切れた後に、突然の停止と同じ経路で引き継がせる）。
+    /// </summary>
+    /// <param name="processingThrows">処理の途中で例外になったなら true。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteAsync_WhenStepSaveFailed_AbandonsLocallyAndKeepsWorkItemAndOwnership(bool processingThrows)
+    {
+        // Arrange
+        var item = new ExecutionWorkItemRow
+        {
+            WorkItemId = Guid.Parse("83838383-8383-8383-8383-838383838383"),
+            ExecutionId = Guid.Parse("73737373-7373-7373-7373-737373737373"),
+            Kind = ExecutionWorkItemKinds.Resume,
+            Payload = JsonSerializer.Serialize(
+                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Recovery),
+                ExecutionWorkItemPayloadJson.Options),
+            AvailableAt = DateTime.UtcNow,
+            Attempts = 20,
+            CreatedAt = DateTime.UtcNow
+        };
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var executions = new RecordingExecutionService
+        {
+            BeginGenerationToReturn = 1,
+            StepSaveFailed = true,
+            RecoverException = processingThrows ? new InvalidOperationException("the engine is no longer loaded") : null
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
+
+        // Act
+        await sut.StartAsync(cts.Token);
+        await WaitUntilAsync(() => executions.AbandonCalls > 0, TimeSpan.FromSeconds(1.5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, executions.AbandonCalls);
+        Assert.Equal(0, executions.EndOwnedSessionCalls);
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(0, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, queue.ReleaseCallCount);
+        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+    }
+
+    /// <summary>
     /// 失敗を記録するときに所有を失っていたら、work item を Complete せず、試行に数えずに戻し、ローカルの所有を捨てる。
     /// 恒久の失敗と試行の上限のどちらでも同じに扱う。
     /// </summary>
@@ -2385,6 +2433,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
                         IsCancelled = false,
                         IsFailed = false
                     };
+                case nameof(IExecutionEngine.Abort):
+                    // 手放すときは Abort してから Unload する。Abort は記録しない。
+                    return null;
                 case nameof(IExecutionEngine.Unload):
                     Attempted.Add(executionId);
                     return executionId == FailingExecutionId
@@ -2804,6 +2855,11 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             return Task.CompletedTask;
         }
 
+        /// <summary>true なら、ステップを保存できずに Engine を打ち切った実行として答える。</summary>
+        public bool StepSaveFailed { get; set; }
+
+        public bool HasStepSaveFailure(Guid executionId) => StepSaveFailed;
+
         public Task AbandonLocalOwnedSessionAsync(Guid executionId)
         {
             Interlocked.Increment(ref _abandonCalls);
@@ -2986,7 +3042,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) =>
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) =>
             throw new NotImplementedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>

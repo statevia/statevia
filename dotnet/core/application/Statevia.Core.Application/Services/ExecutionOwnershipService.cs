@@ -179,7 +179,7 @@ internal sealed class ExecutionOwnershipService(
         }
 
         if (ownership.TryClear(executionId, ownerGeneration) && loaded)
-            engine.Unload(engineId);
+            engine.AbortAndUnload(engineId);
     }
 
     /// <summary>
@@ -233,7 +233,7 @@ internal sealed class ExecutionOwnershipService(
         var engineId = executionId.ToString();
         try
         {
-            engine.Unload(engineId);
+            engine.AbortAndUnload(engineId);
         }
 #pragma warning disable CA1031 // ローカル放棄はベストエフォート。Unload 失敗で Worker を止めない。
         catch (Exception exception)
@@ -245,9 +245,18 @@ internal sealed class ExecutionOwnershipService(
         return Task.CompletedTask;
     }
 
+    /// <summary>いまの所有で、ステップを保存できずに Engine を打ち切ったか。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <returns>打ち切っていれば <see langword="true"/>。</returns>
+    public bool HasStepSaveFailure(Guid executionId) => ownership.HasStepSaveFailure(executionId);
+
     /// <summary>
     /// ローカル Engine が終端または durable Wait まで進むのを待ち、終端なら記録し、待機なら保存して、Unload する。
     /// </summary>
+    /// <remarks>
+    /// 分岐の子の終わりを待つ親を Checkpoint から載せ直しただけのときは、進むものが無いので、保存せずにすぐ Unload する
+    /// （<see cref="IsUnchangedJoinWaitAsync"/>）。残すと、無進捗の上限まで所有を握り、合流の処理が所有を取れない。
+    /// </remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="noProgressTimeout">
     /// 非 Wait Running が無い無進捗の上限。<see cref="Timeout.InfiniteTimeSpan"/> 以下なら watchdog しない。
@@ -264,6 +273,7 @@ internal sealed class ExecutionOwnershipService(
         var idleWatch = System.Diagnostics.Stopwatch.StartNew();
         var watchdogEnabled = noProgressTimeout > TimeSpan.Zero
             && noProgressTimeout != Timeout.InfiniteTimeSpan;
+        long? checkedSeq = null;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -282,17 +292,14 @@ internal sealed class ExecutionOwnershipService(
             // recovery hydrate 後など、PendingWaits があるのに Unload されていない場合がある。
             if (checkpoint is { PendingWaits.Count: > 0 } && !runningNonWait)
             {
-                var waitNodeId = checkpoint.PendingWaits[0].NodeId;
-                await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, waitNodeId, ct)
-                    .ConfigureAwait(false);
-
-                // 保存の間に Cancel などで Engine が終端になり、載ったままなら、ループの先頭の終端の分岐で終端の記録と Unload まで行う。
-                // 保存の側は、Engine が終端なら何も保存せず、降ろさない（ExecutionCheckpointService）。
-                if (engine.GetSnapshot(engineId) is { IsTerminal: true })
-                    continue;
-
+                await PersistWaitAndUnloadAsync(executionId, checkpoint.PendingWaits[0].NodeId, ct).ConfigureAwait(false);
                 return;
             }
+
+            if (await TryUnloadUnchangedJoinWaitAsync(executionId, checkpoint, checkedSeq, ct).ConfigureAwait(false))
+                return;
+
+            checkedSeq = checkpoint?.CheckpointSeq;
 
             if (runningNonWait)
             {
@@ -300,15 +307,88 @@ internal sealed class ExecutionOwnershipService(
             }
             else if (IsNoProgressTimedOut(watchdogEnabled, idleWatch, noProgressTimeout))
             {
-                await checkpoints.PersistCheckpointKeepLoadedAsync(engineId, ct).ConfigureAwait(false);
-                engine.Unload(engineId);
-                logger.NoProgressWatchdogUnloaded(executionId, idleWatch.ElapsedMilliseconds);
-                await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
+                await UnloadStalledEngineAsync(executionId, idleWatch.ElapsedMilliseconds, ct).ConfigureAwait(false);
                 return;
             }
 
             await Task.Delay(LocalExecutionLoadPollInterval, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>待機に着いた実行を保存して降ろす。保存の間に終端になっていれば、終端を記録して降ろす。</summary>
+    /// <remarks>
+    /// 保存の間に Cancel などで Engine が終端になると、保存の側は何も保存せず、降ろさない（<see cref="ExecutionCheckpointService"/>）。
+    /// 終端は変わらないので、ここで終端の記録と Unload まで行う。
+    /// </remarks>
+    private async Task PersistWaitAndUnloadAsync(Guid executionId, string waitNodeId, CancellationToken ct)
+    {
+        var engineId = executionId.ToString();
+        await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, waitNodeId, ct).ConfigureAwait(false);
+        if (engine.GetSnapshot(engineId) is { IsTerminal: true })
+        {
+            ct.ThrowIfCancellationRequested();
+            await FinishTerminalEngineAsync(executionId, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>無進捗の上限に達した Engine を、休止する断面なら保存してから降ろし、投影の更新を積む。</summary>
+    private async Task UnloadStalledEngineAsync(Guid executionId, long idleMilliseconds, CancellationToken ct)
+    {
+        var engineId = executionId.ToString();
+        if (engine.ExportCheckpoint(engineId) is { } stalled)
+            await checkpoints.PersistCheckpointKeepLoadedAsync(stalled, ct).ConfigureAwait(false);
+
+        engine.AbortAndUnload(engineId);
+        logger.NoProgressWatchdogUnloaded(executionId, idleMilliseconds);
+        await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>載せ直してから何も進んでいない合流待ちの実行なら、保存せずに降ろす。</summary>
+    /// <remarks>同じ断面は 1 回だけ確かめる（ポーリングのたびに DB を読まない）。</remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="checkpoint">Engine から取った断面。Engine に無ければ null。</param>
+    /// <param name="checkedSeq">前回のポーリングで見た断面の連番。初回は null。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>降ろしたら <see langword="true"/>。</returns>
+    private async Task<bool> TryUnloadUnchangedJoinWaitAsync(
+        Guid executionId,
+        ExecutionRuntimeCheckpoint? checkpoint,
+        long? checkedSeq,
+        CancellationToken ct)
+    {
+        if (checkpoint is not { Phase: ExecutionPhase.Parked, PendingWaits.Count: 0 }
+            || checkpoint.CheckpointSeq == checkedSeq
+            || !await IsUnchangedJoinWaitAsync(executionId, checkpoint, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        engine.Unload(executionId.ToString());
+        logger.UnloadedRestoredJoinWait(executionId);
+        return true;
+    }
+
+    /// <summary>合流待ちの断面が、保存済みの Checkpoint から進んでいないか。</summary>
+    /// <remarks>
+    /// Fork に着いた直後も、発行済みも待機も無い断面になる。そのときは Fork 展開の処理が子を作って保存し、降ろすので、ここでは降ろさない。
+    /// ステップを反映するたびに Engine が連番を増やすので、保存済みの連番と同じなら、載せ直してから何も進んでいない。
+    /// </remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="joinWait">Engine から取った、発行済みも待機も無い断面。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>保存済みの Checkpoint と連番が同じなら <see langword="true"/>。</returns>
+    private async Task<bool> IsUnchangedJoinWaitAsync(
+        Guid executionId,
+        ExecutionRuntimeCheckpoint joinWait,
+        CancellationToken ct)
+    {
+        var document = await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt),
+                ct)
+            .ConfigureAwait(false);
+        return document is not null
+            && ExecutionEngineSession.TryParseRuntimeCheckpoint(document.CheckpointJson, out var stored, out _)
+            && stored.CheckpointSeq == joinWait.CheckpointSeq;
     }
 
     /// <summary>終端に着いた Engine を仕上げて降ろす。所有を持っていれば終端を記録する。</summary>

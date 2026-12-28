@@ -1,10 +1,11 @@
 namespace Statevia.Runtime.Configuration;
 
-/// <summary>ワーカーのプロセス内並列と無進捗 watchdog、試行上限、ドレインの上限時間の起動設定。</summary>
+/// <summary>ワーカーのプロセス内並列、Action の並列枠、無進捗 watchdog、試行上限、ドレインの上限時間の起動設定。</summary>
 /// <remarks>
 /// <para>セクション <c>Statevia:Runtime:Worker</c>。API 内 HostedService と split-runtime の worker で同じキーを読む。</para>
 /// <para>範囲外は <c>ValidateOnStart</c> で起動失敗する。既定へ黙って落とさない。</para>
 /// <para>既定 <see cref="MaxConcurrency"/> は 1（現行の直列互換）。上限 64 は暴発防止であり容量の推奨ではない。</para>
+/// <para>既定 <see cref="ActionParallelism"/> は 4。Engine がプロセス全体で同時に呼ぶ Action の数で、work item の同時処理数（<see cref="MaxConcurrency"/>）とは別の値。</para>
 /// <para>既定 <see cref="MaxAttempts"/> は 20。所有獲得失敗はカウントしない。</para>
 /// <para>既定 <see cref="DrainTimeout"/> は 5 分。停止の合図の後、載せている実行を待機か終端まで進めて待つ時間（ドレイン）の上限。0 は待たない。</para>
 /// </remarks>
@@ -24,6 +25,15 @@ public sealed class WorkerRuntimeOptions
 
     /// <summary>Cancel は短時間のため大きな値は不要。</summary>
     public const int MaxCancelConcurrency = 8;
+
+    /// <summary>Action の並列枠の下限。0 では Action を 1 つも呼べない。</summary>
+    public const int MinActionParallelism = 1;
+
+    /// <summary>Action の並列枠の上限。暴発防止であり推奨値ではない。</summary>
+    public const int MaxActionParallelism = 64;
+
+    /// <summary>Action の並列枠の既定。設定が無いときの Engine の既定と同じ値にする。</summary>
+    public const int DefaultActionParallelism = 4;
 
     /// <summary>無進捗判定の最短。これより短いと遅い persist を誤検知する。</summary>
     public static readonly TimeSpan MinNoProgressTimeout = TimeSpan.FromSeconds(30);
@@ -50,6 +60,15 @@ public sealed class WorkerRuntimeOptions
 
     /// <summary>Cancel 制御ループの同時処理件数。既定 1。</summary>
     public int CancelConcurrency { get; set; } = MinCancelConcurrency;
+
+    /// <summary>
+    /// Action の並列枠。Engine がプロセス全体で同時に呼ぶ Action の数の上限。既定 4、範囲 1〜64。
+    /// </summary>
+    /// <remarks>
+    /// <para>起動時に 1 回だけ読み、Worker を動かすプロセスの Engine に渡す。Worker を動かさないプロセスでは使わない（範囲の検証は行う）。</para>
+    /// <para>実行 1 件あたりの上限ではない。待機（Wait）は枠を使わない。</para>
+    /// </remarks>
+    public int ActionParallelism { get; set; } = DefaultActionParallelism;
 
     /// <summary>
     /// 非 Wait Running が無い無進捗がこの時間を超えたら Unload する。既定 10 分。

@@ -140,6 +140,10 @@ internal sealed class ExecutionForkJoinCoordinator(
                 ownership.MarkJoining(parentExecutionId, forkNodeId);
                 await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(parentExecutionId, execution, ct)
                     .ConfigureAwait(false);
+                // 受け付け済みの Cancel を反映して取り消し済みで載ったら、合流を進めない。終端は、所有を持つ Worker のセッションが記録する。
+                if (engine.GetSnapshot(parentExecutionId.ToString()) is { IsCancelled: true })
+                    return;
+
                 if (IsPhysicalJoinAlreadyCompleted(
                         engine.ExportExecutionGraph(parentExecutionId.ToString()),
                         forkNodeId,
@@ -322,7 +326,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 ct)
             .ConfigureAwait(false);
 
-        engine.Unload(parentExecutionId.ToString());
+        engine.AbortAndUnload(parentExecutionId.ToString());
     }
 
     /// <summary>Join 充足時に親 Engine で物理 Join を完了し、実行の記録を書いて投影を積む。</summary>

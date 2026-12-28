@@ -5,56 +5,55 @@ using Xunit;
 
 namespace Statevia.Core.Engine.Tests.Engine;
 
-/// <summary>Export / Unload / Import / Resume のチェックポイント往復を検証する。</summary>
+/// <summary>Export / Unload / Restore / Resume のチェックポイント往復を検証する。</summary>
 public sealed class ExecutionRuntimeCheckpointTests
 {
     /// <summary>
-    /// ステップ完了時点（次遷移前）の checkpoint を Import すると、完了フロンティアから継続して終端に達する。
+    /// 開始のステップの Checkpoint（先頭の State が発行済み）を Restore すると、遷移を評価し直さず、発行済みを再発行して終端に達する。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_CompletedFrontierWithoutOutgoing_ContinuesToEnd()
+    public async Task Restore_DispatchedNode_RedispatchesAndContinuesToEnd()
     {
-        // Arrange: A 完了通知中に Export+Unload し、ProcessFact 前の断面を固定する。
+        // Arrange: 開始のステップの保存中に Export+Unload し、先頭の Action が呼ばれる前の断面を固定する。
         var definition = CreateTwoStepDefinition();
         using var engine1 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
         ExecutionRuntimeCheckpoint? captured = null;
-        engine1.SetNodeCompletedHandler(executionId =>
+        engine1.SetCheckpointSink(new DelegateCheckpointSink(executionId =>
         {
             if (captured is not null)
                 return Task.CompletedTask;
 
             captured = engine1.ExportCheckpoint(executionId);
+            engine1.Abort(executionId);
             engine1.Unload(executionId);
             return Task.CompletedTask;
-        });
+        }));
 
         var executionId = engine1.Start(definition);
         await WaitUntilAsync(() => captured is not null);
 
         Assert.NotNull(captured);
         Assert.Empty(captured!.PendingWaits);
-        Assert.Contains(captured.Graph.Nodes, n =>
-            string.Equals(n.NodeName, "StepA", StringComparison.OrdinalIgnoreCase)
-            && n.CompletedAt is not null);
-        Assert.DoesNotContain(captured.Graph.Edges, e =>
-            captured.Graph.Nodes.Any(n =>
-                string.Equals(n.NodeName, "StepA", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(n.NodeId, e.From, StringComparison.OrdinalIgnoreCase)));
+        var dispatched = Assert.Single(captured.Graph.Nodes);
+        Assert.Equal("StepA", dispatched.NodeName);
+        Assert.Null(dispatched.CompletedAt);
+        Assert.Equal(1, dispatched.DeliveryCount);
 
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine2.ImportCheckpoint(definition, captured);
+        engine2.Restore(captured.ExecutionId, definition, captured);
+        engine2.Run(captured.ExecutionId);
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);
 
         // Assert
-        var snapshot = engine2.GetSnapshot(executionId);
-        Assert.NotNull(snapshot);
-        Assert.True(snapshot!.IsCompleted);
+        var restored = engine2.ExportCheckpoint(executionId)!;
+        Assert.Equal(2, restored.Graph.Nodes.Single(node => node.NodeName == "StepA").DeliveryCount);
+        Assert.Equal(1, restored.Graph.Nodes.Single(node => node.NodeName == "StepB").DeliveryCount);
     }
 
-    /// <summary>Wait 到達後に Export→Unload→別 Engine で Import→Resume できる。</summary>
+    /// <summary>Wait 到達後に Export→Unload→別 Engine で Restore→Run→Resume できる。</summary>
     [Fact]
-    public async Task ExportUnloadImport_ResumeWait_CompletesExecution()
+    public async Task ExportUnloadRestore_ResumeWait_CompletesExecution()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -71,8 +70,9 @@ public sealed class ExecutionRuntimeCheckpointTests
         Assert.Null(engine1.GetSnapshot(executionId));
 
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine2.ImportCheckpoint(definition, checkpoint);
-        // Wait 登録を待たず即 Resume（pending resume バッファ経路）。
+        engine2.Restore(checkpoint.ExecutionId, definition, checkpoint);
+        engine2.Run(checkpoint.ExecutionId);
+        // 待機は Checkpoint から復元済みなので、Run の直後に再開を受け付ける。
         engine2.ResumeWaitNode(executionId, waitNodeId, "approve");
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);
 
@@ -95,11 +95,11 @@ public sealed class ExecutionRuntimeCheckpointTests
         await WaitUntilAsync(() => engine.ExportCheckpoint(executionId)?.PendingWaits.Count == 1);
 
         var completedAfterPark = 0;
-        engine.SetNodeCompletedHandler(_ =>
+        engine.SetCheckpointSink(new DelegateCheckpointSink(_ =>
         {
             Interlocked.Increment(ref completedAfterPark);
             return Task.CompletedTask;
-        });
+        }));
 
         // Act
         Assert.True(engine.Unload(executionId));
@@ -179,7 +179,6 @@ public sealed class ExecutionRuntimeCheckpointTests
         InitialState = "ApproveTask",
         StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ApproveTask"] = DefaultStateExecutor.Create(new NodeScopedWaitState("approve")),
             ["Approved"] = DefaultStateExecutor.Create(new ImmediateState()),
         }),
     };
@@ -206,17 +205,4 @@ public sealed class ExecutionRuntimeCheckpointTests
             Task.FromResult(input);
     }
 
-    private sealed class NodeScopedWaitState : IState<object?, object?>
-    {
-        private readonly string[] _events;
-
-        public NodeScopedWaitState(params string[] events) => _events = events;
-
-        public async Task<object?> ExecuteAsync(StateContext ctx, object? input, CancellationToken ct)
-        {
-            var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
-            var eventName = await ctx.Events.WaitForEventAsync(nodeId!, _events, ct);
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = eventName };
-        }
-    }
 }

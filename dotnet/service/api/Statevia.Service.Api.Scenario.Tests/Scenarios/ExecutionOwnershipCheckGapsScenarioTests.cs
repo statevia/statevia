@@ -269,7 +269,7 @@ public sealed class ExecutionOwnershipCheckGapsScenarioTests : ScenarioTestBase
                 BindingFlags.Instance | BindingFlags.Public)!;
             await (Task)load.Invoke(
                 Services.GetRequiredService(sessionType),
-                [executionId, execution, CancellationToken.None])!;
+                [executionId, execution, CancellationToken.None, false])!;
             Assert.NotNull(Services.GetRequiredService<IExecutionEngine>().GetSnapshot(executionId.ToString()));
         }
 

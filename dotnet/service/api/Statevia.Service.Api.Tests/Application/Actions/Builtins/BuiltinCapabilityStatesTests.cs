@@ -8,11 +8,6 @@ public sealed class BuiltinCapabilityStatesTests
 {
     private sealed class FakeEventProvider : IEventProvider
     {
-        public Task<string> WaitForEventAsync(string nodeId, IReadOnlyList<string> eventNames, CancellationToken ct) =>
-            Task.FromResult(eventNames[0]);
-
-        public void Resume(string nodeId, string eventName) { }
-
         public void PublishTopic(string topic, object? payloadSummary) { }
     }
 

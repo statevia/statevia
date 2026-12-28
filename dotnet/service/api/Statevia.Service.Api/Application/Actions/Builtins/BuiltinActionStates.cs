@@ -31,39 +31,3 @@ internal sealed class DelayCompleteState : IState<Unit, Unit>
         return Unit.Value;
     }
 }
-
-/// <summary>
-/// wait ブロック用。複数イベントをノードスコープで待機し、受信イベント名を出力する。
-/// </summary>
-/// <remarks>
-/// <para>イベント名一覧は <see cref="Statevia.Service.Api.Application.Definition.ActionExecutorFactory"/> が束ねる。</para>
-/// <para>出力は監査用の <c>{ "event": "&lt;eventName&gt;" }</c>。遷移先の route 解決は Engine（task 7）が eventName で行う。</para>
-/// </remarks>
-internal sealed class WaitOnlyState : IState<Unit, IReadOnlyDictionary<string, string>>
-{
-    private readonly IReadOnlyList<string> _eventNames;
-
-    /// <summary>受付イベント名一覧で Wait 状態を構築する。</summary>
-    /// <param name="eventNames">非空のイベント名。</param>
-    public WaitOnlyState(IReadOnlyList<string> eventNames)
-    {
-        ArgumentNullException.ThrowIfNull(eventNames);
-        if (eventNames.Count == 0)
-        {
-            throw new ArgumentException("eventNames must not be empty.", nameof(eventNames));
-        }
-
-        _eventNames = eventNames;
-    }
-
-    /// <inheritdoc />
-    public async Task<IReadOnlyDictionary<string, string>> ExecuteAsync(StateContext ctx, Unit _, CancellationToken ct)
-    {
-        var nodeId = string.IsNullOrWhiteSpace(ctx.NodeId) ? ctx.StateName : ctx.NodeId;
-        var eventName = await ctx.Events.WaitForEventAsync(nodeId, _eventNames, ct).ConfigureAwait(false);
-        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["event"] = eventName,
-        };
-    }
-}

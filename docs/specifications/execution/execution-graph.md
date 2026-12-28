@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.8 |
-| 更新日 | 2026-12-27 |
+| Version | 1.9 |
+| 更新日 | 2026-12-28 |
 | 関連 | [api-http.md](../api-http.md), [concepts/execution-model.md](../../concepts/execution-model.md), [fork-join.md](fork-join.md) |
 
 ---
+
+**Version 1.9（2026-12-28）**: 深すぎる `input` の失敗だけで同じ状態へ戻る定義は、2 回目の失敗で実行を `Failed` にすると決めた（§4.2）。
 
 **Version 1.8（2026-12-27）**: 公開コードに `execution.value.too_deep`（値のネストが深すぎて、実行の記録に残せない）を足した。`input` / `output` / `vars` の深さの上限を 58 段と決めた（§4.2）。
 
@@ -194,6 +196,7 @@ Engine は値を受け取った時点で検査し、超えたノードを `fact:
 | Fork の分岐先の `input` | 分岐先の先頭の状態。どの枝も始めない | 動かさない |
 
 - 失敗の後は、ほかの失敗と同じく `on.Failed` / `error` を辿る。遷移が無ければ実行を `Failed` にする（[fsm.md](fsm.md)「失敗事実と on.Failed」）。
+- 状態の `input` が深すぎる失敗だけで同じ状態へ戻る定義（`on.Failed` の循環）は、間で Action が動かず結果が変わらないので、2 回目の失敗で実行を `Failed` にする。
 - Fork の分岐先の `input` だけは、分岐先の `on.Failed` / `error` を辿らず、実行を `Failed` にする。Hosted では枝が別の実行になり、書けない値を渡せないためで、Engine 単体でも同じにする。
 - `output` で失敗になった Action は外部への副作用を終えていることがある。`on.Failed` でやり直す定義は、Action を冪等にする。
 - 定義の `output` のパスだけで 58 段を超えるものは、定義の検証で拒否する（[definition.md](../definition.md) §1.6「`output` フィールド」）。

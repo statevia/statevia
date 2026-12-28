@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.22 |
-| 更新日 | 2026-12-20 |
+| Version | 1.23 |
+| 更新日 | 2026-12-27 |
 
 ---
+
+**Version 1.23（2026-12-27）**: `Statevia:Runtime:Worker:ActionParallelism`（Action の並列枠。既定 4）を足した。
 
 **Version 1.22（2026-12-20）**: `ExecutionProjectionQueue` から、投影の再試行の項目（`MaxRetryAttempts`・`RetryBaseDelayMs`・`RetryMaxDelayMs`）を消した。投影の失敗は、30 秒ごとの追いつきがやり直す。
 
@@ -96,6 +98,7 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `EventDelivery:Retry:*` | イベント配送リトライ | 範囲外・`MaxDelayMs < BaseDelayMs` → **起動失敗** |
 | `Statevia:Runtime:EnableInProcess*` | API 内 Worker / DelayWait Scheduler / OwnershipRecovery / ScheduleDispatcher の On/Off。専用 scheduler プロセスはフラグでは止まらない | 既定 On。分離 compose は API 側を false |
 | `Statevia:Runtime:Worker:MaxConcurrency` | Start / Resume のプロセス内同時件数（1〜64、コード既定 1。分離 compose 未設定時 16） | 範囲外 → **起動失敗** |
+| `Statevia:Runtime:Worker:ActionParallelism` | Action の並列枠。1 プロセスで同時に呼ぶ Action の数（1〜64、既定 4）。`MaxConcurrency` とは別の値で、待機中の実行は枠を使わない。Worker を動かさないプロセスでは効かないが、範囲の検証は行う | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:CancelConcurrency` | Cancel 独立ループの同時件数（1〜8、既定 1） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:NoProgressTimeout` | 非 Wait Running が無い無進捗の上限（30 秒〜24 時間、既定 10 分） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:DrainTimeout` | Worker の停止で、処理中の実行が待機か終端に達するのを待つ上限時間（0〜1 時間、既定 5 分。0 は待たずに打ち切る）。プロセスの停止の猶予は、この値に 50 秒を足した長さまで自動で延びる。コンテナの実行環境の猶予は別に延ばす（[Worker を安全に止める](../guides/operations-docker.md#worker-を安全に止める)） | 範囲外 → **起動失敗** |

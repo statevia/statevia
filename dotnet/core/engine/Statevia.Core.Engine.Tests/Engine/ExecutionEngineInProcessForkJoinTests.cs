@@ -272,7 +272,7 @@ public sealed class ExecutionEngineInProcessForkJoinTests
     /// 枝の Context と Join に到着済みの枝の書き込みが落ちずに Join の後へ届く。
     /// </summary>
     [Fact]
-    public async Task ImportCheckpoint_WhileBranchWaits_ResumesWithBranchContextAndArrivals()
+    public async Task Restore_WhileBranchWaits_ResumesWithBranchContextAndArrivals()
     {
         // Arrange
         var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
@@ -290,7 +290,8 @@ public sealed class ExecutionEngineInProcessForkJoinTests
         engine1.Unload(id);
         var checkpoint = JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!;
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 4);
-        engine2.ImportCheckpoint(def, checkpoint);
+        engine2.Restore(checkpoint.ExecutionId, def, checkpoint);
+        engine2.Run(checkpoint.ExecutionId);
 
         // Act
         engine2.ResumeWaitNode(id, waitNodeId, "go");
@@ -458,6 +459,242 @@ public sealed class ExecutionEngineInProcessForkJoinTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     /// <summary>
+    /// Join の到着と成立は同じステップで反映する。最後の枝が Join に入ったステップの Checkpoint に、Join のノードと Join の後の State が含まれる。
+    /// 到着だけを反映した Checkpoint は渡らない。
+    /// </summary>
+    [Fact]
+    public async Task Start_LastBranchArrives_JoinArrivalAndCompletionShareOneStep()
+    {
+        // Arrange
+        var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        var def = TwoBranchDefinition(captured)
+            .State("A1", _ => "a", next: "Join1")
+            .State("B1", _ => "b", next: "Join1")
+            .Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoint => checkpoints.Enqueue(checkpoint)));
+
+        // Act
+        var id = engine.Start(def);
+        await WaitUntilAsync(() => engine.GetSnapshot(id) is { IsCompleted: true });
+        await WaitUntilAsync(() => checkpoints.Any(checkpoint => checkpoint.Phase == ExecutionPhase.Terminal));
+
+        // Assert: 枝が Join に到着済みで、Join のノードがまだ無い Checkpoint が渡るのは、最後の枝より前（到着が 1 つだけ）の間に限る。
+        Assert.All(checkpoints, checkpoint =>
+        {
+            var arrivals = checkpoint.BranchScopes?.Count(scope => scope.ArrivalOrder is not null) ?? 0;
+            var joinCompleted = checkpoint.Graph.Nodes.Any(node => node.NodeName == "Join1" && node.CompletedAt is not null);
+            Assert.True(joinCompleted || arrivals < 2, "Join に全枝が到着した Checkpoint には、Join のノードが入っている。");
+        });
+        Assert.Contains(checkpoints, checkpoint =>
+            checkpoint.Graph.Nodes.Any(node => node.NodeName == "Join1" && node.CompletedAt is not null)
+            && checkpoint.Graph.Nodes.Any(node => node.NodeName == "After" && node.State == NodeState.Dispatched));
+    }
+
+    /// <summary>
+    /// 枝の途中で実行が終端になる（枝の失敗・Action の実行中の Cancel・待機中の Cancel）と、枝の範囲を手放した終端の Checkpoint が渡る。
+    /// 失敗と取り消しは混ざらず、開いたノードも残らない。
+    /// </summary>
+    /// <param name="scenario">枝を終わらせる方法。</param>
+    /// <param name="expectFailed">失敗の終端になるか（false なら取り消し）。</param>
+    [Theory]
+    [InlineData("branch-fails", true)]
+    [InlineData("cancel-running", false)]
+    [InlineData("cancel-waiting", false)]
+    public async Task Start_TerminalWhileBranchesOpen_EmitsTerminalCheckpointWithoutScopes(string scenario, bool expectFailed)
+    {
+        // Arrange
+        var bothOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        var builder = TwoBranchDefinition(new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase))
+            .Cooperative("B1", bothOpen, next: "Join1");
+        var def = (scenario switch
+        {
+            "branch-fails" => builder.StateAsync("A1", async _ => { await bothOpen.Task; throw new InvalidOperationException("boom"); }, next: "Join1"),
+            "cancel-running" => builder.Cooperative("A1", bothOpen, next: "Join1"),
+            "cancel-waiting" => builder.Wait("A1", "go", next: "Join1"),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null)
+        }).Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoints.Enqueue));
+        var id = engine.Start(def);
+        await bothOpen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        if (!expectFailed)
+            await engine.CancelAsync(id);
+        await WaitUntilAsync(() => checkpoints.Any(checkpoint => checkpoint.Phase == ExecutionPhase.Terminal));
+
+        // Assert
+        var terminal = checkpoints.First(checkpoint => checkpoint.Phase == ExecutionPhase.Terminal);
+        Assert.Equal(expectFailed, terminal.IsFailed);
+        Assert.Equal(!expectFailed, terminal.IsCancelled);
+        AssertClosedAndRestorable(def, terminal);
+        await engine.ParkAsync(id).WaitAsync(TimeSpan.FromSeconds(5));
+        var snapshot = engine.GetSnapshot(id)!;
+        Assert.Equal(expectFailed, snapshot.IsFailed);
+        Assert.Equal(!expectFailed, snapshot.IsCancelled);
+    }
+
+    /// <summary>
+    /// 枝の失敗で並行する Action を取り消しても、終端の Checkpoint は排他の外で 1 回だけ渡る。
+    /// 渡し先が、同じ実行を読む別のスレッドを待っても止まらない。
+    /// </summary>
+    [Fact]
+    public async Task Start_BranchFailsWhileSiblingRuns_HandsTerminalCheckpointOutsideLockOnce()
+    {
+        // Arrange
+        var siblingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readsWhileAccepting = new ConcurrentQueue<bool>();
+        var def = TwoBranchDefinition(new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase))
+            .StateAsync("A1", async _ => { await siblingStarted.Task; throw new InvalidOperationException("boom"); }, next: "Join1")
+            .Cooperative("B1", siblingStarted, next: "Join1")
+            .Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoint =>
+        {
+            if (checkpoint.IsTerminal)
+            {
+                using var read = new ManualResetEventSlim();
+                var reader = new Thread(() =>
+                {
+                    _ = engine.ExportCheckpoint(checkpoint.ExecutionId);
+                    try { read.Set(); } catch (ObjectDisposedException) { /* 期限切れの後 */ }
+                })
+                { IsBackground = true };
+                reader.Start();
+                readsWhileAccepting.Enqueue(read.Wait(TimeSpan.FromSeconds(2)));
+            }
+        }));
+
+        // Act
+        var id = engine.Start(def);
+        await WaitUntilAsync(() => !readsWhileAccepting.IsEmpty);
+        await engine.ParkAsync(id).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Assert
+        Assert.True(Assert.Single(readsWhileAccepting));
+    }
+
+    /// <summary>枝が発行済みの Checkpoint を Restore し、Run の前に Cancel しても、例外にならず取り消しの終端の Checkpoint が渡る。</summary>
+    [Fact]
+    public async Task Restore_CancelBeforeRunWhileBranchesOpen_EmitsCancelledCheckpoint()
+    {
+        // Arrange
+        var (def, checkpoint) = await CaptureOpenBranchesAsync();
+        var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoints.Enqueue));
+        engine.Restore(checkpoint.ExecutionId, def, checkpoint);
+
+        // Act
+        await engine.CancelAsync(checkpoint.ExecutionId);
+
+        // Assert
+        var terminal = Assert.Single(checkpoints);
+        Assert.True(terminal.IsCancelled);
+        Assert.False(terminal.IsFailed);
+        AssertClosedAndRestorable(def, terminal);
+    }
+
+    /// <summary>枝の中の Action が <c>no-redeliver</c> なら、Restore の後の Run は呼び直さず、失敗の終端の Checkpoint を渡す。</summary>
+    [Fact]
+    public async Task Run_NoRedeliverInsideBranch_EmitsFailedCheckpoint()
+    {
+        // Arrange
+        var (def, checkpoint) = await CaptureOpenBranchesAsync();
+        var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoints.Enqueue));
+        engine.Restore(checkpoint.ExecutionId, def, checkpoint);
+
+        // Act
+        engine.Run(checkpoint.ExecutionId, _ => ActionDeliveryPolicy.NoRedeliver);
+        await WaitUntilAsync(() => !checkpoints.IsEmpty);
+
+        // Assert
+        var terminal = Assert.Single(checkpoints);
+        Assert.True(terminal.IsFailed);
+        Assert.False(terminal.IsCancelled);
+        AssertClosedAndRestorable(def, terminal);
+    }
+
+    /// <summary>実行器の無い枝に当たったら、残りの枝を置かず、置いた枝の Action も呼ばず、待機も知らせずに失敗の終端にする。</summary>
+    [Fact]
+    public async Task Start_BranchWithoutExecutor_StopsPlacingAndDispatchesNothing()
+    {
+        // Arrange
+        var calls = 0;
+        var suspended = 0;
+        var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        var def = new DefinitionBuilder("Start")
+            .Fork("Start", "A1", "W1", "Missing", "B1")
+            .Join("Join1", ["A1", "W1", "Missing", "B1"], next: "After")
+            .State("A1", _ => { Interlocked.Increment(ref calls); return null; }, next: "Join1")
+            .Wait("W1", "go", next: "Join1")
+            .State("B1", _ => { Interlocked.Increment(ref calls); return null; }, next: "Join1")
+            .State("After", _ => null, end: true)
+            .Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        engine.SetCheckpointSink(new DelegateSink(checkpoints.Enqueue));
+        engine.SetSuspendHandler((_, _) =>
+        {
+            Interlocked.Increment(ref suspended);
+            return Task.CompletedTask;
+        });
+
+        // Act
+        var id = engine.Start(def);
+        await WaitUntilAsync(() => checkpoints.Any(checkpoint => checkpoint.IsFailed));
+        await engine.ParkAsync(id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        var terminal = checkpoints.Single(checkpoint => checkpoint.IsFailed);
+        Assert.DoesNotContain(terminal.Graph.Nodes, node => node.NodeName == "B1");
+        AssertClosedAndRestorable(def, terminal);
+        Assert.Equal(0, calls);
+        Assert.Equal(0, suspended);
+    }
+
+    /// <summary>2 本の枝が発行済みで、Action の結果がまだ無い Checkpoint を取り出す。</summary>
+    private static async Task<(CompiledWorkflowDefinition Definition, ExecutionRuntimeCheckpoint Checkpoint)> CaptureOpenBranchesAsync()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var def = TwoBranchDefinition(new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase))
+            .Cooperative("A1", started, next: "Join1")
+            .Cooperative("B1", started, next: "Join1")
+            .Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        var id = engine.Start(def);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var checkpoint = engine.ExportCheckpoint(id)!;
+        engine.Abort(id);
+        engine.Unload(id);
+        Assert.Equal(2, checkpoint.BranchScopes!.Count);
+        return (def, checkpoint);
+    }
+
+    /// <summary>終端の Checkpoint に開いたノードも枝の範囲も残らず、Restore の検証を通ることを確かめる。</summary>
+    private static void AssertClosedAndRestorable(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint terminal)
+    {
+        Assert.All(terminal.Graph.Nodes, node => Assert.Equal(NodeState.Completed, node.State));
+        Assert.Empty(terminal.BranchScopes ?? []);
+        Assert.Empty(terminal.NodeBranchScopeIds ?? new Dictionary<string, string>());
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        engine.Restore(terminal.ExecutionId, definition, terminal);
+    }
+
+    private sealed class DelegateSink(Action<ExecutionRuntimeCheckpoint> onAccept) : ICheckpointSink
+    {
+        public ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            onAccept(checkpoint);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
     /// <c>Start</c>（<c>output: $.vars.order</c>）→ Fork [A1, B1] → … → <c>Join1</c> → <c>After</c>（受け取った input を記録）→ 終了、の骨組み。
     /// 枝の状態は呼び出し側で足す。
     /// </summary>
@@ -551,6 +788,22 @@ public sealed class ExecutionEngineInProcessForkJoinTests
             return this;
         }
 
+        /// <summary>始まったことを知らせ、取り消されるまで終わらない状態を足す。</summary>
+        public DefinitionBuilder Cooperative(string name, TaskCompletionSource started, string next)
+        {
+            StateAsync(name, _ => Task.FromResult<object?>(null), next);
+            _executors[name] = new DefaultStateExecutor(async (_, _, ct) =>
+            {
+                // 取り消した側のスレッドで継続を動かす（Task.Delay は別のスレッドへ回すので、排他の中の取り消しを見つけられない）。
+                var cancelled = new TaskCompletionSource();
+                using var registration = ct.Register(() => cancelled.TrySetCanceled(ct));
+                started.TrySetResult();
+                await cancelled.Task.ConfigureAwait(false);
+                return null;
+            });
+            return this;
+        }
+
         /// <summary>完了で Fork する状態を足す。</summary>
         public DefinitionBuilder Fork(string name, params string[] heads) => Fork(name, heads, output: null, run: null);
 
@@ -588,11 +841,6 @@ public sealed class ExecutionEngineInProcessForkJoinTests
             {
                 [eventName] = new WaitEventRouteDefinition { Next = next }
             };
-            _executors[name] = new DefaultStateExecutor(async (ctx, _, ct) =>
-            {
-                var received = await ctx.Events.WaitForEventAsync(ctx.NodeId!, [eventName], ct);
-                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["event"] = received };
-            });
             return this;
         }
 

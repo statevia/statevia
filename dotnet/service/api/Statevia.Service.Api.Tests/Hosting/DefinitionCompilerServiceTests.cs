@@ -251,8 +251,7 @@ public sealed class DefinitionCompilerServiceTests
 
         // Assert
         Assert.NotNull(compiled);
-        var exec = compiled.StateExecutorFactory.GetExecutor("A");
-        Assert.NotNull(exec);
+        Assert.Null(compiled.StateExecutorFactory.GetExecutor("A"));
         Assert.Equal("End", compiled.WaitEventRouteTable["A"]["E"].Next);
     }
 
@@ -356,10 +355,10 @@ public sealed class DefinitionCompilerServiceTests
         var restored = svc.RestoreFromStoredVersion(yaml, jsonWithoutSubscriptions);
 
         // Assert
-        Assert.NotNull(compiled.StateExecutorFactory.GetExecutor("WaitPaid"));
+        Assert.Null(compiled.StateExecutorFactory.GetExecutor("WaitPaid"));
         Assert.Contains("waitSubscriptions", compiledJson, StringComparison.Ordinal);
         Assert.Equal("orders.paid", compiled.WaitSubscriptions["WaitPaid"][0].Topic);
-        Assert.NotNull(restored.StateExecutorFactory.GetExecutor("WaitPaid"));
+        Assert.Null(restored.StateExecutorFactory.GetExecutor("WaitPaid"));
         Assert.Equal(2, restored.WaitSubscriptions["WaitPaid"].Count);
         Assert.Equal("orders.paid", restored.WaitSubscriptions["WaitPaid"][0].Topic);
         Assert.Equal("orders.cancelled", restored.WaitSubscriptions["WaitPaid"][1].Topic);

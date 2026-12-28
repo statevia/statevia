@@ -107,6 +107,63 @@ public sealed class ExecutionEngineDeepValueTests
         Assert.Equal(["A", "Recover"], _ran);
     }
 
+    /// <summary>input が深すぎる失敗だけで同じ状態へ戻る定義は、無限に回らず、2 回目の失敗で実行が Failed になる。</summary>
+    [Fact]
+    public async Task Start_InputTooDeepCyclesThroughFailedTransition_FailsExecution()
+    {
+        // Arrange
+        const string yaml = """
+            workflow: { name: Deep }
+            states:
+              A:
+                on: { Completed: { next: B } }
+              B:
+                input: { a: $.states.A.output }
+                on: { Completed: { end: true }, Failed: { next: C } }
+              C:
+                input: { a: $.states.A.output }
+                on: { Completed: { end: true }, Failed: { next: B } }
+            """;
+        using var engine = ExecutionEngineTestHarness.Create();
+
+        // Act
+        var nodes = await RunAsync(engine, yaml, ("A", _ => Deep(MaxDepth)), ("B", _ => null), ("C", _ => null));
+
+        // Assert
+        Assert.Equal(["A"], _ran);
+        Assert.Equal(["A", "B", "C", "B"], nodes.Select(node => node.GetProperty("nodeName").GetString()));
+    }
+
+    /// <summary>待機の output も、代入先の vars のパスを足して上限を超えると、その待機の失敗になり on.Failed を辿る。</summary>
+    [Fact]
+    public async Task ResumeNode_WaitOutputWithVarsPathTooDeep_FollowsFailedTransition()
+    {
+        // Arrange
+        var yaml = $$"""
+            workflow: { name: Deep }
+            states:
+              W:
+                output: $.vars{{string.Concat(Enumerable.Repeat(".x", MaxDepth))}}
+                wait:
+                  events: { Go: End }
+                on: { Failed: { next: Recover } }
+              End:
+                on: { Completed: { end: true } }
+              Recover:
+                on: { Completed: { end: true } }
+            """;
+        using var engine = ExecutionEngineTestHarness.Create();
+        var id = engine.Start(Compile(yaml, ("W", _ => null), ("End", _ => null), ("Recover", _ => null)));
+        await WaitUntilAsync(() => engine.ExportCheckpoint(id)!.PendingWaits.Count == 1);
+
+        // Act
+        engine.PublishEvent(id, "Go");
+        await WaitUntilAsync(() => engine.GetSnapshot(id) is { IsTerminal: true });
+
+        // Assert
+        Assert.Equal(["Recover"], _ran);
+    }
+
     /// <summary>枝の output が上限ちょうどだと、合流の input が枝の名前で 1 段深くなり、Join が失敗になる。</summary>
     [Fact]
     public async Task Start_JoinInputTooDeep_FailsJoin()

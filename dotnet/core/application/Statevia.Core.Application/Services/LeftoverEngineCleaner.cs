@@ -52,7 +52,7 @@ internal sealed class LeftoverEngineCleaner(
         if (engine.GetSnapshot(engineId) is null)
             return;
 
-        engine.Unload(engineId);
+        engine.AbortAndUnload(engineId);
         logger.UnloadedStaleEngine(executionId);
     }
 }

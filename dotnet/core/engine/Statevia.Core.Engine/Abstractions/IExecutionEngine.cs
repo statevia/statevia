@@ -6,7 +6,10 @@ namespace Statevia.Core.Engine.Abstractions;
 /// </summary>
 public interface IExecutionEngine
 {
-    /// <summary>コンパイル済み定義から実行を開始し、execution ID を返します。executionId を指定した場合はその ID を使用し、null の場合はエンジンが生成します。</summary>
+    /// <summary>
+    /// コンパイル済み定義から実行を受け付け（<see cref="Create"/>）、すぐ始め（<see cref="Run"/>）、execution ID を返します。
+    /// executionId を指定した場合はその ID を使用し、null の場合はエンジンが生成します。
+    /// </summary>
     /// <param name="definition">コンパイル済みワークフロー定義。</param>
     /// <param name="executionId">使用する実行インスタンス ID。省略時はエンジンが生成する。</param>
     /// <param name="input">初期状態の <see cref="IStateExecutor.ExecuteAsync"/> に渡す入力（省略時は <c>null</c>）。</param>
@@ -23,6 +26,67 @@ public interface IExecutionEngine
         object? input = null,
         string? initialState = null,
         ForkBranchStart? forkBranch = null);
+
+    /// <summary>
+    /// 実行を受け付ける。受け付け済み（<see cref="ExecutionPhase.Created"/>）の Checkpoint を返し、Action は何も発行しない。
+    /// </summary>
+    /// <remarks>
+    /// <para>Checkpoint は先頭の State と入力（<see cref="ExecutionRuntimeCheckpoint.Start"/>）を持つ。ノードは無く、<c>checkpointSeq</c> は 0。</para>
+    /// <para><see cref="Run"/> を呼ぶまで何も始まらない。Host は、この Checkpoint を保存してから Run を呼べる。</para>
+    /// </remarks>
+    /// <param name="definition">コンパイル済みワークフロー定義。</param>
+    /// <param name="executionId">使用する実行インスタンス ID。省略時はエンジンが生成する。</param>
+    /// <param name="input">開始 input（省略時は <c>null</c>）。</param>
+    /// <param name="initialState">開始状態名。省略時は <see cref="CompiledWorkflowDefinition.InitialState"/>。</param>
+    /// <param name="forkBranch">Hosted Fork の枝として開始するときの指定。<see cref="Start"/> と同じ。</param>
+    /// <returns>受け付け済みの Checkpoint。</returns>
+    /// <exception cref="ArgumentException">開始の input が深すぎて、実行の記録に残せないとき（58 段まで）。</exception>
+    ExecutionRuntimeCheckpoint Create(
+        CompiledWorkflowDefinition definition,
+        string? executionId = null,
+        object? input = null,
+        string? initialState = null,
+        ForkBranchStart? forkBranch = null);
+
+    /// <summary>
+    /// 受け付け済み、または復元した実行を進め始める。実行ごとに 1 回だけ呼べる。
+    /// </summary>
+    /// <remarks>
+    /// <para>受け付け済み（<see cref="Create"/>）なら、先頭の State のステップから始める。</para>
+    /// <para>復元（<see cref="Restore"/>）の後なら、発行済みで Fact の無いノードを、同じ入力と冪等キーで再発行する（配送回数を 1 増やした Checkpoint を渡してから呼ぶ）。
+    /// 待機のノードは Waiting のまま（イベントを受けたときに進む）。遷移と入力は評価し直さない。</para>
+    /// <para>Restore の後、Run の前に <see cref="CancelAsync(string)"/> を渡すと、発行済みと待機のノードは Cancelled になり、再発行されない。</para>
+    /// <para>配送ポリシーが <see cref="ActionDeliveryPolicy.NoRedeliver"/> の発行済みのノードは、呼ばずに Failed（<see cref="CheckpointFailureCodes.ActionOutcomeUnknown"/>）にして、実行を Failed で終える。</para>
+    /// </remarks>
+    /// <param name="executionId">実行インスタンス ID。</param>
+    /// <param name="deliveryPolicy">State 名から配送ポリシーを返す関数。省略時は、すべて <see cref="ActionDeliveryPolicy.Redeliver"/>。</param>
+    /// <exception cref="InvalidOperationException">実行が載っていない、またはすでに Run を始めているとき。</exception>
+    void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null);
+
+    /// <summary>
+    /// 休止する。新しい Action を呼ぶのを止め、呼び出し中の Action がすべて戻り、反映したステップが保存されるのを待つ。
+    /// </summary>
+    /// <remarks>
+    /// <para>止めた後のステップは Checkpoint に記録するが、次の Action は呼ばない（発行済みのノードは、Restore の後の Run が再発行する）。</para>
+    /// <para>期限は <paramref name="cancellationToken"/> で受ける。期限を過ぎて完了しなければ <see cref="OperationCanceledException"/> になり、Host が <see cref="Abort"/> する。</para>
+    /// <para>休止が完了した実行は <see cref="Unload"/> できる。</para>
+    /// <para>Checkpoint の渡し先（<see cref="ICheckpointSink.AcceptAsync"/>）の中で完了を待ってはならない。休止は、その受け取りが終わるのを待つ。</para>
+    /// </remarks>
+    /// <param name="executionId">実行インスタンス ID。</param>
+    /// <param name="cancellationToken">休止を待つ期限。</param>
+    /// <returns>呼び出し中の Action がすべて戻り、反映したステップの受け渡しが終わったら完了するタスク。</returns>
+    /// <exception cref="InvalidOperationException">実行が載っていないとき。</exception>
+    Task ParkAsync(string executionId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Host の都合で実行を打ち切る。呼び出し中の Action へ取り消しを伝え、以後の Fact は捨てる。
+    /// </summary>
+    /// <remarks>
+    /// 実行は終端にならず、Checkpoint は最後に渡した値のまま（Cancel や Failed ではない）。打ち切った実行は <see cref="Unload"/> できる。
+    /// 利用者の取り消し（<see cref="CancelAsync(string)"/>）とは別の概念。実行が載っていなければ何もしない。
+    /// </remarks>
+    /// <param name="executionId">実行インスタンス ID。</param>
+    void Abort(string executionId);
 
     /// <summary>
     /// 待機中 Wait ノードを指定イベントで再開する（ランタイム正本）。
@@ -75,20 +139,24 @@ public interface IExecutionEngine
     string ExportExecutionGraph(string executionId);
 
     /// <summary>
-    /// ノード完了（通常ステート / Join 合成ノード）通知ハンドラを登録または解除します。
-    /// 引数は実行インスタンス ID です。
+    /// ステップごとの Checkpoint の渡し先を登録または解除する。
     /// </summary>
     /// <remarks>
-    /// 直近の登録で上書きされます。<paramref name="handler"/> に <c>null</c> を渡すと解除します。
+    /// <para>登録すると、ステップ（開始・Action の結果・イベントの受け付け・合流・Cancel）を反映するたびに Checkpoint を渡し、
+    /// 受け取りが成功してから次の Action を呼ぶ。失敗したら次の Action を呼ばない。</para>
+    /// <para>未登録なら、保存を待たずに進む（Engine 単体の構成）。直近の登録で上書きする。</para>
     /// </remarks>
-    /// <param name="handler">登録するハンドラ。null なら解除する。</param>
-    void SetNodeCompletedHandler(Func<string, Task>? handler);
+    /// <param name="sink">渡し先。null なら解除する。</param>
+    void SetCheckpointSink(ICheckpointSink? sink);
 
     /// <summary>
-    /// Wait 登録直後の suspend 通知ハンドラを登録または解除します。
-    /// 引数は (executionId, nodeId) です。ホストが checkpoint 保存と Unload に使います。
+    /// 待機に着いたことの通知ハンドラを登録または解除する。
+    /// 引数は (executionId, 待機のノード ID)。Host が Checkpoint の保存と Unload に使う。
     /// </summary>
-    /// <remarks>単体 DLL 利用時は未登録のままでよい（メモリ常駐）。</remarks>
+    /// <remarks>
+    /// <para>待機を置いたステップの Checkpoint を渡し先（<see cref="SetCheckpointSink"/>）が受け取った後に呼ぶ。</para>
+    /// <para>単体 DLL 利用時は未登録のままでよい（メモリ常駐）。</para>
+    /// </remarks>
     /// <param name="handler">登録するハンドラ。null なら解除する。</param>
     void SetSuspendHandler(Func<string, string, Task>? handler);
 
@@ -132,20 +200,28 @@ public interface IExecutionEngine
     ExecutionRuntimeCheckpoint? ExportCheckpoint(string executionId);
 
     /// <summary>
-    /// チェックポイントから実行を復元し、未完了 Wait の継続と完了フロンティア遷移を再開する。
+    /// チェックポイントを検証して、実行を復元する。Action も、待機の待ち直しも、遷移の再開も、何も発行しない。
     /// </summary>
+    /// <remarks>
+    /// <para>復元した実行は、<see cref="Run"/> を呼ぶまで進まない。その前に <see cref="CancelAsync(string)"/> を渡せる。</para>
+    /// <para>検証は、形式の版・実行 ID・定義の名前と GraphHash・不変条件（ステップの境目であること）。満たさなければ
+    /// <see cref="CheckpointInvalidException"/>（恒久）、形式の版がこの Engine より新しければ <see cref="CheckpointVersionNewerException"/>（一時）。</para>
+    /// </remarks>
+    /// <param name="executionId">復元しようとしている実行の ID。チェックポイントの中の ID と違えば拒否する（別の実行の取り違え）。</param>
     /// <param name="definition">チェックポイントの定義名と一致するコンパイル済み定義。</param>
     /// <param name="checkpoint">保存済みチェックポイント。</param>
-    /// <remarks>
-    /// <para>未完了 Wait は待ち直し。完了済みで出辺のないノードは <c>ProcessFact</c> 相当で次状態へ進む
-    /// （ステップ完了時点の checkpoint からの recovery 用）。</para>
-    /// </remarks>
-    void ImportCheckpoint(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint);
+    /// <exception cref="CheckpointInvalidException">再試行しても直らない理由（取り違え・版 1 以前・不変条件の違反）で拒否したとき。</exception>
+    /// <exception cref="CheckpointVersionNewerException">形式の版がこの Engine より新しいとき。</exception>
+    void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint);
 
     /// <summary>
-    /// 実行をメモリから除去する。進行中 Wait は <see cref="ExecutionUnloadException"/> で打ち切る（ノードは未完了のまま）。
+    /// 実行をメモリから除去する。休止（<see cref="ParkAsync"/> の完了、または発行済みが 0 で待機か Join 待ちだけが残る）・打ち切り（<see cref="Abort"/>）・終端のときだけ許す。
     /// </summary>
+    /// <remarks>
+    /// 呼び出し中の Action は <see cref="ExecutionUnloadException"/> で打ち切る（ノードは未完了のまま。待機のノードは Waiting のまま Checkpoint に残る）。
+    /// </remarks>
     /// <param name="executionId">実行インスタンス ID。</param>
-    /// <returns>除去できたとき true。</returns>
+    /// <returns>除去できたとき true。実行が載っていなければ false。</returns>
+    /// <exception cref="InvalidOperationException">休止でも打ち切りでも終端でもない実行のとき。</exception>
     bool Unload(string executionId);
 }

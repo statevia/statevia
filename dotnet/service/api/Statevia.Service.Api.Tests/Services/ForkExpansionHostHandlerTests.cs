@@ -204,6 +204,10 @@ public sealed class ForkExpansionHostHandlerTests
         /// <inheritdoc />
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            // 手放すときは Abort してから Unload する。Abort は記録しない。
+            if (targetMethod?.Name == nameof(IExecutionEngine.Abort))
+                return null;
+
             if (targetMethod?.Name != nameof(IExecutionEngine.Unload))
                 throw new NotSupportedException(targetMethod?.Name);
 
@@ -528,7 +532,8 @@ public sealed class ForkExpansionHostHandlerTests
             throw new NotImplementedException();
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>
             throw new NotImplementedException();
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) =>
+        public bool HasStepSaveFailure(Guid executionId) => false;
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) =>
             throw new NotImplementedException();
         public Task<long?> BeginOwnedSessionAsync(
             Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) =>

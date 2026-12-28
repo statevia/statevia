@@ -166,13 +166,37 @@ public sealed partial class ExecutionEngine
             SafeLog(() =>
                 ExecutionLog.ConditionPathResolutionWarning(_logger, executionId, stateName, fact, path, reason));
 
-        /// <summary>FSM に次遷移がなく終端でもない停滞（遷移なし警告）。</summary>
+        /// <summary>遷移の決まらない Fact を記録する。実行は呼び出し側が Failed にする（遷移なしエラー）。</summary>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
         /// <param name="stateName">状態名。</param>
         /// <param name="fact">状態が返した Fact。</param>
-        public void LogWarningNoTransition(string executionId, string stateName, string fact) =>
+        public void LogErrorNoTransition(string executionId, string stateName, string fact) =>
             SafeLog(() =>
                 ExecutionLog.NoTransition(_logger, executionId, stateName, fact));
+
+        /// <summary>配送ポリシーが再発行しない Action の結果が分からないまま止まっていたことを記録する。実行は呼び出し側が Failed にする。</summary>
+        /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
+        /// <param name="definitionName">定義名。</param>
+        /// <param name="stateName">状態名。</param>
+        /// <param name="nodeId">ノード ID。</param>
+        /// <param name="deliveryCount">それまでの配送回数。</param>
+        public void LogErrorActionOutcomeUnknown(string executionId, string definitionName, string stateName, string nodeId, int deliveryCount) =>
+            SafeLog(() =>
+                ExecutionLog.ActionOutcomeUnknown(_logger, executionId, definitionName, stateName, nodeId, deliveryCount));
+
+        /// <summary>Host の都合で実行を打ち切ったことを記録する。</summary>
+        /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
+        /// <param name="definitionName">定義名。</param>
+        public void LogExecutionAborted(string executionId, string definitionName) =>
+            SafeLog(() =>
+                ExecutionLog.ExecutionAborted(_logger, executionId, definitionName));
+
+        /// <summary>実行が休止したことを記録する。</summary>
+        /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
+        /// <param name="definitionName">定義名。</param>
+        public void LogExecutionParked(string executionId, string definitionName) =>
+            SafeLog(() =>
+                ExecutionLog.ExecutionParked(_logger, executionId, definitionName));
 
         /// <summary>Fork 展開ハンドラの失敗。実行は Failed にせず、Engine ループは継続する。</summary>
         /// <param name="exception">記録する例外。</param>
@@ -181,12 +205,12 @@ public sealed partial class ExecutionEngine
             SafeLog(() =>
                 ExecutionLog.ForkExpansionHandlerFailed(_logger, exception, executionId));
 
-        /// <summary>ノード完了通知ハンドラの実行失敗（エンジン進行は継続）。</summary>
+        /// <summary>ステップの Checkpoint を渡し先が受け取れなかった（次の Action は呼ばない）。</summary>
         /// <param name="exception">記録する例外。</param>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>
-        public void LogWarningNodeCompletedHandlerFailed(Exception exception, string executionId) =>
+        public void LogWarningCheckpointSinkFailed(Exception exception, string executionId) =>
             SafeLog(() =>
-                ExecutionLog.NodeCompletedHandlerFailed(_logger, exception, executionId));
+                ExecutionLog.CheckpointSinkFailed(_logger, exception, executionId));
 
         /// <summary>協調 Cancel 後に Completed でも次遷移しない。</summary>
         /// <param name="executionId">実行 ID（Engine 内のキー）。</param>

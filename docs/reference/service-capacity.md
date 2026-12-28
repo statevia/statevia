@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 0.18 |
-| 更新日 | 2026-12-23 |
+| Version | 0.19 |
+| 更新日 | 2026-12-27 |
 | 関連 | [capacity-load-testing.md](../guides/capacity-load-testing.md), [environment-variables.md](environment-variables.md), [data-integration.md](../specifications/data-integration.md), [wait-cancel.md](../specifications/execution/wait-cancel.md) |
 
 ---
+
+**Version 0.19（2026-12-27）**: Action の並列枠を設定で変えられるようにし、枠ごとの完了レートを足した。
 
 **Version 0.18（2026-12-23）**: 実行の記録とグラフ（投影）を別のトランザクションにした後の L1、Worker の引き継ぎ、待機中 1 万件での追いつきを測った。受理と完了の読み方を、終端は Worker が記録すると直した。
 
@@ -293,8 +295,23 @@ Version 0.4 までの参照構成は `phase0-single-api`（既定 compose、Work
 | work item poll / lease | poll 1s、lease 1 分。claim 件数は空きスロット数。未完了 item が無いときは EXISTS のみ（空 UPDATE なし） | ランタイム Worker |
 | 無進捗 watchdog | 既定 10 分（長い Action は対象外） | `Statevia:Runtime:Worker:NoProgressTimeout` |
 | DelayWait 掃引 | poll 5s、batch 64 | ランタイム Scheduler |
-| Engine ステート並列 | `MaxParallelism` 既定 4 | 同時 execution 数の上限ではない |
+| Action の並列枠 | 1 プロセスで既定 4（範囲 1〜64）。同時に動く実行の数の上限ではない。待機は枠を使わない | `Statevia:Runtime:Worker:ActionParallelism` |
 | 投影キュー | 有界・1 コンシューマ・debounce 既定 50ms | `ExecutionProjectionQueue:*` |
+
+### Action の並列枠と完了レート
+
+2026-12-27 に、Worker 1 台・`MaxConcurrency` 16・512 件で、枠だけを変えて測りました（3 回の中央値。単位は exec/s）。
+
+| 枠 | L1（すぐ終わる Action） | L1O（0.5 秒かかる Action） |
+| --- | --- | --- |
+| 4（既定） | 73.4 | 7.8 |
+| 8 | 74.9 | 15.5 |
+| 16 | 72.9 | 21.1 |
+| 32 | 75.5 | 21.6 |
+
+- 時間のかかる Action が多いなら、枠を広げると完了レートが上がります。L1O は枠 8 まで、ほぼ枠に比例しました。
+- この構成では、16 より広げてもほとんど変わりません。
+- すぐ終わる Action では、枠を変えても差が出ません。
 
 ## 関連設定
 
@@ -302,6 +319,7 @@ Version 0.4 までの参照構成は `phase0-single-api`（既定 compose、Work
 | --- | --- |
 | `Statevia:Runtime:EnableInProcess*` | 現行参照は Off（split-runtime）。既定 compose は On |
 | `Statevia:Runtime:Worker:MaxConcurrency` | 完了レートの主因になりやすい |
+| `Statevia:Runtime:Worker:ActionParallelism` | 時間のかかる Action の完了レートを決める |
 | `Statevia:Runtime:Worker:CancelConcurrency` | Cancel 負荷。L1 / L2 の主経路ではない |
 | `Statevia:Runtime:Worker:NoProgressTimeout` | 長時間 Running の Unload |
 | `Statevia:Runtime:Worker:MaxAttempts` | 恒久失敗の打ち切り |
