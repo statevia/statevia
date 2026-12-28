@@ -786,7 +786,7 @@ public sealed class StandaloneDefinitionUseCaseTests
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create();
         var restored = JsonSerializer.Deserialize<ExecutionRuntimeCheckpoint>(json, JsonOptions)!;
-        engine2.Restore(Compile(yaml, States()), restored);
+        engine2.Restore(restored.ExecutionId, Compile(yaml, States()), restored);
         engine2.Run(restored.ExecutionId);
         engine2.ResumeWaitNode(id, waitNodeId, "approve");
         await WaitUntilAsync(() => engine2.GetSnapshot(id) is { IsCompleted: true });

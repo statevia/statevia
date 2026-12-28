@@ -323,7 +323,8 @@ internal sealed class ExecutionOwnershipService(
             }
             else if (IsNoProgressTimedOut(watchdogEnabled, idleWatch, noProgressTimeout))
             {
-                await checkpoints.PersistCheckpointKeepLoadedAsync(engineId, ct).ConfigureAwait(false);
+                if (engine.ExportCheckpoint(engineId) is { } stalled)
+                    await checkpoints.PersistCheckpointKeepLoadedAsync(stalled, ct).ConfigureAwait(false);
                 engine.AbortAndUnload(engineId);
                 logger.NoProgressWatchdogUnloaded(executionId, idleWatch.ElapsedMilliseconds);
                 await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);

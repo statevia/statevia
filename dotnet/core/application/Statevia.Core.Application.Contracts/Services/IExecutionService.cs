@@ -1,4 +1,5 @@
 using Statevia.Core.Application.Contracts.Persistence;
+using Statevia.Core.Engine.Abstractions;
 
 namespace Statevia.Core.Application.Contracts.Services;
 
@@ -238,12 +239,12 @@ public interface IExecutionService
         CancellationToken ct);
 
     /// <summary>
-    /// ステップ完了時に checkpoint を保存する（Unload しない）。
+    /// ステップ完了時に、休止する断面なら checkpoint を保存する（Unload しない）。
     /// </summary>
-    /// <param name="engineExecutionId">Engine 辞書キー。</param>
+    /// <param name="stepCheckpoint">Engine が渡したステップの Checkpoint。休止する断面かの判定に使う。保存するのは、書き込みの直前に取り直した断面。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
-    Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct);
+    Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct);
 
     /// <summary>
     /// Worker セッションの所有を獲得しトラッカーへ登録する。
@@ -291,7 +292,7 @@ public interface IExecutionService
     /// </remarks>
     /// <param name="executionId">Execution ID。</param>
     /// <returns>打ち切っていれば <see langword="true"/>。</returns>
-    bool HasStepSaveFailure(Guid executionId) => false;
+    bool HasStepSaveFailure(Guid executionId);
 
     /// <summary>
     /// ローカル Engine の Load が Wait Unload または終端になるまで待つ（Worker の 1 claim = 1 Load）。

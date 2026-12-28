@@ -30,6 +30,80 @@ public class ClientEventIdApplyResultTests
         Assert.True(second.IsAlreadyApplied);
     }
 
+    /// <summary>イベントのクライアントイベント ID は、待機が完了したステップの Checkpoint から入る。待機が開いたままの Checkpoint には入らない。</summary>
+    [Fact]
+    public async Task PublishEvent_ClientEventId_AppearsWithResumedWaitInCheckpoint()
+    {
+        // Arrange
+        var checkpoints = new System.Collections.Concurrent.ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        engine.SetCheckpointSink(new RecordingSink(checkpoints));
+        var executionId = engine.Start(CreateSingleWaitDefinition());
+        await WaitUntilAsync(() => CountActiveWaits(engine, executionId) == 1);
+        var clientEventId = Guid.Parse("c3d4e5f6-a7b8-4901-c234-567890abcdef");
+
+        // Act
+        engine.PublishEvent(executionId, "approve", clientEventId);
+        await WaitUntilAsync(() => checkpoints.Any(checkpoint => checkpoint.IsCompleted));
+
+        // Assert
+        var registered = checkpoints.Where(checkpoint => checkpoint.AppliedPublishClientEventIds.Contains(clientEventId)).ToList();
+        Assert.Equal(2, registered.Count);
+        Assert.All(registered, checkpoint => Assert.Empty(checkpoint.PendingWaits));
+    }
+
+    /// <summary>受け付けられなかったイベントのクライアントイベント ID は残らず、同じ ID で送り直せる。</summary>
+    [Fact]
+    public async Task PublishEvent_WhenRejected_ClientEventIdCanBeRetried()
+    {
+        // Arrange
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        var executionId = engine.Start(CreateSingleWaitDefinition());
+        await WaitUntilAsync(() => CountActiveWaits(engine, executionId) == 1);
+        var clientEventId = Guid.Parse("c3d4e5f6-a7b8-4901-c234-567890abcdef");
+
+        // Act
+        var rejected = Record.Exception(() => engine.PublishEvent(executionId, "unknown", clientEventId));
+        var retried = engine.PublishEvent(executionId, "approve", clientEventId);
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(rejected);
+        Assert.True(retried.IsApplied);
+    }
+
+    /// <summary>Cancel のクライアントイベント ID が入った Checkpoint は、取り消しも記録している。同じ ID の 2 回目は AlreadyApplied になる。</summary>
+    [Fact]
+    public async Task CancelAsync_ClientEventId_AppearsWithCancellationInCheckpoint()
+    {
+        // Arrange
+        var checkpoints = new System.Collections.Concurrent.ConcurrentQueue<ExecutionRuntimeCheckpoint>();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        engine.SetCheckpointSink(new RecordingSink(checkpoints));
+        var executionId = engine.Start(CreateSingleWaitDefinition());
+        await WaitUntilAsync(() => CountActiveWaits(engine, executionId) == 1);
+        var clientEventId = Guid.Parse("d4e5f6a7-b8c9-4012-d345-67890abcdef0");
+
+        // Act
+        var first = await engine.CancelAsync(executionId, clientEventId);
+        var second = await engine.CancelAsync(executionId, clientEventId);
+
+        // Assert
+        Assert.True(first.IsApplied);
+        Assert.True(second.IsAlreadyApplied);
+        var registered = Assert.Single(checkpoints, checkpoint => checkpoint.AppliedCancelClientEventIds.Contains(clientEventId));
+        Assert.True(registered.IsCancelled);
+    }
+
+    /// <summary>受け取った Checkpoint を控える渡し先。</summary>
+    private sealed class RecordingSink(System.Collections.Concurrent.ConcurrentQueue<ExecutionRuntimeCheckpoint> received) : ICheckpointSink
+    {
+        public ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            received.Enqueue(checkpoint);
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private static CompiledWorkflowDefinition CreateSingleWaitDefinition() => new()
     {
         Name = "SingleWait",

@@ -138,7 +138,7 @@ public sealed class StopAndRestoreTests
         Assert.All(exported, checkpoint =>
         {
             using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
-            engine.Restore(definition, checkpoint);
+            engine.Restore(checkpoint.ExecutionId, definition, checkpoint);
         });
     }
 

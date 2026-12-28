@@ -35,6 +35,26 @@ public sealed class ResumeWaitNodeTests
                 && n.IsCompleted);
     }
 
+    /// <summary>大文字と小文字だけが違うノード ID で受け付けた再開も、捨てずに待機を完了にする。</summary>
+    [Fact]
+    public async Task ResumeWaitNode_NodeIdWithDifferentCase_CompletesWait()
+    {
+        // Arrange
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        var executionId = engine.Start(CreateSingleWaitDefinition());
+        await WaitUntilAsync(() => CountActiveWaits(engine, executionId) == 1);
+        var waitNodeId = GetActiveWaitNodeId(engine, executionId);
+
+        // Act
+        var otherCase = waitNodeId.ToUpperInvariant();
+        engine.ResumeWaitNode(executionId, otherCase, "approve");
+        await WaitUntilAsync(() => engine.GetSnapshot(executionId)?.IsCompleted == true);
+
+        // Assert
+        Assert.NotEqual(waitNodeId, otherCase);
+        Assert.Equal(0, CountActiveWaits(engine, executionId));
+    }
+
     /// <summary>Fork 後の並列 Wait を nodeId ごとに Resume し、Join で完了する。</summary>
     [Fact]
     public async Task ResumeWaitNode_ForkParallelWaits_JoinCompletes()
@@ -244,33 +264,6 @@ public sealed class ResumeWaitNodeTests
     private static CompiledWorkflowDefinition CreateSingleWaitDefinition() => new()
     {
         Name = "SingleWait",
-        Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ApproveTask"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase),
-            ["Approved"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Completed"] = new TransitionTarget { End = true },
-            },
-        },
-        ForkTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
-        JoinTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
-        WaitEventRouteTable = new Dictionary<string, IReadOnlyDictionary<string, WaitEventRouteDefinition>>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ApproveTask"] = new Dictionary<string, WaitEventRouteDefinition>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["approve"] = new WaitEventRouteDefinition { Next = "Approved" },
-            },
-        },
-        InitialState = "ApproveTask",
-        StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Approved"] = DefaultStateExecutor.Create(new ImmediateState()),
-        }),
-    };
-
-    private static CompiledWorkflowDefinition CreateSingleWaitDefinitionWithPaddedOutputEvent() => new()
-    {
-        Name = "SingleWaitPaddedOutput",
         Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
         {
             ["ApproveTask"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase),

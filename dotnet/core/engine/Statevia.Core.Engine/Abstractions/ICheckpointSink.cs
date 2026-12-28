@@ -16,7 +16,10 @@ public interface ICheckpointSink
 {
     /// <summary>ステップの結果の Checkpoint を受け取る。</summary>
     /// <param name="checkpoint">ステップの境目の Checkpoint。</param>
-    /// <param name="cancellationToken">取り消しの合図。</param>
+    /// <param name="cancellationToken">
+    /// この Checkpoint を作った実行が、Engine から手放された（打ち切り・Unload）ときに取り消される。実行の Cancel や失敗では取り消されない。
+    /// 保存をやり直す間は確かめ、取り消されていたらやめる。同じ実行 ID が載せ直されていることがあり、新しいほうに触らないため。
+    /// </param>
     /// <returns>受け取りの完了。例外は、受け取れなかったことを表す。</returns>
     ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken);
 }

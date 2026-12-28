@@ -123,6 +123,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         }
 
         var policy = deliveryPolicy ?? (_ => ActionDeliveryPolicy.Redeliver);
+        instance.BeginStep();
         _ = RunStepAsync(instance, eventProvider, () => pendingStart switch
         {
             // 受け付け済みで Cancel されたまま始める実行は、何も置かずに取り消しの終端にする。
@@ -227,6 +228,14 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             throw new InvalidOperationException($"Execution '{executionId}' was not found.");
         }
 
+        StartStep(instance, eventProvider, () => CommitResume(instance, nodeId, eventName));
+    }
+
+    /// <summary>待機のノードとイベント名を確かめて、待機を完了にするステップを作る。</summary>
+    /// <exception cref="InvalidOperationException">ノードが無い、開いている待機でない、または許可されていないイベント名のとき。</exception>
+    private StepOutcome CommitResume(ExecutionInstance instance, string nodeId, string eventName)
+    {
+        var executionId = instance.ExecutionId;
         var node = instance.Graph.GetNodesSnapshot()
             .FirstOrDefault(n => string.Equals(n.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
         if (node is null)
@@ -250,7 +259,8 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 $"Event '{trimmedEventName}' is not allowed for Wait state '{node.NodeName}'.");
         }
 
-        _ = FinishStepAsync(instance, eventProvider, _committer.CommitWaitResume(instance, nodeId, trimmedEventName));
+        // 大文字と小文字を区別せずに探したので、以後は見つけたノードの ID を使う。
+        return _committer.CommitWaitResume(instance, node.NodeId, trimmedEventName);
     }
 
     /// <inheritdoc />
@@ -259,11 +269,56 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(eventName);
 
-        if (!_instances.TryGetValue(executionId, out var instance))
+        if (!_instances.TryGetValue(executionId, out var instance)
+            || !_eventProviders.TryGetValue(executionId, out var eventProvider))
         {
             return;
         }
 
+        StartStep(instance, eventProvider, () => CommitPublish(instance, eventName));
+    }
+
+    /// <inheritdoc />
+    public ApplyResult PublishEvent(string executionId, string eventName, Guid clientEventId)
+    {
+        if (!_instances.TryGetValue(executionId, out var instance)
+            || !_eventProviders.TryGetValue(executionId, out var eventProvider))
+        {
+            return ApplyResult.Applied;
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventName);
+        var result = ApplyResult.Applied;
+        StartStep(instance, eventProvider, () =>
+        {
+            // ID の登録と再開の反映を同じ排他の中で行う。分けると、ID だけが入った Checkpoint が保存され、
+            // 復元の後の再送が処理済みと扱われてイベントが失われうる。
+            using (instance.Sync.Enter())
+            {
+                if (!instance.TryRegisterPublishClientEventId(clientEventId))
+                {
+                    result = ApplyResult.AlreadyApplied;
+                    return new StepOutcome { Dropped = true };
+                }
+
+                try
+                {
+                    return CommitPublish(instance, eventName);
+                }
+                catch
+                {
+                    instance.RemovePublishClientEventId(clientEventId);
+                    throw;
+                }
+            }
+        });
+        return result;
+    }
+
+    /// <summary>ただ 1 つの待機と、そのただ 1 つのイベントに名前が一致することを確かめて、再開のステップを作る。</summary>
+    /// <exception cref="InvalidOperationException">待機かイベントが 1 つに決まらない、または名前が一致しないとき。</exception>
+    private StepOutcome CommitPublish(ExecutionInstance instance, string eventName)
+    {
         var activeWaits = instance.Graph.GetNodesSnapshot()
             .Where(n => string.Equals(n.NodeType, "Wait", StringComparison.OrdinalIgnoreCase)
                 && n.CompletedAt is null)
@@ -291,32 +346,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 $"PublishEvent event '{trimmedEventName}' does not match the sole allowed event '{soleAllowedEvent}' for Wait state '{waitNode.NodeName}'.");
         }
 
-        ResumeWaitNode(executionId, waitNode.NodeId, soleAllowedEvent);
-    }
-
-    /// <inheritdoc />
-    public ApplyResult PublishEvent(string executionId, string eventName, Guid clientEventId)
-    {
-        if (!_instances.TryGetValue(executionId, out var instance))
-        {
-            return ApplyResult.Applied;
-        }
-
-        if (!instance.TryRegisterPublishClientEventId(clientEventId))
-        {
-            return ApplyResult.AlreadyApplied;
-        }
-
-        try
-        {
-            PublishEvent(executionId, eventName);
-            return ApplyResult.Applied;
-        }
-        catch
-        {
-            instance.RemovePublishClientEventId(clientEventId);
-            throw;
-        }
+        return CommitResume(instance, waitNode.NodeId, soleAllowedEvent);
     }
 
     /// <inheritdoc />
@@ -324,7 +354,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     {
         if (_instances.TryGetValue(executionId, out var instance))
         {
-            RequestCancel(instance);
+            _ = RequestCancel(instance, clientEventId: null);
         }
         await Task.CompletedTask.ConfigureAwait(false);
     }
@@ -338,27 +368,27 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return ApplyResult.Applied;
         }
 
-        if (!instance.TryRegisterCancelClientEventId(clientEventId))
-        {
-            await Task.CompletedTask.ConfigureAwait(false);
-            return ApplyResult.AlreadyApplied;
-        }
-
-        RequestCancel(instance);
+        var result = RequestCancel(instance, clientEventId);
         await Task.CompletedTask.ConfigureAwait(false);
-        return ApplyResult.Applied;
+        return result;
     }
 
     /// <summary>
     /// Cancel を受け付ける。実行中の Action へは取り消しを伝え、待機のノード（Run の前は発行済みのノードも）は Action が走っていないので、取り消しのステップで閉じる。
     /// </summary>
-    private void RequestCancel(ExecutionInstance instance)
+    /// <returns>受け付けたら <see cref="ApplyResult.Applied"/>。<paramref name="clientEventId"/> が処理済みなら <see cref="ApplyResult.AlreadyApplied"/>。</returns>
+    private ApplyResult RequestCancel(ExecutionInstance instance, Guid? clientEventId)
     {
-        instance.MarkCancelled();
+        if (!instance.TryAcceptCancel(clientEventId))
+        {
+            return ApplyResult.AlreadyApplied;
+        }
+
+        instance.HaltActiveActions();
         _executionLog.LogExecutionCancelRequested(instance.ExecutionId);
         if (!_eventProviders.TryGetValue(instance.ExecutionId, out var eventProvider))
         {
-            return;
+            return ApplyResult.Applied;
         }
 
         // Run の前（Restore の後）は呼び出し中の Action が無いので、発行済みのノードも取り消しのステップで閉じる（再発行しない）。
@@ -370,8 +400,10 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             .ToList();
         foreach (var nodeId in openNodes)
         {
-            _ = FinishStepAsync(instance, eventProvider, _committer.CommitWaitCancel(instance, nodeId));
+            StartStep(instance, eventProvider, () => _committer.CommitNodeCancel(instance, nodeId));
         }
+
+        return ApplyResult.Applied;
     }
 
     /// <inheritdoc />
@@ -407,13 +439,12 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     }
 
     /// <inheritdoc />
-    public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+    public void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(checkpoint);
-        CheckpointFactory.ValidateForRestore(checkpoint, definition, GraphHasher.Compute(definition), requireClosedSteps: true);
+        CheckpointFactory.ValidateForRestore(executionId, checkpoint, definition, GraphHasher.Compute(definition), requireClosedSteps: true);
 
-        var executionId = checkpoint.ExecutionId;
         if (_instances.ContainsKey(executionId))
         {
             throw new InvalidOperationException($"Execution '{executionId}' is already loaded.");
@@ -444,7 +475,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
 #pragma warning restore CA1031
         finally
         {
-            instance.EndAction();
+            instance.EndWork();
         }
     }
 
@@ -460,7 +491,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     }
 
     /// <summary>
-    /// ステップの結果を、排他の外で、保存 → Fork 展開の通知 → 次の Action の呼び出しの順に進める。
+    /// ステップの結果を、排他の外で、失敗か取り消しなら並行する Action の取り消し → 保存 → Fork 展開の通知 → 次の Action の呼び出しの順に進める。
     /// </summary>
     /// <remarks>保存できなければ、次の Action を呼ばないまま残す（保存できなければ進まない）。Unload 済みなら何もしない。</remarks>
     private async Task FinishStepAsync(ExecutionInstance instance, EventProvider eventProvider, StepOutcome step)
@@ -470,7 +501,13 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        if (!await AcceptCheckpointAsync(instance.ExecutionId, step.Checkpoint).ConfigureAwait(false)
+        if (step.Checkpoint.IsFailed || step.Checkpoint.IsCancelled)
+        {
+            // 並行する Action へ取り消しを伝える。ステップの中（排他の中）では伝えない。
+            instance.HaltActiveActions();
+        }
+
+        if (!await AcceptCheckpointAsync(instance, step.Checkpoint).ConfigureAwait(false)
             || instance.IsUnloaded
             || instance.IsAborted)
         {
@@ -497,15 +534,14 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             NotifySuspend(instance.ExecutionId, waitNodeId);
         }
 
-        // 休止を要求した後は、新しい Action を呼ばない（ステップは記録済みで、ノードは発行済みのまま残る）。
-        if (instance.IsParkRequested)
-        {
-            return;
-        }
-
         foreach (var pending in step.Dispatches)
         {
-            instance.BeginAction();
+            // 休止を要求した後は、新しい Action を呼ばない（ステップは記録済みで、ノードは発行済みのまま残る）。
+            if (!instance.TryBeginAction())
+            {
+                return;
+            }
+
             _ = RunDispatchAsync(instance, eventProvider, pending);
         }
     }
@@ -526,6 +562,8 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 $"Execution '{executionId}' is neither parked, aborted nor terminal. Call Abort (or Park) before Unload.");
         }
 
+        // 一覧から外す前に知らせる。外した後だと、同じ実行が載せ直されてから、前の保存のやり直しが動きうる。
+        instance.SignalDiscarded();
         _instances.TryRemove(executionId, out _);
         _eventProviders.TryRemove(executionId, out _);
 
@@ -534,7 +572,32 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         return true;
     }
 
-    /// <summary>ステップを作り（同期）、保存してから次の Action を呼ぶ。作る処理の例外は、実行を Failed にして観測する。</summary>
+    /// <summary>
+    /// 呼び出し元のスレッドでステップを反映し、続き（保存・通知・次の Action の呼び出し）は待たずに進める。Action の外から始まるステップ（再開・Cancel・合流）に使う。
+    /// </summary>
+    /// <remarks>
+    /// 反映から次の Action の呼び出しまでを、進行中の処理として数える（<see cref="ParkAsync"/> が保存の途中で完了しないため）。
+    /// 反映の例外（受け付けられない再開など）は、呼び出し元へそのまま返す。
+    /// </remarks>
+    private void StartStep(ExecutionInstance instance, EventProvider eventProvider, Func<StepOutcome> commit)
+    {
+        instance.BeginStep();
+        StepOutcome step;
+        try
+        {
+            step = commit();
+        }
+        catch
+        {
+            instance.EndWork();
+            throw;
+        }
+
+        _ = RunStepAsync(instance, eventProvider, () => step);
+    }
+
+    /// <summary>ステップを作り（同期）、保存してから次の Action を呼ぶ。例外は、実行を Failed にして観測する。</summary>
+    /// <remarks>呼び出し元が先に <see cref="ExecutionInstance.BeginStep"/> で数え、ここで数を戻す。</remarks>
     private async Task RunStepAsync(ExecutionInstance instance, EventProvider eventProvider, Func<StepOutcome> commit)
     {
         try
@@ -542,12 +605,17 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             await FinishStepAsync(instance, eventProvider, commit()).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は MarkFailed により観測する
-        catch (Exception ex)
+        catch (Exception exception)
         {
             instance.MarkFailed();
-            _executionLog.LogExecutionRunFailed(ex, instance.ExecutionId, instance.Definition.Name);
+            instance.HaltActiveActions();
+            _executionLog.LogExecutionRunFailed(exception, instance.ExecutionId, instance.Definition.Name);
         }
 #pragma warning restore CA1031
+        finally
+        {
+            instance.EndWork();
+        }
     }
 
     /// <summary>
@@ -556,7 +624,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// <remarks>
     /// <see cref="ICheckpointSink"/> を設定していなければ、待たずに進む。
     /// </remarks>
-    private async Task<bool> AcceptCheckpointAsync(string executionId, ExecutionRuntimeCheckpoint checkpoint)
+    private async Task<bool> AcceptCheckpointAsync(ExecutionInstance instance, ExecutionRuntimeCheckpoint checkpoint)
     {
         var sink = _checkpointSink;
         if (sink is null)
@@ -566,19 +634,17 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
 
         try
         {
-            await sink.AcceptAsync(checkpoint, CancellationToken.None).ConfigureAwait(false);
+            await sink.AcceptAsync(checkpoint, instance.DiscardedToken).ConfigureAwait(false);
             return true;
         }
 #pragma warning disable CA1031 // 保存できなかったステップは次を呼ばずに残し、失敗はログに残す
         catch (Exception exception)
         {
-            _executionLog.LogWarningCheckpointSinkFailed(exception, executionId);
+            _executionLog.LogWarningCheckpointSinkFailed(exception, instance.ExecutionId);
             return false;
         }
 #pragma warning restore CA1031
     }
-
-
 
     /// <inheritdoc />
     public void CompletePhysicalJoin(
@@ -603,7 +669,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 $"Join state '{joinStateName}' is not defined for execution '{executionId}'.");
         }
 
-        _ = FinishStepAsync(instance, eventProvider, _committer.CommitPhysicalJoin(instance, joinStateName, branchOutputs, contextMerges));
+        StartStep(instance, eventProvider, () => _committer.CommitPhysicalJoin(instance, joinStateName, branchOutputs, contextMerges));
     }
 
     /// <inheritdoc />

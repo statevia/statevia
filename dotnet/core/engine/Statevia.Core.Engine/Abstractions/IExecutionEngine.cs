@@ -62,16 +62,17 @@ public interface IExecutionEngine
     void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null);
 
     /// <summary>
-    /// 休止する。新しい Action を呼ぶのを止め、呼び出し中の Action がすべて戻るのを待つ。
+    /// 休止する。新しい Action を呼ぶのを止め、呼び出し中の Action がすべて戻り、反映したステップが保存されるのを待つ。
     /// </summary>
     /// <remarks>
     /// <para>止めた後のステップは Checkpoint に記録するが、次の Action は呼ばない（発行済みのノードは、Restore の後の Run が再発行する）。</para>
     /// <para>期限は <paramref name="cancellationToken"/> で受ける。期限を過ぎて完了しなければ <see cref="OperationCanceledException"/> になり、Host が <see cref="Abort"/> する。</para>
     /// <para>休止が完了した実行は <see cref="Unload"/> できる。</para>
+    /// <para>Checkpoint の渡し先（<see cref="ICheckpointSink.AcceptAsync"/>）の中で完了を待ってはならない。休止は、その受け取りが終わるのを待つ。</para>
     /// </remarks>
     /// <param name="executionId">実行インスタンス ID。</param>
     /// <param name="cancellationToken">休止を待つ期限。</param>
-    /// <returns>呼び出し中の Action がすべて戻ったら完了するタスク。</returns>
+    /// <returns>呼び出し中の Action がすべて戻り、反映したステップの受け渡しが終わったら完了するタスク。</returns>
     /// <exception cref="InvalidOperationException">実行が載っていないとき。</exception>
     Task ParkAsync(string executionId, CancellationToken cancellationToken = default);
 
@@ -204,9 +205,12 @@ public interface IExecutionEngine
     /// <para>検証は、形式の版・実行 ID・定義の名前と GraphHash・不変条件（ステップの境目であること）。満たさなければ
     /// <see cref="CheckpointInvalidException"/>（恒久）、形式の版がこの Engine より新しければ <see cref="CheckpointVersionNewerException"/>（一時）。</para>
     /// </remarks>
+    /// <param name="executionId">復元しようとしている実行の ID。チェックポイントの中の ID と違えば拒否する（別の実行の取り違え）。</param>
     /// <param name="definition">チェックポイントの定義名と一致するコンパイル済み定義。</param>
     /// <param name="checkpoint">保存済みチェックポイント。</param>
-    void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint);
+    /// <exception cref="CheckpointInvalidException">再試行しても直らない理由（取り違え・版 1 以前・不変条件の違反）で拒否したとき。</exception>
+    /// <exception cref="CheckpointVersionNewerException">形式の版がこの Engine より新しいとき。</exception>
+    void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint);
 
     /// <summary>
     /// 実行をメモリから除去する。休止（<see cref="ParkAsync"/> の完了、または発行済みが 0 で待機か Join 待ちだけが残る）・打ち切り（<see cref="Abort"/>）・終端のときだけ許す。

@@ -22,7 +22,7 @@ namespace Statevia.Service.Api.Services;
 /// <see cref="StoppedAsync"/> で取り消す（動いている保存を、投影キューのドレインより先に打ち切らないため）。
 /// </para>
 /// <para>
-/// Checkpoint の渡し先は、渡された Checkpoint を保存せず、保存のゲートの中で Engine から取り直した断面を保存する。
+/// Checkpoint の渡し先は、渡された Checkpoint で休止する断面かを決め、保存のゲートの中で Engine から取り直した断面を保存する。
 /// 保存するのは、待機か合流待ちのときだけ（<c>PersistCheckpointKeepLoadedAsync</c>）。
 /// 保存に失敗したら間隔を空けてやり直し、それでも失敗したら Engine を打ち切る（保存できないまま次の Action を呼ばない）。
 /// </para>
@@ -202,13 +202,13 @@ internal sealed class EngineHandlerRegistrationService(
     /// 終端のステップでは保存しない（終端は所有を持つ Worker のセッションが記録する）。次の Action も無いので、打ち切りもしない。
     /// 投影は遅れてよいので、積めなくても例外にしない（追いつきが積み直す）。
     /// </remarks>
-    private async Task HandleStepAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken ct)
+    private async Task HandleStepAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken discarded, CancellationToken ct)
     {
         if (!Guid.TryParse(checkpoint.ExecutionId, out var executionId))
             return;
 
         if (!checkpoint.IsTerminal)
-            await SaveStepOrAbortAsync(executionId, checkpoint.ExecutionId, ct).ConfigureAwait(false);
+            await SaveStepOrAbortAsync(executionId, checkpoint, discarded, ct).ConfigureAwait(false);
 
         try
         {
@@ -228,23 +228,31 @@ internal sealed class EngineHandlerRegistrationService(
     /// 突然の停止と同じく、lease が切れた後に最後の Checkpoint から引き継がせる。</para>
     /// <para>やり直す間に所有の世代が変わっていても、載っていれば打ち切る。同じ Worker が次の世代で取り直したときは、
     /// この Engine がそのまま続きに使われているので、残すと次の Action を呼ばないまま止まる。</para>
+    /// <para>やり直す間にこの Engine の実行が手放されていたら（<paramref name="discarded"/>）、やり直しも打ち切りもしない。
+    /// 同じ実行が載せ直されていることがあり、新しいほうを打ち切らないため。始めた保存は途中で取り消さない。</para>
     /// </remarks>
-    private async Task SaveStepOrAbortAsync(Guid executionId, string engineExecutionId, CancellationToken ct)
+    private async Task SaveStepOrAbortAsync(
+        Guid executionId,
+        ExecutionRuntimeCheckpoint checkpoint,
+        CancellationToken discarded,
+        CancellationToken ct)
     {
+        var engineExecutionId = checkpoint.ExecutionId;
+        using var retryStopping = CancellationTokenSource.CreateLinkedTokenSource(discarded, ct);
         for (var failures = 0; ; failures++)
         {
             try
             {
-                await SaveStepAsync(executionId, engineExecutionId, ct).ConfigureAwait(false);
+                await SaveStepAsync(executionId, checkpoint, ct).ConfigureAwait(false);
                 return;
             }
-            catch (Exception exception) when (!ct.IsCancellationRequested && failures < StepSaveRetryDelays.Count)
+            catch (Exception exception) when (!retryStopping.IsCancellationRequested && failures < StepSaveRetryDelays.Count)
             {
                 var delay = StepSaveRetryDelays[failures];
                 logger.StepSaveRetrying(exception, executionId, failures + 1, delay.TotalMilliseconds);
-                await Task.Delay(delay, timeProvider, ct).ConfigureAwait(false);
+                await Task.Delay(delay, timeProvider, retryStopping.Token).ConfigureAwait(false);
             }
-            catch (Exception exception) when (!ct.IsCancellationRequested)
+            catch (Exception exception) when (!retryStopping.IsCancellationRequested)
             {
                 if (executionEngine.GetSnapshot(engineExecutionId) is not null)
                 {
@@ -260,7 +268,7 @@ internal sealed class EngineHandlerRegistrationService(
     }
 
     /// <summary>実行のテナントの文脈で、休止する断面なら Checkpoint を保存する（Unload しない）。</summary>
-    private async Task SaveStepAsync(Guid executionId, string engineExecutionId, CancellationToken ct)
+    private async Task SaveStepAsync(Guid executionId, ExecutionRuntimeCheckpoint checkpoint, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
         var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
@@ -282,13 +290,13 @@ internal sealed class EngineHandlerRegistrationService(
             .RunAsync(
                 accessor,
                 tenantState,
-                () => executions.PersistCheckpointKeepLoadedAsync(engineExecutionId, ct))
+                () => executions.PersistCheckpointKeepLoadedAsync(checkpoint, ct))
             .ConfigureAwait(false);
     }
 
     /// <summary>ステップごとの Checkpoint を受け取り、保存と投影の更新の投入を呼ぶ渡し先。</summary>
     /// <param name="owner">保存と投入を行う登録役。</param>
-    /// <param name="stoppingToken">保存に渡す停止トークン。Engine から渡されるトークンは使わない。</param>
+    /// <param name="stoppingToken">保存に渡す停止トークン。Engine から渡されるトークン（実行を手放した合図）は、保存のやり直しをやめる判断だけに使う。</param>
     private sealed class StepCheckpointSink(
         EngineHandlerRegistrationService owner,
         CancellationToken stoppingToken) : ICheckpointSink
@@ -297,7 +305,7 @@ internal sealed class EngineHandlerRegistrationService(
         public async ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(checkpoint);
-            await owner.HandleStepAsync(checkpoint, stoppingToken).ConfigureAwait(false);
+            await owner.HandleStepAsync(checkpoint, cancellationToken, stoppingToken).ConfigureAwait(false);
         }
     }
 }

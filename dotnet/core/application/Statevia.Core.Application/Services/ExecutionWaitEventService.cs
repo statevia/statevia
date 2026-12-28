@@ -654,8 +654,8 @@ internal sealed class ExecutionWaitEventService(
     /// <remarks>
     /// <para>
     /// <see cref="WaitForEngineWaitNodeCompletedAsync"/> は Wait の <c>completedAt</c> 時点で戻る。
-    /// その直後は <c>ProcessFact</c> → 次 Task の <c>AddNode</c> が走り、グラフは
-    /// 「Wait SUCCEEDED + 次 Task RUNNING」の中間像になり得る。
+    /// 待機の完了と次のノードの作成は同じステップで反映されるので、その直後のグラフは
+    /// 「待機は完了 + 次の Task は実行中」になり得る。
     /// </para>
     /// <para>
     /// Resume / Publish がこの中間像を serializable トランザクションで永続化すると、
@@ -680,8 +680,7 @@ internal sealed class ExecutionWaitEventService(
             if (snapshot.IsTerminal)
                 return;
 
-            // ContinueRestoredWait は次 Task を ActiveStates に載せてから Wait を外すため、
-            // 後続実行中は Count > 0。空なら後続未起動または完了済み。
+            // 待機の完了と次の State の追加は同じステップで反映されるので、後続の実行中は Count > 0。空なら後続は無いか、完了済み。
             if (snapshot.ActiveStates.Count == 0)
                 return;
 

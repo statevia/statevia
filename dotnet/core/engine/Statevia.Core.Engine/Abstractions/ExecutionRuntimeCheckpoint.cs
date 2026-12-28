@@ -7,7 +7,7 @@ namespace Statevia.Core.Engine.Abstractions;
 /// 再開可能な実行ランタイム状態のチェックポイント（観測用 <see cref="ExecutionSnapshot"/> とは別）。
 /// </summary>
 /// <remarks>
-/// <para>Engine は永続化を知らない。ホストが JSON 等で保存し、Import 時に復元する。</para>
+/// <para>Engine は永続化を知らない。ホストが JSON 等で保存し、<see cref="IExecutionEngine.Restore"/> に渡して復元する。</para>
 /// <para>
 /// 形式の版は 2。<see cref="CheckpointSeq"/>（実行ごとに単調増加する Engine の連番）、<see cref="GraphHash"/>（定義の要約）、
 /// <see cref="Phase"/> と、ノードごとの状態（<see cref="CheckpointGraphNode.State"/>）を持つ。版 1 は読まない。
@@ -25,7 +25,7 @@ public sealed class ExecutionRuntimeCheckpoint
     /// <summary>実行インスタンス ID。</summary>
     public required string ExecutionId { get; init; }
 
-    /// <summary>定義名（Import 時の <see cref="CompiledWorkflowDefinition.Name"/> と照合）。</summary>
+    /// <summary>定義名（Restore で渡された <see cref="CompiledWorkflowDefinition.Name"/> と照合）。</summary>
     public required string DefinitionName { get; init; }
 
     /// <summary>

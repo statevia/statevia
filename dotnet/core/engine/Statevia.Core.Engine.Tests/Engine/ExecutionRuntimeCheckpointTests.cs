@@ -5,11 +5,11 @@ using Xunit;
 
 namespace Statevia.Core.Engine.Tests.Engine;
 
-/// <summary>Export / Unload / Import / Resume のチェックポイント往復を検証する。</summary>
+/// <summary>Export / Unload / Restore / Resume のチェックポイント往復を検証する。</summary>
 public sealed class ExecutionRuntimeCheckpointTests
 {
     /// <summary>
-    /// 開始のステップの Checkpoint（先頭の State が発行済み）を Import すると、遷移を評価し直さず、発行済みを再発行して終端に達する。
+    /// 開始のステップの Checkpoint（先頭の State が発行済み）を Restore すると、遷移を評価し直さず、発行済みを再発行して終端に達する。
     /// </summary>
     [Fact]
     public async Task Restore_DispatchedNode_RedispatchesAndContinuesToEnd()
@@ -41,7 +41,7 @@ public sealed class ExecutionRuntimeCheckpointTests
 
         // Act
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine2.Restore(definition, captured);
+        engine2.Restore(captured.ExecutionId, definition, captured);
         engine2.Run(captured.ExecutionId);
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);
 
@@ -51,9 +51,9 @@ public sealed class ExecutionRuntimeCheckpointTests
         Assert.Equal(1, restored.Graph.Nodes.Single(node => node.NodeName == "StepB").DeliveryCount);
     }
 
-    /// <summary>Wait 到達後に Export→Unload→別 Engine で Import→Resume できる。</summary>
+    /// <summary>Wait 到達後に Export→Unload→別 Engine で Restore→Run→Resume できる。</summary>
     [Fact]
-    public async Task ExportUnloadImport_ResumeWait_CompletesExecution()
+    public async Task ExportUnloadRestore_ResumeWait_CompletesExecution()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -70,9 +70,9 @@ public sealed class ExecutionRuntimeCheckpointTests
         Assert.Null(engine1.GetSnapshot(executionId));
 
         using var engine2 = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine2.Restore(definition, checkpoint);
+        engine2.Restore(checkpoint.ExecutionId, definition, checkpoint);
         engine2.Run(checkpoint.ExecutionId);
-        // Wait 登録を待たず即 Resume（pending resume バッファ経路）。
+        // 待機は Checkpoint から復元済みなので、Run の直後に再開を受け付ける。
         engine2.ResumeWaitNode(executionId, waitNodeId, "approve");
         await WaitUntilAsync(() => engine2.GetSnapshot(executionId)?.IsCompleted == true);
 

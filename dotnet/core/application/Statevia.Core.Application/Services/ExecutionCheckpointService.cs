@@ -55,23 +55,24 @@ internal sealed class ExecutionCheckpointService(
     /// </para>
     /// <para>所有中と、所有を手放した後に残った Engine は、その世代が DB と一致するときだけ保存する（一致しなければログのみ）。
     /// 世代が分からなければ、所有を獲得した Worker がまだいない実行だけ保存する。</para>
-    /// <para>Engine ID が GUID でない、export が null、または Engine が終端のときは何もしない。終端は Worker のセッションが記録する。</para>
+    /// <para>Engine ID が GUID でない、Engine に載っていない、または終端のときは何もしない。終端は Worker のセッションが記録する。</para>
     /// </remarks>
-    /// <param name="engineExecutionId">Engine 辞書キー。</param>
+    /// <param name="stepCheckpoint">ステップの Checkpoint。休止する断面かの判定に使う（保存するのは、ゲートの中で取り直した断面）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
-    public async Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct)
+    public async Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(engineExecutionId);
+        ArgumentNullException.ThrowIfNull(stepCheckpoint);
+        var engineExecutionId = stepCheckpoint.ExecutionId;
         if (!Guid.TryParse(engineExecutionId, out var executionId))
         {
             logger.SkipKeepLoadedCheckpointInvalidExecutionId(engineExecutionId);
             return;
         }
 
-        // 保存しない実行がほとんどなので、ゲートで待たせる前に確かめる。
-        if (engine.ExportCheckpoint(engineExecutionId) is not { IsTerminal: false } candidate
-            || !await progressRecorder.IsPausePointAsync(executionId, candidate, ct).ConfigureAwait(false))
+        // 保存しない実行がほとんどなので、ゲートで待たせる前に、渡された断面で確かめる（Engine から取り直さない）。
+        if (stepCheckpoint.IsTerminal
+            || !await progressRecorder.IsPausePointAsync(executionId, stepCheckpoint, ct).ConfigureAwait(false))
         {
             return;
         }
@@ -80,6 +81,13 @@ internal sealed class ExecutionCheckpointService(
         var engineGeneration = ownership.GetEngineGenerationOrNull(executionId);
         if (engine.ExportCheckpoint(engineExecutionId) is not { IsTerminal: false } checkpoint)
             return;
+
+        // 待つ間に Engine が先へ進んでいたら、進んだ断面で確かめ直す。休止しない断面は、次の休止まで保存しない。
+        if (checkpoint.CheckpointSeq != stepCheckpoint.CheckpointSeq
+            && !await progressRecorder.IsPausePointAsync(executionId, checkpoint, ct).ConfigureAwait(false))
+        {
+            return;
+        }
 
         try
         {

@@ -532,7 +532,8 @@ public sealed class ForkExpansionHostHandlerTests
             throw new NotImplementedException();
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>
             throw new NotImplementedException();
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) =>
+        public bool HasStepSaveFailure(Guid executionId) => false;
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) =>
             throw new NotImplementedException();
         public Task<long?> BeginOwnedSessionAsync(
             Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) =>

@@ -19,23 +19,26 @@ namespace Statevia.Core.Engine.Engine;
 internal static class CheckpointFactory
 {
     /// <summary>
-    /// Restore の入口で行う検証。形式の版・定義の名前と要約・不変条件を確かめる。
+    /// Restore の入口で行う検証。形式の版・実行 ID・定義の名前と要約・不変条件を確かめる。
     /// </summary>
+    /// <param name="executionId">復元しようとしている実行の ID。別の実行の Checkpoint を取り違えて載せないため、中の ID と照合する。</param>
     /// <param name="checkpoint">渡された Checkpoint。</param>
     /// <param name="definition">実行が固定した定義の版をコンパイルした結果。</param>
     /// <param name="expectedGraphHash"><paramref name="definition"/> の GraphHash。</param>
     /// <param name="requireClosedSteps">
     /// ステップの境目の断面だけを許すとき true（完了したノードは出辺・Join への到着・終端のどれかを持つ、終端に発行済みと待機が残らない）。
-    /// ステップを導入する前の Engine が書いた断面は遷移の前のものを含むので、その間は false にする。
+    /// Restore の入口では true にする。false は、Checkpoint を作る直前の確かめ（<see cref="ValidateInvariants"/>）で使う。
     /// </param>
     /// <exception cref="CheckpointVersionNewerException">形式の版がこの Engine より新しいとき。</exception>
-    /// <exception cref="CheckpointInvalidException">版 1 以前・定義の取り違え・不変条件の違反のとき。</exception>
+    /// <exception cref="CheckpointInvalidException">版 1 以前・実行か定義の取り違え・不変条件の違反のとき。</exception>
     public static void ValidateForRestore(
+        string executionId,
         ExecutionRuntimeCheckpoint checkpoint,
         CompiledWorkflowDefinition definition,
         string expectedGraphHash,
         bool requireClosedSteps)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
         ArgumentNullException.ThrowIfNull(checkpoint);
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentException.ThrowIfNullOrEmpty(expectedGraphHash);
@@ -50,6 +53,12 @@ internal static class CheckpointFactory
         {
             throw new CheckpointInvalidException(
                 $"Unsupported checkpoint schema version {checkpoint.SchemaVersion}.");
+        }
+
+        if (!string.Equals(checkpoint.ExecutionId, executionId, StringComparison.Ordinal))
+        {
+            throw new CheckpointInvalidException(
+                $"Execution id mismatch: checkpoint='{checkpoint.ExecutionId}', requested='{executionId}'.");
         }
 
         if (!string.Equals(definition.Name, checkpoint.DefinitionName, StringComparison.OrdinalIgnoreCase))

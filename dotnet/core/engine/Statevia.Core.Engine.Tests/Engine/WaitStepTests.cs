@@ -89,7 +89,7 @@ public sealed class WaitStepTests
         using var second = ExecutionEngineTestHarness.Create(maxParallelism: 1);
 
         // Act
-        second.Restore(CreateWaitDefinition(), checkpoint);
+        second.Restore(checkpoint.ExecutionId, CreateWaitDefinition(), checkpoint);
         second.Run(checkpoint.ExecutionId);
         second.ResumeWaitNode(id, waitNode.NodeId, "approve");
         await WaitUntilAsync(() => second.GetSnapshot(id)?.IsCompleted == true);

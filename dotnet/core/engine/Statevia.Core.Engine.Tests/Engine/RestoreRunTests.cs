@@ -22,7 +22,7 @@ public sealed class RestoreRunTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        engine.Restore(CreateTwoStepDefinition(calls), checkpoint);
+        engine.Restore(checkpoint.ExecutionId, CreateTwoStepDefinition(calls), checkpoint);
         await Task.Delay(200);
         var callsAfterRestore = calls.Count;
         engine.Run(checkpoint.ExecutionId);
@@ -42,7 +42,7 @@ public sealed class RestoreRunTests
         var checkpoint = await CaptureDispatchedCheckpointAsync();
         var calls = new CallCounter();
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine.Restore(CreateTwoStepDefinition(calls), checkpoint);
+        engine.Restore(checkpoint.ExecutionId, CreateTwoStepDefinition(calls), checkpoint);
 
         // Act
         await engine.CancelAsync(checkpoint.ExecutionId);
@@ -65,7 +65,7 @@ public sealed class RestoreRunTests
         var checkpoint = await CaptureDispatchedCheckpointAsync();
         var calls = new CallCounter();
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        engine.Restore(CreateTwoStepDefinition(calls), checkpoint);
+        engine.Restore(checkpoint.ExecutionId, CreateTwoStepDefinition(calls), checkpoint);
 
         // Act
         engine.Run(checkpoint.ExecutionId, _ => ActionDeliveryPolicy.NoRedeliver);
@@ -129,7 +129,7 @@ public sealed class RestoreRunTests
         using var second = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        second.Restore(CreateTwoStepDefinition(calls), created);
+        second.Restore(created.ExecutionId, CreateTwoStepDefinition(calls), created);
         second.Run(created.ExecutionId);
         await WaitUntilAsync(() => second.GetSnapshot(created.ExecutionId)?.IsCompleted == true);
 
@@ -233,6 +233,53 @@ public sealed class RestoreRunTests
         var checkpoint = engine.ExportCheckpoint(id)!;
         Assert.Contains(checkpoint.Graph.Nodes, node => node.NodeName == "StepB" && node.State == NodeState.Dispatched);
         Assert.True(engine.Unload(id));
+    }
+
+    /// <summary>Park は、反映したステップの保存が終わるのも待つ。保存の後も、決めてあった Action は呼ばない。</summary>
+    [Fact]
+    public async Task ParkAsync_WhileStepIsBeingSaved_WaitsForSaveAndDispatchesNothing()
+    {
+        // Arrange
+        var calls = new CallCounter();
+        var sink = new BlockingSink();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
+        engine.SetCheckpointSink(sink);
+        var id = engine.Start(CreateTwoStepDefinition(calls));
+        await sink.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        var park = engine.ParkAsync(id);
+        var completedEarly = park.IsCompleted;
+        sink.Release.SetResult();
+        await park.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(completedEarly);
+        Assert.Equal(0, calls.Count);
+        Assert.True(engine.Unload(id));
+    }
+
+    /// <summary>渡し先に渡すトークンは、実行の Cancel では取り消されず、打ち切り（Host が手放したとき）で取り消される。</summary>
+    [Fact]
+    public async Task CheckpointSinkToken_IsCancelledByAbortButNotByCancel()
+    {
+        // Arrange
+        var sink = new BlockingSink();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
+        engine.SetCheckpointSink(sink);
+        var id = engine.Start(CreateTwoStepDefinition(new CallCounter()));
+        await sink.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        await engine.CancelAsync(id);
+        var afterCancel = sink.Token.IsCancellationRequested;
+        engine.Abort(id);
+        var afterAbort = sink.Token.IsCancellationRequested;
+        sink.Release.SetResult();
+
+        // Assert
+        Assert.False(afterCancel);
+        Assert.True(afterAbort);
     }
 
     /// <summary>Park の期限（CancellationToken）を過ぎると OperationCanceledException になり、Host が Abort できる。</summary>
@@ -385,6 +432,23 @@ public sealed class RestoreRunTests
         public int Count => Volatile.Read(ref _count);
 
         public void Increment() => Interlocked.Increment(ref _count);
+    }
+
+    /// <summary>解放するまで、保存を終えない。</summary>
+    private sealed class BlockingSink : ICheckpointSink
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationToken Token { get; private set; }
+
+        public async ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken)
+        {
+            Token = cancellationToken;
+            Entered.TrySetResult();
+            await Release.Task;
+        }
     }
 
     /// <summary>最初の Checkpoint を控え、保存に失敗させる（次の Action を呼ばせない）。</summary>

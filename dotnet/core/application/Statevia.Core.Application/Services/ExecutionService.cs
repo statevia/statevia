@@ -1,3 +1,5 @@
+using Statevia.Core.Engine.Abstractions;
+
 namespace Statevia.Core.Application.Services;
 
 /// <summary>
@@ -96,8 +98,8 @@ internal sealed class ExecutionService(
         lifecycle.CancelAsync(idOrUuid, idempotencyKey, requestContext, ct);
 
     /// <inheritdoc />
-    public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) =>
-        checkpoints.PersistCheckpointKeepLoadedAsync(engineExecutionId, ct);
+    public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) =>
+        checkpoints.PersistCheckpointKeepLoadedAsync(stepCheckpoint, ct);
 
     /// <inheritdoc />
     public Task<long?> BeginOwnedSessionAsync(

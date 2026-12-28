@@ -3042,7 +3042,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct) =>
             throw new NotImplementedException();
 
-        public Task PersistCheckpointKeepLoadedAsync(string engineExecutionId, CancellationToken ct) =>
+        public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) =>
             throw new NotImplementedException();
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>

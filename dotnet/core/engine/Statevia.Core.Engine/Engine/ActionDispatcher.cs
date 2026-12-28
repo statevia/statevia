@@ -10,7 +10,7 @@ namespace Statevia.Core.Engine.Engine;
 /// </summary>
 /// <remarks>
 /// <para>書き込みは、返した結果を受ける <see cref="StepCommitter"/> だけが行う（排他の中で、遷移まで 1 ステップで反映する）。</para>
-/// <para>Unload による取り消しは結果を返さない（<see langword="null"/>）。Fact は出さず、ノードは発行済みのまま残る。</para>
+/// <para>打ち切りと Unload による取り消しは結果を返さない（<see langword="null"/>）。Fact は出さず、ノードは発行済みのまま残る。</para>
 /// </remarks>
 /// <param name="scheduler">並列枠を管理するスケジューラ。</param>
 /// <param name="log">実行ログ。</param>
@@ -20,7 +20,7 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
     /// <param name="instance">実行インスタンス。</param>
     /// <param name="eventProvider">実行のイベントプロバイダ。</param>
     /// <param name="pending">呼ぶ Action。</param>
-    /// <returns>Action の結果。Unload で打ち切られたときは null。</returns>
+    /// <returns>Action の結果。打ち切りか Unload で取り消されたときは null。</returns>
     public Task<ActionOutcome?> RunAsync(ExecutionInstance instance, EventProvider eventProvider, PendingDispatch pending)
     {
         var dispatch = pending.Dispatch;
@@ -63,7 +63,7 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
                     var output = await execute(ct).ConfigureAwait(false);
                     return new ActionOutcome(nodeId, stateName, Fact.Completed, output, null, stopwatch.ElapsedMilliseconds, scope);
                 }
-                catch (OperationCanceledException exception) when (IsParkUnloadCancellation(instance, exception))
+                catch (OperationCanceledException exception) when (IsDiscardedCancellation(instance, exception))
                 {
                     return null;
                 }
@@ -81,7 +81,7 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
 #pragma warning restore CA1031
             }, instance.ActionCancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException exception) when (IsParkUnloadCancellation(instance, exception))
+        catch (OperationCanceledException exception) when (IsDiscardedCancellation(instance, exception))
         {
             return null;
         }
@@ -93,12 +93,12 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
     }
 
     /// <summary>
-    /// Unload park 由来のキャンセルか。明示 Cancel の <see cref="OperationCanceledException"/> とは区別する。
+    /// 実行インスタンスを手放した（打ち切り・Unload）ことによる取り消しか。明示 Cancel の <see cref="OperationCanceledException"/> とは区別する。
     /// </summary>
     /// <param name="instance">実行インスタンス。</param>
     /// <param name="exception">捕捉したキャンセル例外。</param>
-    /// <returns>park（Unload）として完了事実を出さないとき <see langword="true"/>。</returns>
-    internal static bool IsParkUnloadCancellation(ExecutionInstance instance, OperationCanceledException exception) =>
+    /// <returns>打ち切りか Unload なので Fact を出さないとき <see langword="true"/>。</returns>
+    internal static bool IsDiscardedCancellation(ExecutionInstance instance, OperationCanceledException exception) =>
         exception is ExecutionUnloadException || instance.IsUnloaded || instance.IsAborted;
 
     /// <summary>状態の実行で捕まえた例外から、Node に残す失敗理由を決める。</summary>

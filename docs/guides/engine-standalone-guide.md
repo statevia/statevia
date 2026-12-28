@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.4 |
+| Version | 1.5 |
 | 更新日 | 2026-12-27 |
 | 関連 | [../../dotnet/core/engine/samples/hello-statevia/README.md](../../dotnet/core/engine/samples/hello-statevia/README.md) |
 
@@ -62,24 +62,26 @@ var compiled = compiler.Compile(definition); // 登録漏れがあればここ�
 | `SetCheckpointSink` | Checkpoint の渡し先を登録する。Engine は、渡し先が受け取ってから次の Action を呼ぶ |
 | `Restore` | Checkpoint を検証して状態を戻す。`Run` を呼ぶまで Action は呼ばない |
 | `CancelAsync` | 利用者のキャンセル。実行は `Cancelled` で終わる |
-| `ParkAsync` | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻るのを待つ |
+| `ParkAsync` | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻り、Checkpoint を渡し終えるのを待つ |
 | `Abort` | Host の都合で打ち切る。実行は終わらず、最後に渡した Checkpoint から続けられる |
 | `Unload` | メモリから降ろす。休止・打ち切り・終端のどれかのときだけ呼べる |
 
 保存した Checkpoint から続けるコードは、次のようになります。
 
 ```csharp
-engine.Restore(compiled, checkpoint);
+engine.Restore(executionId, compiled, checkpoint); // executionId は、続けたい実行の ID
 
 if (cancelRequested)
-    await engine.CancelAsync(checkpoint.ExecutionId); // Run の前に渡すと、Action は呼ばれない
+    await engine.CancelAsync(executionId); // Run の前に渡すと、Action は呼ばれない
 
-engine.Run(checkpoint.ExecutionId);
+engine.Run(executionId);
 ```
 
 - **渡し先が例外を投げると、その実行は次の Action を呼ばずに止まります。** Engine はやり直しません。渡し先の中でやり直し、それでも失敗したら `Abort` と `Unload` を呼び、保存済みの Checkpoint から `Restore` してください。
+- 渡し先が受け取る `CancellationToken` は、その実行を `Abort` か `Unload` したときに取り消されます。取り消されたら、やり直しをやめてください。同じ ID の実行を `Restore` し直した後に、古い処理が新しいほうを打ち切るのを防げます。
+- 渡し先の中で `ParkAsync` の完了を待たないでください。`ParkAsync` は渡し先の処理が終わるのを待つので、どちらも終わらなくなります。
 - 結果が分からないまま止まった Action は、`Run` がもう一度呼びます。二度呼びたくない State には、`Run` の `deliveryPolicy` で `ActionDeliveryPolicy.NoRedeliver` を返します。その State の Action の結果が分からなければ、呼ばずに実行を Failed にします。Service API では、まだこの指定を使えません。
-- `Restore` は、読めない Checkpoint を `CheckpointInvalidException` で拒否します。形式の版が Engine より新しいときは `CheckpointVersionNewerException` になり、新しい Engine なら読めます。
+- `Restore` は、読めない Checkpoint と、指定した ID と違う実行の Checkpoint を `CheckpointInvalidException` で拒否します。形式の版が Engine より新しいときは `CheckpointVersionNewerException` になり、新しい Engine なら読めます。
 - 同時に呼ぶ Action の数は `ExecutionEngineOptions.MaxParallelism`（既定 4）で変えられます。
 
 ## Engine テストの実行

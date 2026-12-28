@@ -71,8 +71,8 @@ internal sealed class SchedulerHostRejectedExecutionEngine : IExecutionEngine
         throw Rejected(executionId);
 
     /// <inheritdoc />
-    public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint) =>
-        throw Rejected(definition, checkpoint);
+    public void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint) =>
+        throw Rejected(executionId, definition, checkpoint);
 
     /// <inheritdoc />
     public ExecutionRuntimeCheckpoint Create(

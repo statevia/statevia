@@ -314,7 +314,7 @@ public sealed class ExecutionServiceTests
                 : [];
         }
 
-        public void Restore(CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
+        public void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint)
         {
             _ = definition;
             _ = checkpoint;
@@ -6826,7 +6826,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync(executionId.ToString(), CancellationToken.None);
+        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
 
         // Assert
         Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
@@ -7381,7 +7381,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync(executionId.ToString(), CancellationToken.None);
+        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
 
         // Assert
         Assert.Equal(1, checkpointStore.UpsertCalls);
@@ -7421,7 +7421,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync(executionId.ToString(), CancellationToken.None);
+        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
 
         // Assert
         Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
@@ -7439,7 +7439,24 @@ public sealed class ExecutionServiceTests
         scenario.Engine.CheckpointToExport = CreateCheckpointWithPendingWait(scenario.ExecutionId.ToString());
 
         // Act
-        await scenario.Service.PersistCheckpointKeepLoadedAsync(scenario.ExecutionId.ToString(), CancellationToken.None);
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(scenario.Engine.CheckpointToExport, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
+    }
+
+    /// <summary>渡された断面は待機でも、保存の直前に Engine が先へ進んで休止する断面でなくなっていれば、KeepLoaded は書かない。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenEngineMovedPastPause_WritesNothing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        var step = CreateCheckpointWithPendingWait(scenario.ExecutionId.ToString());
+        scenario.Engine.CheckpointToExport = CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 5);
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(step, CancellationToken.None);
 
         // Assert
         Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
@@ -7475,7 +7492,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync(executionId.ToString(), CancellationToken.None);
+        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
 
         // Assert
         Assert.Equal(0, checkpointStore.UpsertCalls);
@@ -7507,7 +7524,7 @@ public sealed class ExecutionServiceTests
             });
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync("not-a-guid", CancellationToken.None);
+        await sut.PersistCheckpointKeepLoadedAsync(CreateMinimalCheckpoint("not-a-guid"), CancellationToken.None);
 
         // Assert
         Assert.Equal(0, checkpointStore.UpsertCalls);

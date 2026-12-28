@@ -18,7 +18,7 @@ internal sealed record StartRequest(string StartState, object? Input, bool Input
 /// FSM、JoinTracker、ExecutionGraph、状態出力、アクティブ状態などを管理します。
 /// </summary>
 /// <remarks>
-/// <para>実行中 Action にはインスタンスの Action CTS を渡す。<see cref="MarkCancelled"/> と <see cref="Dispose"/> がそのトークンをキャンセルする。</para>
+/// <para>実行中 Action にはインスタンスの Action CTS を渡す。<see cref="HaltActiveActions"/> と <see cref="Dispose"/> がそのトークンをキャンセルする。</para>
 /// </remarks>
 public sealed class ExecutionInstance : IDisposable
 {
@@ -70,6 +70,7 @@ public sealed class ExecutionInstance : IDisposable
     private readonly ConcurrentDictionary<Guid, byte> _appliedPublishClientEventIds = new();
     private readonly ConcurrentDictionary<Guid, byte> _appliedCancelClientEventIds = new();
     private readonly CancellationTokenSource _actionCts = new();
+    private readonly CancellationTokenSource _discardCts = new();
     private IJoinTracker _joinTracker = null!;
     private ExecutionGraph _graph = null!;
     private WorkflowExecutionContext _context;
@@ -80,6 +81,7 @@ public sealed class ExecutionInstance : IDisposable
     public ExecutionInstance()
     {
         _context = Bind(WorkflowExecutionContext.Create(null));
+        DiscardedToken = _discardCts.Token;
     }
 
     /// <summary>この実行の記録を触る処理が入る排他（グラフ・Join・Context・枝の範囲・状態の集合で 1 つ）。</summary>
@@ -99,9 +101,8 @@ public sealed class ExecutionInstance : IDisposable
     internal long CheckpointSeq => Interlocked.Read(ref _checkpointSeq);
 
     /// <summary>
-    /// Checkpoint の連番を 1 増やし、増やした後の値を返す。Host が Checkpoint を取り出す契機（ノード完了・待機への到着）の前に呼ぶ。
+    /// Checkpoint の連番を 1 増やし、増やした後の値を返す。ステップごとに 1 回だけ、Checkpoint を作る直前に呼ぶ。
     /// </summary>
-    /// <remarks>ステップを導入するまでの暫定の呼び出し位置。ステップの導入後は、ステップごとに 1 回だけ呼ぶ。</remarks>
     /// <returns>増やした後の連番。</returns>
     internal long AdvanceCheckpointSeq() => Interlocked.Increment(ref _checkpointSeq);
 
@@ -133,7 +134,7 @@ public sealed class ExecutionInstance : IDisposable
     internal StartRequest? PendingStart { get; private set; }
 
     private readonly object _idleGate = new();
-    private int _inFlightActions;
+    private int _inFlightWork;
     private TaskCompletionSource? _idle;
 
     /// <summary>受け付け済みの開始情報を設定する（Create と、受け付け済みの Checkpoint の Restore）。</summary>
@@ -160,39 +161,64 @@ public sealed class ExecutionInstance : IDisposable
     }
 
     /// <summary>休止を要求する。以後、ステップは新しい Action を呼ばずに記録だけする。</summary>
-    internal void RequestPark() => IsParkRequested = true;
-
-    /// <summary>呼び出し中の Action の数を 1 増やす。ステップが次の Action を呼ぶ直前に、同期で呼ぶ。</summary>
-    internal void BeginAction()
+    internal void RequestPark()
     {
         lock (_idleGate)
         {
-            _inFlightActions++;
+            IsParkRequested = true;
         }
     }
 
-    /// <summary>呼び出し中の Action の数を 1 減らす。0 になれば、休止の待ちを解く。</summary>
-    internal void EndAction()
+    /// <summary>進行中の処理（ステップの反映と保存）の数を 1 増やす。ステップを反映する前に、同期で呼ぶ。</summary>
+    /// <remarks>休止の要求の後でも増やす。受け付けたステップは記録し、休止はその保存まで待つ。</remarks>
+    internal void BeginStep()
     {
         lock (_idleGate)
         {
-            _inFlightActions--;
-            if (_inFlightActions == 0)
+            _inFlightWork++;
+        }
+    }
+
+    /// <summary>休止を要求していなければ、進行中の処理の数を 1 増やして true を返す。次の Action を呼ぶ直前に、同期で呼ぶ。</summary>
+    /// <remarks>休止の要求の確認と数の加算を分けると、その間に休止が完了し、Unload の後に Action を呼びうるので、1 つにする。</remarks>
+    /// <returns>Action を呼んでよければ <see langword="true"/>。休止を要求した後は <see langword="false"/>（数は増えない）。</returns>
+    internal bool TryBeginAction()
+    {
+        lock (_idleGate)
+        {
+            if (IsParkRequested)
+            {
+                return false;
+            }
+
+            _inFlightWork++;
+            return true;
+        }
+    }
+
+    /// <summary>進行中の処理の数を 1 減らす。0 になれば、休止の待ちを解く。</summary>
+    internal void EndWork()
+    {
+        lock (_idleGate)
+        {
+            _inFlightWork--;
+            if (_inFlightWork == 0)
             {
                 _idle?.TrySetResult();
+                _idle = null;
             }
         }
     }
 
-    /// <summary>呼び出し中の Action がすべて戻るのを待つ。</summary>
+    /// <summary>呼び出し中の Action と、反映・保存の途中のステップが、すべて終わるのを待つ。</summary>
     /// <param name="cancellationToken">待つ期限。</param>
-    /// <returns>すべて戻ったら完了するタスク。</returns>
+    /// <returns>すべて終わったら完了するタスク。</returns>
     internal async Task WaitForIdleAsync(CancellationToken cancellationToken)
     {
         Task idle;
         lock (_idleGate)
         {
-            if (_inFlightActions == 0)
+            if (_inFlightWork == 0)
             {
                 return;
             }
@@ -214,6 +240,27 @@ public sealed class ExecutionInstance : IDisposable
     {
         IsAborted = true;
         HaltActiveActions();
+        SignalDiscarded();
+    }
+
+    /// <summary>この実行インスタンスを手放した（打ち切り・Unload）ときに取り消されるトークン。</summary>
+    /// <remarks>
+    /// Checkpoint の渡し先へ渡す。同じ実行が載せ直された後に、前のインスタンスの保存のやり直しが、新しいインスタンスを打ち切らないため。
+    /// 実行の Cancel や失敗では取り消されない（その記録は保存する）。破棄した後も読める。
+    /// </remarks>
+    internal CancellationToken DiscardedToken { get; }
+
+    /// <summary>手放したことを <see cref="DiscardedToken"/> で知らせる。Engine の一覧から外す前に呼ぶ。</summary>
+    internal void SignalDiscarded()
+    {
+        try
+        {
+            _discardCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 破棄済みなら、すでに知らせている
+        }
     }
 
     /// <summary>
@@ -361,6 +408,18 @@ public sealed class ExecutionInstance : IDisposable
         }
     }
 
+    /// <summary>
+    /// すべての枝の範囲を手放す（以後 checkpoint に含めない）。実行が終端になったステップで呼ぶ。
+    /// </summary>
+    internal void ReleaseBranchScopes()
+    {
+        using (_sync.Enter())
+        {
+            _liveBranchScopes.Clear();
+            _nodeBranchScopes.Clear();
+        }
+    }
+
     /// <summary>指定状態の出力を取得する。</summary>
     /// <param name="stateName">状態名。</param>
     /// <param name="output">取得した出力。存在しないときは既定値。</param>
@@ -400,12 +459,9 @@ public sealed class ExecutionInstance : IDisposable
         IsCompleted = true;
     }
 
-    /// <summary>協調的キャンセルにより停止したとマークし、実行中 Action の CT をキャンセルする。</summary>
-    public void MarkCancelled()
-    {
-        IsCancelled = true;
-        HaltActiveActions();
-    }
+    /// <summary>協調的キャンセルにより停止したとマークする。</summary>
+    /// <remarks>実行中の Action へは伝えない。呼び出し元が排他の外で <see cref="HaltActiveActions"/> を呼ぶ。</remarks>
+    public void MarkCancelled() => IsCancelled = true;
 
     /// <summary>失敗により停止したとマークする。</summary>
     public void MarkFailed() => IsFailed = true;
@@ -416,6 +472,7 @@ public sealed class ExecutionInstance : IDisposable
     /// <remarks>
     /// 終端失敗では並行する状態を止めつつ、利用者による取り消しとは記録しない（Cancelled と Failed を区別する）。
     /// Unload 後に呼ばれたときは何もしない。
+    /// 実行の排他の外で呼ぶ。取り消しを待っていた継続が同じスレッドで動き、排他を持ったまま次のステップの反映と Checkpoint の受け渡しに入りうる。
     /// </remarks>
     public void HaltActiveActions()
     {
@@ -430,16 +487,13 @@ public sealed class ExecutionInstance : IDisposable
     }
 
     /// <summary>
-    /// Unload 時に Action 用 <see cref="CancellationTokenSource"/> をキャンセルして破棄する。
-    /// </summary>
-    /// <remarks>二重呼び出しは CTS 破棄済みとして無視する。</remarks>
-    /// <summary>
     /// Action 用 <see cref="CancellationTokenSource"/> をキャンセルして破棄する。
     /// </summary>
     /// <remarks>Unload / Engine Dispose から呼ぶ。二重呼び出しは CTS 破棄済みとして無視する。</remarks>
     public void Dispose()
     {
         IsUnloaded = true;
+        SignalDiscarded();
         try
         {
             _actionCts.Cancel();
@@ -450,6 +504,7 @@ public sealed class ExecutionInstance : IDisposable
         }
 
         _actionCts.Dispose();
+        _discardCts.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -467,12 +522,27 @@ public sealed class ExecutionInstance : IDisposable
         _appliedPublishClientEventIds.TryRemove(clientEventId, out _);
 
     /// <summary>
-    /// <paramref name="clientEventId"/> を Cancel 冪等集合へ未登録なら登録し true。既登録なら false。
+    /// Cancel を受け付けて、取り消しを記録する。<paramref name="clientEventId"/> が処理済みなら何もせず false。
     /// </summary>
-    /// <param name="clientEventId">クライアントイベント ID。</param>
-    /// <returns>新しく登録したら <see langword="true"/>。登録済みなら <see langword="false"/>。</returns>
-    internal bool TryRegisterCancelClientEventId(Guid clientEventId) =>
-        _appliedCancelClientEventIds.TryAdd(clientEventId, 0);
+    /// <remarks>
+    /// クライアントイベント ID の登録と取り消しの記録を、同じ排他の中で行う。分けると、ID だけが入った Checkpoint が保存され、
+    /// 復元の後の再送が処理済みと扱われて Cancel が失われうる。実行中の Action へは伝えない（呼び出し元が排他の外で伝える）。
+    /// </remarks>
+    /// <param name="clientEventId">クライアントイベント ID。省略時は冪等の確認をしない。</param>
+    /// <returns>受け付けたら <see langword="true"/>。処理済みなら <see langword="false"/>。</returns>
+    internal bool TryAcceptCancel(Guid? clientEventId)
+    {
+        using (_sync.Enter())
+        {
+            if (clientEventId is { } id && !_appliedCancelClientEventIds.TryAdd(id, 0))
+            {
+                return false;
+            }
+
+            IsCancelled = true;
+            return true;
+        }
+    }
 
     /// <summary>チェックポイント用にランタイム状態をエクスポートする。</summary>
     /// <returns>ランタイムのチェックポイント。</returns>

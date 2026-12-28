@@ -78,6 +78,32 @@ public sealed class EngineStepSaveFailureTests
         Assert.True(host.Ownership.HasStepSaveFailure(ExecutionId));
     }
 
+    /// <summary>
+    /// やり直す間に Engine が実行を手放したら、やり直しも打ち切りもせず、記録も残さない。
+    /// 同じ実行が載せ直されていても、新しいほうを打ち切らない。
+    /// </summary>
+    [Fact]
+    public async Task Accept_WhenEngineDiscardedWhileRetrying_StopsWithoutAborting()
+    {
+        // Arrange
+        using var discarded = new CancellationTokenSource();
+        using var host = await StepSaveHost.StartAsync(saveFailures: int.MaxValue);
+        host.OnSave = call =>
+        {
+            if (call == 2)
+                discarded.Cancel();
+        };
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => host.AcceptAsync(isTerminal: false, discarded.Token));
+
+        // Assert
+        Assert.NotNull(exception);
+        Assert.Equal(2, host.SaveCalls);
+        Assert.Empty(host.EngineCalls);
+        Assert.False(host.Ownership.HasStepSaveFailure(ExecutionId));
+    }
+
     /// <summary>終端のステップでは保存を呼ばず、投影の更新だけを積む（終端は Worker のセッションが記録する）。</summary>
     [Fact]
     public async Task Accept_WhenTerminal_SkipsSaveAndEnqueuesProjection()
@@ -203,8 +229,8 @@ public sealed class EngineStepSaveFailureTests
             return host;
         }
 
-        public Task AcceptAsync(bool isTerminal) =>
-            _sink!.AcceptAsync(CreateCheckpoint(isTerminal), CancellationToken.None).AsTask();
+        public Task AcceptAsync(bool isTerminal, CancellationToken discarded = default) =>
+            _sink!.AcceptAsync(CreateCheckpoint(isTerminal), discarded).AsTask();
 
         public void Dispose()
         {

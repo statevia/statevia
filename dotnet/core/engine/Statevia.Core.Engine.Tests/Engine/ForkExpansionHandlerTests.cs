@@ -89,7 +89,7 @@ public sealed class ForkExpansionHandlerTests
                 }
             }
         };
-        engine.Restore(def, checkpoint);
+        engine.Restore(checkpoint.ExecutionId, def, checkpoint);
         engine.Run(checkpoint.ExecutionId);
 
         // Act

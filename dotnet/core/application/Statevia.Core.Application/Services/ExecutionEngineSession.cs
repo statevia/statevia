@@ -93,13 +93,14 @@ internal sealed class ExecutionEngineSession(
                 $"Stored runtime checkpoint for execution '{executionId:D}' is empty or invalid and cannot be hydrated.");
         }
 
+        var engineExecutionId = executionId.ToString();
         try
         {
-            engine.Restore(compiled, checkpoint);
+            engine.Restore(engineExecutionId, compiled, checkpoint);
             if (cancelBeforeRun || execution.CancelRequested)
-                await engine.CancelAsync(checkpoint.ExecutionId).ConfigureAwait(false);
+                await engine.CancelAsync(engineExecutionId).ConfigureAwait(false);
 
-            engine.Run(checkpoint.ExecutionId);
+            engine.Run(engineExecutionId);
         }
         catch (InvalidOperationException ex)
         {

@@ -45,7 +45,7 @@ public sealed class AbortLateResultTests
         // Act
         engine.Abort(id);
         engine.Unload(id);
-        engine.Restore(definition, saved);
+        engine.Restore(saved.ExecutionId, definition, saved);
         engine.Run(id);
         await secondCalled.Task.WaitAsync(TimeSpan.FromSeconds(10));
         firstResult.SetResult("late");

@@ -136,7 +136,7 @@ internal sealed class StoppableHost : IDisposable
         _executionId = checkpoint.ExecutionId;
         _firstSeq = checkpoint.CheckpointSeq;
         Save(checkpoint);
-        Engine.Restore(_definition, checkpoint);
+        Engine.Restore(checkpoint.ExecutionId, _definition, checkpoint);
         Engine.Run(_executionId);
         foreach (var wait in checkpoint.PendingWaits)
             ResumeWait(wait.NodeId);

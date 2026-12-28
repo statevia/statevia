@@ -36,7 +36,7 @@ public class CheckpointInvalidException : InvalidOperationException
 /// </summary>
 /// <remarks>
 /// 新しい Engine なら読めるので、恒久的な失敗（<see cref="CheckpointInvalidException"/>）とは区別する。
-/// Host は所有を手放し、新しい Engine の Worker に任せる。
+/// 新しい Engine を載せた Worker に任せるかどうかは、受け取った Host が決める。
 /// </remarks>
 public sealed class CheckpointVersionNewerException : InvalidOperationException
 {

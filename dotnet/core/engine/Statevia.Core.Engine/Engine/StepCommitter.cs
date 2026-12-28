@@ -45,6 +45,15 @@ internal sealed class StepOutcome
 
     /// <summary>入口で Fact を捨てた（ノードが無い、または完了済み）。</summary>
     public bool Dropped { get; set; }
+
+    /// <summary>排他の外で行うこと（Action の呼び出しと Host への通知）を、すべて取りやめる。</summary>
+    /// <remarks>実行を終端にしたステップで使う。終端の後に、閉じたノードの Action を呼んだり、待機や Fork 展開を知らせたりしない。</remarks>
+    public void ClearFollowUps()
+    {
+        Dispatches.Clear();
+        ForkExpansions.Clear();
+        Waits.Clear();
+    }
 }
 
 /// <summary>
@@ -52,7 +61,7 @@ internal sealed class StepOutcome
 /// 実行の排他の中で同期のコードだけで行う。
 /// </summary>
 /// <remarks>
-/// <para>排他の中では Action の呼び出し・保存・通知をしない。それらは、結果（<see cref="StepOutcome"/>）を受け取った呼び出し元が、排他の外で行う。</para>
+/// <para>排他の中では Action の呼び出し・取り消し・保存・通知をしない（取り消しは、待っている継続を同じスレッドで動かしうる）。それらは、結果（<see cref="StepOutcome"/>）を受け取った呼び出し元が、排他の外で行う。</para>
 /// <para>Checkpoint は、必ずステップの境目（遷移まで反映したあと）で作る。ステップの途中の状態を取り出す経路は無い。</para>
 /// <para>遷移・入力の評価が例外になったときは、そのステップで実行を Failed にする。</para>
 /// </remarks>
@@ -94,7 +103,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <param name="eventName">受け付けたイベント名（前後の空白は除いたもの）。</param>
     /// <returns>ステップの結果。</returns>
     public StepOutcome CommitWaitResume(ExecutionInstance instance, string nodeId, string eventName) =>
-        Commit(instance, step => ApplyWaitFact(
+        Commit(instance, step => ApplyOpenNodeFact(
             instance,
             step,
             nodeId,
@@ -108,10 +117,10 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <param name="instance">実行インスタンス。</param>
     /// <param name="nodeId">開いているノードの ID。</param>
     /// <returns>ステップの結果。</returns>
-    public StepOutcome CommitWaitCancel(ExecutionInstance instance, string nodeId) =>
-        Commit(instance, step => ApplyWaitFact(instance, step, nodeId, Fact.Cancelled, output: null));
+    public StepOutcome CommitNodeCancel(ExecutionInstance instance, string nodeId) =>
+        Commit(instance, step => ApplyOpenNodeFact(instance, step, nodeId, Fact.Cancelled, output: null));
 
-    private void ApplyWaitFact(ExecutionInstance instance, StepOutcome step, string nodeId, string fact, object? output)
+    private void ApplyOpenNodeFact(ExecutionInstance instance, StepOutcome step, string nodeId, string fact, object? output)
     {
         var node = instance.Graph.GetNodesSnapshot()
             .FirstOrDefault(candidate => candidate.NodeId == nodeId && candidate.CompletedAt is null);
@@ -210,7 +219,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                 }
 
                 instance.MarkFailed();
-                instance.HaltActiveActions();
                 return;
             }
 
@@ -220,8 +228,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                 if (executor is null)
                 {
                     instance.MarkFailed();
-                    instance.HaltActiveActions();
-                    step.Dispatches.Clear();
                     _log.LogExecutorNotFound(instance.ExecutionId, instance.Definition.Name, node.NodeName);
                     return;
                 }
@@ -265,9 +271,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             catch (Exception exception)
             {
                 instance.MarkFailed();
-                instance.HaltActiveActions();
-                step.Dispatches.Clear();
-                step.ForkExpansions.Clear();
                 _log.LogExecutionRunFailed(exception, instance.ExecutionId, instance.Definition.Name);
             }
 #pragma warning restore CA1031
@@ -277,7 +280,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                 return step;
             }
 
-            CloseOpenNodesWhenTerminal(instance);
+            CloseWhenTerminal(instance, step);
             instance.AdvanceCheckpointSeq();
             var checkpoint = instance.ExportRuntimeCheckpoint();
             CheckpointFactory.ValidateInvariants(checkpoint, requireClosedSteps: false);
@@ -287,8 +290,9 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         return step;
     }
 
-    // 実行が終端になったステップで、発行済みと待機のノードを Cancelled にして閉じる（終端に発行済みと待機を残さない）。
-    private static void CloseOpenNodesWhenTerminal(ExecutionInstance instance)
+    // 実行が終端になったステップの後始末。発行済みと待機のノードを Cancelled にして閉じ、枝の範囲を手放し、発行と通知を取りやめる。
+    // 終端では Join が成立しないので、枝の範囲を残すと、開いたノードも到着も無い枝として Checkpoint の検証に落ちる。
+    private static void CloseWhenTerminal(ExecutionInstance instance, StepOutcome step)
     {
         if (!instance.IsCompleted && !instance.IsFailed && !instance.IsCancelled)
         {
@@ -300,6 +304,9 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             instance.Graph.CompleteNode(node.NodeId, Fact.Cancelled, null);
             instance.RemoveActiveState(node.NodeName);
         }
+
+        instance.ReleaseBranchScopes();
+        step.ClearFollowUps();
     }
 
     /// <summary>
@@ -349,7 +356,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             // 実行器の無い状態は定義と登録の食い違い（業務の失敗ではない）。on.Failed / error は辿らず、
             // ノードも作らずに実行を Failed にする。黙って戻ると実行中の状態が無いまま Running で止まる。
             instance.MarkFailed();
-            instance.HaltActiveActions();
             _log.LogExecutorNotFound(instance.ExecutionId, def.Name, stateName);
             return;
         }
@@ -385,7 +391,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <summary>
     /// 遷移先の Wait の State を、待機（Waiting）のノードとして置く。Action は呼ばず、並列枠も取らない。
     /// </summary>
-    /// <remarks>待機は、イベントを受けたステップ（<see cref="CommitWaitResume"/>）か Cancel のステップ（<see cref="CommitWaitCancel"/>）で終わる。</remarks>
+    /// <remarks>待機は、イベントを受けたステップ（<see cref="CommitWaitResume"/>）か Cancel のステップ（<see cref="CommitNodeCancel"/>）で終わる。</remarks>
     private void PlaceWait(
         ExecutionInstance instance,
         StepOutcome step,
@@ -401,7 +407,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         {
             // 受けるイベントの無い Wait は、再開できないまま止まる。黙って待たせず、実行を Failed にする。
             instance.MarkFailed();
-            instance.HaltActiveActions();
             _log.LogWaitRouteUnresolved(instance.ExecutionId, def.Name, stateName, string.Empty, eventName: null);
             return;
         }
@@ -444,7 +449,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         if (scope is null || !string.Equals(scope.Episode.JoinState, joinStateName, StringComparison.OrdinalIgnoreCase))
         {
             instance.MarkFailed();
-            instance.HaltActiveActions();
             _log.LogJoinReachedOutsideBranch(instance.ExecutionId, instance.Definition.Name, joinStateName, scope?.Episode.JoinState);
             return;
         }
@@ -593,7 +597,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             case WaitRouteResolution.Unresolved:
                 // 遷移先の決まらない Wait は黙って止めず、実行を Failed にする。
                 instance.MarkFailed();
-                instance.HaltActiveActions();
                 _log.LogWaitRouteUnresolved(instance.ExecutionId, instance.Definition.Name, stateName, nodeId, waitEvent);
                 return;
             default:
@@ -611,7 +614,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             if (fact is Fact.Failed)
             {
                 instance.MarkFailed();
-                instance.HaltActiveActions();
                 LogTerminalFact(instance, stateName, fact);
                 return;
             }
@@ -644,7 +646,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     private void FailUnresolvedTransition(ExecutionInstance instance, string stateName, string fact)
     {
         instance.MarkFailed();
-        instance.HaltActiveActions();
         _log.LogErrorNoTransition(instance.ExecutionId, stateName, fact);
     }
 
@@ -729,7 +730,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         if (joinState is null)
         {
             instance.MarkFailed();
-            instance.HaltActiveActions();
             _log.LogForkWithoutPairedJoin(instance.ExecutionId, instance.Definition.Name, forkStateName);
             return;
         }
@@ -739,6 +739,11 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         foreach (var (plan, branchScope) in plans.Zip(branchScopes))
         {
             PlaceState(instance, step, plan.BranchState, nodeId, EdgeType.Fork, plan.MappedInput, branchScope);
+            if (instance.IsFailed)
+            {
+                // 置けない枝があれば実行は終わり。残りの枝は置かない（置いた枝は、このステップの終わりに閉じる）。
+                return;
+            }
         }
     }
 

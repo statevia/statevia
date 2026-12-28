@@ -107,7 +107,7 @@ public sealed class CheckpointFactoryTests
 
         // Act
         using var second = ExecutionEngineTestHarness.Create(maxParallelism: 2);
-        second.Restore(definition, waiting);
+        second.Restore(waiting.ExecutionId, definition, waiting);
         second.Run(waiting.ExecutionId);
         var restored = second.ExportCheckpoint(executionId)!;
 
@@ -125,7 +125,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.Restore(definition, checkpoint);
+        var act = () => engine.Restore(checkpoint.ExecutionId, definition, checkpoint);
 
         // Assert
         Assert.Throws<CheckpointInvalidException>(act);
@@ -141,7 +141,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.Restore(definition, checkpoint);
+        var act = () => engine.Restore(checkpoint.ExecutionId, definition, checkpoint);
 
         // Assert
         var exception = Assert.Throws<CheckpointVersionNewerException>(act);
@@ -158,7 +158,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.Restore(definition, checkpoint);
+        var act = () => engine.Restore(checkpoint.ExecutionId, definition, checkpoint);
 
         // Assert
         var exception = Assert.Throws<CheckpointInvalidException>(act);
@@ -175,10 +175,29 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.Restore(definition, checkpoint);
+        var act = () => engine.Restore(checkpoint.ExecutionId, definition, checkpoint);
 
         // Assert
         Assert.Throws<CheckpointInvalidException>(act);
+    }
+
+    /// <summary>復元しようとしている実行と違う実行の Checkpoint は、取り違えとして拒否し、何も載せない。</summary>
+    [Fact]
+    public async Task Restore_ExecutionIdMismatch_ThrowsInvalidCheckpoint()
+    {
+        // Arrange
+        var definition = CreateSingleWaitDefinition();
+        var checkpoint = await CreateWaitingCheckpointAsync(definition, _ => { });
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
+
+        // Act
+        var act = () => engine.Restore("another-execution", definition, checkpoint);
+
+        // Assert
+        var exception = Assert.Throws<CheckpointInvalidException>(act);
+        Assert.Contains("Execution id mismatch", exception.Message, StringComparison.Ordinal);
+        Assert.Null(engine.GetSnapshot("another-execution"));
+        Assert.Null(engine.GetSnapshot(checkpoint.ExecutionId));
     }
 
     /// <summary>別の定義を渡して Restore すると、定義の名前の不一致として拒否する。</summary>
@@ -191,7 +210,7 @@ public sealed class CheckpointFactoryTests
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
-        var act = () => engine.Restore(definition, checkpoint);
+        var act = () => engine.Restore(checkpoint.ExecutionId, definition, checkpoint);
 
         // Assert
         Assert.Throws<CheckpointInvalidException>(act);

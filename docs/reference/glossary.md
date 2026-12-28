@@ -86,7 +86,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | 休止 | — | 発行済みのノードが無く、待機か合流待ちだけが残っている。メモリから降ろしてよい | `ExecutionPhase.Parked` | 実行ステータスの値ではない（HTTP では `ACTIVE`） |
 | Run | — | 受け付け済みか、Restore した実行を進め始める操作 | `IExecutionEngine.Run` | HTTP の実行の開始（Start）とも、Execution の別名でもない |
 | Restore | — | Checkpoint を検証して、Engine に状態を戻す操作。Run を呼ぶまで Action は呼ばれない | `IExecutionEngine.Restore` | Import は使わない。古い文書にある hydrate は、Restore と Run を合わせた処理を指す |
-| Park | — | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻るのを待つ操作 | `IExecutionEngine.ParkAsync` | Unload（メモリから降ろすだけ）とは別 |
+| Park | — | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻り、反映したステップの保存が終わるのを待つ操作 | `IExecutionEngine.ParkAsync` | Unload（メモリから降ろすだけ）とは別 |
 | Abort | — | Host の都合で、このプロセスでは実行を続けないと決める操作。日本語では「打ち切り」と書く。実行は終端にならない | `IExecutionEngine.Abort` | 利用者の Cancel とは別（[Cancel と Abort](#cancel-と-abort)） |
 | GraphHash | — | コンパイルした定義の要約。Restore のとき、Checkpoint を作ったときと同じ内容の定義かを確かめる | `graphHash`、`GraphHasher` | 定義の版（`definition_version_id`）とは別 |
 | Occurrence | — | 同じ実行の中で、同じ State に何回目に到達したか（1 始まり） | `ActionDispatch.Occurrence`。グラフと Checkpoint では `attempt` | 再試行の回数でも、DeliveryCount でもない |
