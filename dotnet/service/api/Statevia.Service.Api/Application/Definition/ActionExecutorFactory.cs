@@ -43,7 +43,7 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
     /// <inheritdoc />
     public IStateExecutor? GetExecutor(string stateName)
     {
-        if (!_definition.States.TryGetValue(stateName, out var state))
+        if (!_definition.States.ContainsKey(stateName))
         {
             return null;
         }

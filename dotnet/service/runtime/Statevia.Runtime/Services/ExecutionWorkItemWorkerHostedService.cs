@@ -484,6 +484,22 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         }
     }
 
+    /// <summary>work item を処理し、開始と再開なら、ローカルの実行が終端か待機に着くまで待つ。</summary>
+    private async Task ProcessItemAndAwaitLoadAsync(
+        IExecutionService executions,
+        ExecutionWorkItemRow item,
+        bool awaitLoad,
+        CancellationToken ct)
+    {
+        await ProcessItemAsync(executions, item, ct).ConfigureAwait(false);
+        if (awaitLoad
+            && item.Kind is ExecutionWorkItemKinds.Start or ExecutionWorkItemKinds.Resume)
+        {
+            await executions.AwaitLocalExecutionLoadAsync(item.ExecutionId, _worker.NoProgressTimeout, ct)
+                .ConfigureAwait(false);
+        }
+    }
+
     /// <summary>実行の所有を取り、work item を処理して、所有を解放する。<see cref="ProcessAsync"/> の中でだけ呼ぶ。</summary>
     private async Task ProcessOwnedSessionAsync(
         ExecutionWorkItemRow item,
@@ -559,16 +575,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                         heartbeatCts.Token);
                     try
                     {
-                        await ProcessItemAsync(executions, item, processCts.Token).ConfigureAwait(false);
-                        if (awaitLoad
-                            && item.Kind is ExecutionWorkItemKinds.Start or ExecutionWorkItemKinds.Resume)
-                        {
-                            await executions.AwaitLocalExecutionLoadAsync(
-                                    item.ExecutionId,
-                                    _worker.NoProgressTimeout,
-                                    processCts.Token)
-                                .ConfigureAwait(false);
-                        }
+                        await ProcessItemAndAwaitLoadAsync(executions, item, awaitLoad, processCts.Token).ConfigureAwait(false);
 
                         if (executions.HasStepSaveFailure(item.ExecutionId))
                         {

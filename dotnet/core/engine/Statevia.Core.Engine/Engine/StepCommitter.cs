@@ -1056,7 +1056,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                 .ToList();
         }
 
-        if (allowedEvents is null && waitKey is null && subscriptions is null)
+        if (allowedEvents is null && subscriptions is null)
             return null;
 
         return new WaitNodeGraphMetadata(waitKey, allowedEvents, subscriptions);

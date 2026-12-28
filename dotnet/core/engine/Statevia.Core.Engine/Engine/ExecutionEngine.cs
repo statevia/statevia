@@ -136,7 +136,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             // 受け付け済みで Cancel されたまま始める実行は、何も置かずに取り消しの終端にする。
             not null when instance.IsCancelled => _committer.CommitCancelBeforeStart(instance),
             not null => _committer.CommitStart(instance, pendingStart.StartState, pendingStart.Input, mapInput: !pendingStart.InputEvaluated),
-            null => _committer.CommitRestoreRun(instance, policy),
+            _ => _committer.CommitRestoreRun(instance, policy),
         });
     }
 

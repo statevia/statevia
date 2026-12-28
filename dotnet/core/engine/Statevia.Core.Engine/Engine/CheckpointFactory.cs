@@ -106,20 +106,7 @@ internal static class CheckpointFactory
         // 2. Action を呼ぶノードは Occurrence と配送回数を持ち、Occurrence は State の通算以下。
         foreach (var node in nodes)
         {
-            if (node.Attempt < 1)
-            {
-                throw Invalid(checkpoint, $"node '{node.NodeId}' must have an occurrence of at least 1.");
-            }
-
-            if (node.State is NodeState.Dispatched && node.DeliveryCount < 1)
-            {
-                throw Invalid(checkpoint, $"dispatched node '{node.NodeId}' must have a delivery count of at least 1.");
-            }
-
-            if (checkpoint.StateAttempts.TryGetValue(node.NodeName, out var total) && node.Attempt > total)
-            {
-                throw Invalid(checkpoint, $"node '{node.NodeId}' has an occurrence above the total attempts of its state.");
-            }
+            ValidateNodeCounts(checkpoint, node);
         }
 
         // 1 と 3. 完了したノードは Fact を持つ。
@@ -179,6 +166,24 @@ internal static class CheckpointFactory
         // 発行済みが 0 なら、残りは待機と Join 待ちだけ（Join 待ちは開いているノードを持たない）。
         var hasDispatched = nodes.Any(node => node.State is NodeState.Dispatched);
         return hasDispatched ? ExecutionPhase.Running : ExecutionPhase.Parked;
+    }
+
+    private static void ValidateNodeCounts(ExecutionRuntimeCheckpoint checkpoint, CheckpointGraphNode node)
+    {
+        if (node.Attempt < 1)
+        {
+            throw Invalid(checkpoint, $"node '{node.NodeId}' must have an occurrence of at least 1.");
+        }
+
+        if (node.State is NodeState.Dispatched && node.DeliveryCount < 1)
+        {
+            throw Invalid(checkpoint, $"dispatched node '{node.NodeId}' must have a delivery count of at least 1.");
+        }
+
+        if (checkpoint.StateAttempts.TryGetValue(node.NodeName, out var total) && node.Attempt > total)
+        {
+            throw Invalid(checkpoint, $"node '{node.NodeId}' has an occurrence above the total attempts of its state.");
+        }
     }
 
     private static void ValidateBranchScopes(ExecutionRuntimeCheckpoint checkpoint, HashSet<string> openNodeIds)

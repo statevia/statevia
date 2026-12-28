@@ -238,7 +238,8 @@ internal sealed class EngineHandlerRegistrationService(
     {
         var engineExecutionId = checkpoint.ExecutionId;
         using var retryStopping = CancellationTokenSource.CreateLinkedTokenSource(discarded, ct);
-        for (var failures = 0; ; failures++)
+        var failures = 0;
+        while (true)
         {
             try
             {
@@ -248,7 +249,8 @@ internal sealed class EngineHandlerRegistrationService(
             catch (Exception exception) when (!retryStopping.IsCancellationRequested && failures < StepSaveRetryDelays.Count)
             {
                 var delay = StepSaveRetryDelays[failures];
-                logger.StepSaveRetrying(exception, executionId, failures + 1, delay.TotalMilliseconds);
+                failures++;
+                logger.StepSaveRetrying(exception, executionId, failures, delay.TotalMilliseconds);
                 await Task.Delay(delay, timeProvider, retryStopping.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (!retryStopping.IsCancellationRequested)
