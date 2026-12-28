@@ -17,7 +17,7 @@ export const definitionEditorUiTextEn: DefinitionEditorFeatureUiText = {
     validation: {
       nameRequired: "Please enter a definition name.",
       yamlRequired: "Please enter YAML.",
-      yamlLintInvalid: "Please fix YAML syntax errors.",
+      yamlLintInvalid: "Please fix the YAML errors.",
       nameInvalidFormat: "Definition name must start with an ASCII letter and use only ASCII alphanumerics plus . - _ within 100 characters.",
       yamlTooLarge: "YAML must be within 256KB (262144 bytes).",
       projectRequired: "Select a project before creating a definition.",
@@ -65,6 +65,10 @@ export const definitionEditorUiTextEn: DefinitionEditorFeatureUiText = {
       closeDialog: "Close",
       rootObjectRequired: () => "YAML root must be an object.",
       nodesArrayRequired: () => "nodes must be an array.",
+      aliasNotSupported: (line: number) =>
+        `Line ${line}: YAML aliases (*name) are not supported. Write the value directly.`,
+      nestedTooDeeply: (line: number, maxDepth: number) =>
+        `Line ${line}: The YAML is nested too deeply. Keep it within ${maxDepth} levels.`,
       nodesRequired: () => "nodes requires at least one item.",
       nodeNameRequired: () => "node.name is required.",
       duplicateNodeName: (nodeName: string) => `Duplicate node.name: '${nodeName}'`,

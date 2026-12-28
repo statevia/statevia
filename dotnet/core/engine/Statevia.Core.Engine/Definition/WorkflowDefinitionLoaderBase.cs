@@ -1,8 +1,6 @@
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition.Validation;
 using System.Collections;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 namespace Statevia.Core.Engine.Definition;
 
@@ -10,36 +8,34 @@ namespace Statevia.Core.Engine.Definition;
 /// ワークフロー定義ローダーの共通基盤。
 /// デシリアライズと Template Method の骨格を提供する。
 /// </summary>
+/// <remarks>
+/// input の論理キーは <see cref="MaxInputKeyLength"/> 文字までにする。ネスト map の展開は子の数だけ親のキーを複製するので、
+/// 上限が無いと、サイズの上限に収まる小さな定義でもメモリと時間を使い切れる。
+/// </remarks>
 public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
 {
-    private readonly IDeserializer _deserializer;
+    /// <summary>input の論理キーの長さの上限（256 文字。ネスト map を <c>親.子</c> へ展開した後の長さで、ドットを含む）。</summary>
+    /// <remarks>
+    /// <para>ドット区切りの名前で最も長い topic の上限（256 文字）にそろえる。input のキーは名前で、長い内容は値に書くため、これで足りる。</para>
+    /// <para>定義の大きさの上限（256KB）いっぱいに短い子を並べて親のキーを複製しても、展開後のキーの合計は数十 MB に収まる（コンパイル結果の JSON などは別に要る）。</para>
+    /// </remarks>
+    public const int MaxInputKeyLength = 256;
+
+    private readonly bool _preserveScalarTypes;
 
     /// <summary>
-    /// デシリアライザを構築する。
+    /// 読み込み方を決めて初期化する。
     /// </summary>
     /// <param name="useScalarPreservingNodeTypeResolver">
     /// <see langword="true"/> のとき、スカラー型を保持するノード型リゾルバを有効にする。
     /// </param>
-    protected WorkflowDefinitionLoaderBase(bool useScalarPreservingNodeTypeResolver = false)
-    {
-        var builder = new DeserializerBuilder()
-            .WithNamingConvention(CamelCaseNamingConvention.Instance)
-            .IgnoreUnmatchedProperties();
-
-        if (useScalarPreservingNodeTypeResolver)
-        {
-            builder = builder.WithNodeTypeResolver(new ScalarPreservingNodeTypeResolver());
-        }
-
-        _deserializer = builder.Build();
-    }
+    protected WorkflowDefinitionLoaderBase(bool useScalarPreservingNodeTypeResolver = false) =>
+        _preserveScalarTypes = useScalarPreservingNodeTypeResolver;
 
     /// <inheritdoc />
     public WorkflowDefinition Load(string content)
     {
-        ArgumentNullException.ThrowIfNull(content);
-
-        var raw = _deserializer.Deserialize<object>(new StringReader(content))
+        var raw = DefinitionYamlDeserializer.Deserialize(content, _preserveScalarTypes)
             ?? throw new InvalidOperationException("Invalid YAML/JSON");
         var root = ToStringDict(raw);
         return BuildDefinition(root);
@@ -140,7 +136,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <param name="map">キーと値の input 辞書。</param>
     /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
     /// <returns>各論理キーを path または literal として解釈した定義。</returns>
-    /// <exception cref="ArgumentException">不正なパス・テンプレート・空キー・配列の中のパス式・論理キーの重複や競合があるとき。</exception>
+    /// <exception cref="ArgumentException">不正なパス・テンプレート・空キー・長すぎる論理キー・配列の中のパス式・論理キーの重複や競合があるとき。</exception>
     private static StateInputDefinition ParseStrictInputFromMap(
         Dictionary<string, object?> map,
         string? ownerLabel)
@@ -151,7 +147,8 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         }
 
         var values = new Dictionary<string, StateInputValueDefinition>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (logicalKey, value) in map.SelectMany(entry => FlattenStrictInputEntry(entry.Key, entry.Value, ownerLabel)))
+        foreach (var (logicalKey, value) in map.SelectMany(entry =>
+            FlattenStrictInputEntry(EnsureInputKeyLength(entry.Key, ownerLabel), entry.Value, ownerLabel)))
         {
             if (!values.TryAdd(logicalKey, value))
             {
@@ -178,7 +175,7 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <param name="raw">YAML/JSON 由来の値。</param>
     /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
     /// <returns>論理キーと値定義の組の列。</returns>
-    /// <exception cref="ArgumentException">不正なパス・テンプレート・空の子キー・配列の中のパス式があるとき。</exception>
+    /// <exception cref="ArgumentException">不正なパス・テンプレート・空の子キー・長すぎる論理キー・配列の中のパス式があるとき。</exception>
     private static IEnumerable<KeyValuePair<string, StateInputValueDefinition>> FlattenStrictInputEntry(
         string logicalKey,
         object? raw,
@@ -193,15 +190,37 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         };
 
     /// <summary>ネスト map の子キーを親の論理キーへ連結する。</summary>
-    /// <param name="parentKey">親の論理キー。</param>
+    /// <remarks>連結した文字列を作る前に長さを検査する。</remarks>
+    /// <param name="parentKey">親の論理キー（長さは検査済み）。</param>
     /// <param name="childKey">子キー。</param>
     /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
     /// <returns><c>親.子</c> の論理キー。</returns>
-    /// <exception cref="ArgumentException">子キーが空または空白だけのとき。</exception>
-    private static string JoinChildKey(string parentKey, string childKey, string? ownerLabel) =>
-        string.IsNullOrWhiteSpace(childKey)
-            ? throw new ArgumentException(Format(ownerLabel, $"input key '{parentKey}' contains an empty child key."))
+    /// <exception cref="ArgumentException">子キーが空または空白だけのとき。連結した長さが <see cref="MaxInputKeyLength"/> を超えるとき。</exception>
+    private static string JoinChildKey(string parentKey, string childKey, string? ownerLabel)
+    {
+        if (string.IsNullOrWhiteSpace(childKey))
+        {
+            throw new ArgumentException(Format(ownerLabel, $"input key '{parentKey}' contains an empty child key."));
+        }
+
+        return parentKey.Length + 1 + childKey.Length > MaxInputKeyLength
+            ? throw new ArgumentException(Format(
+                ownerLabel,
+                $"input key '{ErrorMessagePreview.Of(parentKey)}' contains a child key '{ErrorMessagePreview.Of(childKey)}' that makes the key too long (maximum length is {MaxInputKeyLength} characters)."))
             : $"{parentKey}.{childKey}";
+    }
+
+    /// <summary>input のトップレベルのキーの長さを検査する。</summary>
+    /// <param name="key">マップのキー。</param>
+    /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
+    /// <returns><paramref name="key"/> そのもの。</returns>
+    /// <exception cref="ArgumentException">長さが <see cref="MaxInputKeyLength"/> を超えるとき。</exception>
+    private static string EnsureInputKeyLength(string key, string? ownerLabel) =>
+        key.Length > MaxInputKeyLength
+            ? throw new ArgumentException(Format(
+                ownerLabel,
+                $"input key '{ErrorMessagePreview.Of(key)}' is too long (maximum length is {MaxInputKeyLength} characters)."))
+            : key;
 
     /// <summary>
     /// 配列の input 値を literal にする。配列の中のパス式は評価できないため拒否する。
@@ -213,29 +232,32 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <exception cref="ArgumentException">配列の中にパス式の形の文字列があるとき（メッセージに <c>items[0]</c> の形の論理パスを示す）。</exception>
     private static StateInputValueDefinition ParseStrictInputArray(IEnumerable sequence, string logicalKey, string? ownerLabel)
     {
-        if (FindPathExpressionInArray(sequence, logicalKey) is { } location)
+        if (FindPathExpressionInArray(sequence) is { } location)
         {
             throw new ArgumentException(Format(
                 ownerLabel,
-                $"input key '{location}': path expressions are not allowed inside arrays."));
+                $"input key '{logicalKey}{location}': path expressions are not allowed inside arrays."));
         }
 
         return new StateInputValueDefinition { Literal = sequence };
     }
 
-    /// <summary>配列（入れ子の map・配列を含む）の中で最初に見つかったパス式の論理パスを返す。</summary>
+    /// <summary>配列（入れ子の map・配列を含む）の中で最初に見つかったパス式の、配列からの相対位置を返す。</summary>
+    /// <remarks>
+    /// 位置の文字列は、パス式が見つかったときに内側から組み立てる。走査しながら作ると、長いキーの下の要素の数だけキーを複製するため。
+    /// 配列の中のキーは論理キーではなく長さの上限が無いので、位置には切り詰めて載せる。
+    /// </remarks>
     /// <param name="value">走査する値。</param>
-    /// <param name="location">この値の論理パス（例: <c>lines[0].sku</c>）。</param>
-    /// <returns>パス式があればその論理パス。無ければ null。</returns>
-    private static string? FindPathExpressionInArray(object? value, string location) =>
+    /// <returns>パス式があればその相対位置（例: <c>[0].sku</c>。<paramref name="value"/> 自身なら空文字）。無ければ null。</returns>
+    private static string? FindPathExpressionInArray(object? value) =>
         value switch
         {
-            string text => IsPathExpression(text) ? location : null,
+            string text => IsPathExpression(text) ? string.Empty : null,
             IDictionary map => ToStringDict(map)
-                .Select(child => FindPathExpressionInArray(child.Value, $"{location}.{child.Key}"))
+                .Select(child => FindPathExpressionInArray(child.Value) is { } rest ? $".{ErrorMessagePreview.Of(child.Key)}{rest}" : null)
                 .FirstOrDefault(found => found is not null),
             IEnumerable sequence => sequence.Cast<object?>()
-                .Select((item, index) => FindPathExpressionInArray(item, $"{location}[{index}]"))
+                .Select((item, index) => FindPathExpressionInArray(item) is { } rest ? $"[{index}]{rest}" : null)
                 .FirstOrDefault(found => found is not null),
             _ => null
         };
@@ -243,15 +265,23 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
     /// <summary>
     /// あるキーが別キーのドット区切りの親になっている組（例: <c>ship</c> と <c>ship.address</c>）を拒否する。
     /// </summary>
-    /// <remarks>セグメント単位で比べるので、<c>ship</c> と <c>shipping.x</c> は競合としない。</remarks>
+    /// <remarks>
+    /// <para>セグメント単位で比べるので、<c>ship</c> と <c>shipping.x</c> は競合としない。</para>
+    /// <para>親キーは 1 回だけ調べる。長い親を共有する子が並んでも、子ごとに親をたどり直さない。</para>
+    /// </remarks>
     /// <param name="keys">展開後の論理キー（重複は除去済み）。</param>
     /// <param name="ownerLabel">エラーメッセージ用のオーナー文脈。省略可。</param>
     /// <exception cref="ArgumentException">競合する組があるとき。</exception>
     private static void RejectConflictingInputKeys(IEnumerable<string> keys, string? ownerLabel)
     {
         var keySet = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var checkedParents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 近い親から順にたどる。調べた親に当たれば、それより上の親も調べ終えている。
         var conflict = keySet
-            .SelectMany(key => EnumerateDottedParents(key).Select(parent => (Parent: parent, Child: key)))
+            .SelectMany(key => EnumerateDottedParents(key)
+                .TakeWhile(checkedParents.Add)
+                .Select(parent => (Parent: parent, Child: key)))
             .FirstOrDefault(pair => keySet.Contains(pair.Parent));
         if (conflict.Parent is not null)
         {
@@ -259,13 +289,16 @@ public abstract class WorkflowDefinitionLoaderBase : IDefinitionLoader
         }
     }
 
-    /// <summary>ドットキーの親キーを列挙する（<c>a.b.c</c> なら <c>a</c>、<c>a.b</c>）。</summary>
+    /// <summary>ドットキーの親キーを、近い親から順に列挙する（<c>a.b.c</c> なら <c>a.b</c>、<c>a</c>）。</summary>
     /// <param name="key">論理キー。</param>
     /// <returns>親キーの列。</returns>
-    private static IEnumerable<string> EnumerateDottedParents(string key) =>
-        key.Select((character, index) => (character, index))
-            .Where(pair => pair.character == '.' && pair.index > 0)
-            .Select(pair => key[..pair.index]);
+    private static IEnumerable<string> EnumerateDottedParents(string key)
+    {
+        for (var index = key.LastIndexOf('.'); index > 0; index = key.LastIndexOf('.', index - 1))
+        {
+            yield return key[..index];
+        }
+    }
 
     /// <summary><c>workflow.modules</c> を syntax parse する（semantic resolution は行わない）。</summary>
     /// <param name="workflowDict"><c>workflow</c> ブロックの辞書。</param>

@@ -119,6 +119,39 @@ public sealed class WorkflowDefinitionYamlFormatTests
         Assert.Contains("Invalid YAML", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>ネストが深すぎる YAML は、スタックを使い切ってプロセスを落とさず ArgumentException にする。</summary>
+    /// <param name="open">1 段ごとの開き側の文字列。</param>
+    /// <param name="close">1 段ごとの閉じ側の文字列。</param>
+    [Theory]
+    [InlineData("[", "]")]
+    [InlineData("{a: ", "}")]
+    public void Analyze_Throws_WhenNestingTooDeep(string open, string close)
+    {
+        // Arrange
+        const int depth = 5000;
+        var content = $"x: {string.Concat(Enumerable.Repeat(open, depth))}1{string.Concat(Enumerable.Repeat(close, depth))}";
+
+        // Act
+        var ex = Assert.Throws<ArgumentException>(() => WorkflowDefinitionYamlFormat.Analyze(content));
+
+        // Assert
+        Assert.Contains("nested too deeply", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>エイリアスを含む YAML は、理由の分かる ArgumentException にする。</summary>
+    [Fact]
+    public void Analyze_Throws_WhenYamlContainsAlias()
+    {
+        // Arrange
+        const string content = "states: &a {k: *a}";
+
+        // Act
+        var ex = Assert.Throws<ArgumentException>(() => WorkflowDefinitionYamlFormat.Analyze(content));
+
+        // Assert
+        Assert.Contains("aliases are not supported", ex.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>null は ArgumentNullException。</summary>
     [Fact]
     public void Analyze_Throws_WhenContentNull()

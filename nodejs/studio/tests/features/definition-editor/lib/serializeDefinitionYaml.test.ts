@@ -59,6 +59,26 @@ describe("serializeDefinitionYaml", () => {
     expect(yaml).toContain("default: true");
   });
 
+  it("複数のノードが同じ input を参照していても、エイリアスを書かない", () => {
+    // Arrange
+    const input = { orderId: "$.input.id" };
+    const document: DefinitionGraphDocument = {
+      version: 1,
+      workflow: { name: "W" },
+      nodes: [
+        { name: "a", type: "action", action: "x", input },
+        { name: "b", type: "action", action: "x", input }
+      ]
+    };
+
+    // Act
+    const yaml = serializeDefinitionYaml(document);
+
+    // Assert
+    expect(yaml).not.toMatch(/[&*]a1/);
+    expect(yaml.match(/orderId/g)).toHaveLength(2);
+  });
+
   it("空の input オブジェクトは出力しない", () => {
     const document: DefinitionGraphDocument = {
       version: 1,

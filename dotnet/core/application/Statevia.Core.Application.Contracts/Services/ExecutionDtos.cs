@@ -61,7 +61,7 @@ public class StartExecutionRequest : IValidatableObject
             yield break;
 
         var trimmedState = InitialState.Trim();
-        if (!IdentifierConstraints.IsValid(trimmedState, IdentifierConstraints.TopicMaxLength))
+        if (!IdentifierConstraints.IsValid(trimmedState, IdentifierConstraints.StateNameMaxLength))
             yield return new ValidationResult(IdentifierConstraints.FormatErrorMessage, [nameof(InitialState)]);
     }
 }

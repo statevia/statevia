@@ -1,5 +1,6 @@
 using Statevia.Core.Actions.Abstractions.Publication;
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.Definition.Validation;
 using System.Globalization;
 using System.Text.Json;
 
@@ -9,6 +10,10 @@ namespace Statevia.Service.Api.Application.Actions.Validation;
 /// action 状態の <c>input</c> map を inputSchema に対して検証する。
 /// <c>input.path</c> 単一形式は L1 検証のみで本検証の対象外。
 /// </summary>
+/// <remarks>
+/// エラーは 1 件ごとに状態名を持つ。schema に無いキーを大量に並べた input でメモリを使い切られないよう、
+/// 上限（<see cref="DefinitionValidator.MaxIssues"/>）を 1 件超えたところで収集を打ち切る。
+/// </remarks>
 internal static class ActionInputSchemaValidator
 {
     private const string ValueKindKeyword = StateviaActionSchemaVocabulary.ValueKindKeyword;
@@ -18,7 +23,10 @@ internal static class ActionInputSchemaValidator
     /// <param name="actionId">canonical actionId。</param>
     /// <param name="input">状態 input 定義。</param>
     /// <param name="inputSchemaRoot">input JSON Schema ルート。</param>
-    /// <returns>検出した検証エラー（空なら成功）。</returns>
+    /// <returns>
+    /// 検出した検証エラー（空なら成功）。最大で <see cref="DefinitionValidator.MaxIssues"/> + 1 件で、
+    /// 上限を超える件数が返れば、省いたエラーがあり得る。
+    /// </returns>
     public static IReadOnlyList<ActionInputValidationError> Validate(
         string stateName,
         string actionId,
@@ -36,7 +44,7 @@ internal static class ActionInputSchemaValidator
         var values = input?.Values;
         var context = new ValidationContext(stateName, actionId);
         var (root, normalizationErrors) = ActionInputTreeNormalizer.Normalize(values);
-        foreach (var error in normalizationErrors)
+        foreach (var error in normalizationErrors.TakeWhile(_ => !context.IsOverLimit))
         {
             context.Add(error.JsonPath, error.Message);
         }
@@ -65,6 +73,11 @@ internal static class ActionInputSchemaValidator
 
         foreach (var (key, node) in children)
         {
+            if (context.IsOverLimit)
+            {
+                return;
+            }
+
             presentKeys.Add(key);
             var fieldPath = $"{jsonPath}.{key}";
             if (!properties || !propertyMap!.TryGetValue(key, out var propertySchema))
@@ -439,7 +452,16 @@ internal static class ActionInputSchemaValidator
 
         public List<ActionInputValidationError> Errors => _errors;
 
-        public void Add(string jsonPath, string message) =>
-            _errors.Add(new ActionInputValidationError(State, ActionId, jsonPath, message));
+        /// <summary>上限を超える件数を集めたか。これ以上集めても返さないので、走査を止める。</summary>
+        public bool IsOverLimit => _errors.Count > DefinitionValidator.MaxIssues;
+
+        /// <summary>エラーを足す。<see cref="IsOverLimit"/> なら足さない。</summary>
+        public void Add(string jsonPath, string message)
+        {
+            if (!IsOverLimit)
+            {
+                _errors.Add(new ActionInputValidationError(State, ActionId, jsonPath, message));
+            }
+        }
     }
 }

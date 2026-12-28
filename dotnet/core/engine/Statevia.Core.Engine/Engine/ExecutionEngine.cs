@@ -84,6 +84,13 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         ForkBranchStart? forkBranch = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        if (RecordedValueDepth.Exceeds(input))
+        {
+            throw new ArgumentException(
+                $"input is nested too deeply (maximum depth is {RecordedValueDepth.MaxDepth}).",
+                nameof(input));
+        }
+
         executionId ??= _executionIdGenerator.NewExecutionId();
         var startState = string.IsNullOrWhiteSpace(initialState)
             ? definition.InitialState

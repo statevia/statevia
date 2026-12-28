@@ -757,6 +757,37 @@ public class ForkRegionValidationTests
         Assert.Contains(result.Issues, i => i.RuleId == "ForkRegion.SiblingStateRef");
     }
 
+    /// <summary>複数の枝が共有する状態は、枝からたどった順に、宣言した表記の状態名で指摘する。</summary>
+    [Fact]
+    public void Validate_StatesSharedByBranches_ReportsDeclaredNamesInWalkOrder()
+    {
+        // Arrange: 宣言の順（Second が先）ではなく、枝からたどる順で並ぶ。参照は小文字で書く
+        var def = new WorkflowDefinition
+        {
+            Name = "SharedStates",
+            States = new Dictionary<string, StateDefinition>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Start"] = Fork("A", "B"),
+                ["A"] = Next("first"),
+                ["B"] = Next("first"),
+                ["Second"] = Next("Join"),
+                ["First"] = Next("second"),
+                ["Join"] = Join(["A", "B"], "End"),
+                ["End"] = End()
+            }
+        };
+
+        // Act
+        var result = DefinitionValidator.Validate(def);
+
+        // Assert
+        Assert.Equal(
+            ["First", "Second"],
+            result.Issues
+                .Where(i => i.Message.Contains("share node", StringComparison.Ordinal))
+                .Select(i => i.StateName));
+    }
+
     private static WorkflowDefinition CreateSimpleForkJoin() =>
         new()
         {

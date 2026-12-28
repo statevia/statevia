@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.21 |
-| 更新日 | 2026-11-23 |
+| Version | 1.5.27 |
+| 更新日 | 2026-12-28 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
 ---
@@ -20,11 +20,28 @@
 - **MUST**: 同一 Wait 内のイベント名重複、予約語（`Completed` / `Failed` / `Cancelled` / `Joined`）、自己遷移を拒否する（422）。
 - **MUST**: 状態名・ノード名・イベント名・module alias・action の各セグメントは ASCII 識別子（先頭英字、以降英数字と `.` `_` `-`）。YAML コメントと `description` / `label` / `ui` / `metadata` / `tags` は対象外。
 - **MUST**: module alias は大文字小文字を区別せずテナント内で一意であること。
+- **MUST**: YAML のエイリアス（`*name`）は使えない。含む定義は拒否する（422）。参照されないアンカー（`&name`）だけなら受け付ける。
+- **MUST**: マップと配列のネストは 50 段まで（ルートのマップを 1 段目と数える）。超える定義は拒否する（422）。
+- **MUST**: `input` の論理キーは、ネスト map をドットキーへ展開した後の長さで 256 文字まで（ドットを含む）。超える定義は拒否する（422、§1.6.1）。
+- **MUST**: `input` の深さは、論理キーの段数と、値に書いた配列・map の段数の合計で 50 段まで。超える定義は拒否する（422、§1.6.1）。
+- **MUST**: 状態名・ノード名と、`on` のキーは 256 文字まで。超える定義は拒否する（422、§4）。
 - **SHOULD**: 定義は states 形式で記述し、nodes 形式は UI 編集後に正規化する。
 - **禁止**: 実行中に定義版を上書きすること（新版は append のみ）。詳細は [data-integration.md](data-integration.md)。
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.27（2026-12-28）**: Nodes 形式の Join と Fork の対応を、枝とノードを書いた順序に依存しない判定にする。これまでは 3 段以上の入れ子で内側の Fork を枝の先頭に書くと、正しい定義でも「対応する Fork が無い」と拒否することがあった。あわせて、サイズの上限内の定義で API の CPU を使い切れるのを防ぐ。これまで検証を通っていた定義の `join.all` は変わらない（§2.2）。
+
+**Version 1.5.26（2026-12-27）**: `output` のパスを、`$.vars` の下で 58 段までにする。超えるパスは、実行すると必ず記録に残せずに失敗するため（§1.6「`output` フィールド」）。Join の `input` 写像は使わないと明記し、評価していた Engine 単体を合わせた（§1.4）。
+
+**Version 1.5.25（2026-12-27）**: `input` の深さを 50 段までにする。ドットの多いキーは YAML のネストの上限に掛からず、保存した定義の実行が、記録を書けずに再試行を繰り返して `FAILED` になるか、Join で止まって `ACTIVE` のまま残ったため（§1.6.1）。
+
+**Version 1.5.24（2026-12-27）**: 状態名・ノード名と `on` のキーを 256 文字までにし、1 回の検証で返すエラーを 100 件までにする。エラーは 1 件ごとに名前を複製するので、サイズの上限内の小さな定義でも API のメモリを使い切れるのを防ぐため（§4）。
+
+**Version 1.5.23（2026-12-27）**: `input` の論理キーを 256 文字までにする。長いキーの下に多くの子を並べた定義や、ドットを多く含むキーの定義で、サイズの上限内でも API のメモリと時間を使い切れるのを防ぐため（§1.6.1）。
+
+**Version 1.5.22（2026-12-27）**: YAML のエイリアス（`*name`）と、50 段を超えるネストを拒否する。深いネスト、自分自身を指すエイリアスや、重ね掛けで膨らむ定義で、API が止まるのを防ぐため。同じ値を使うときは、それぞれの場所に書く。保存済みの版も対象で、該当する版の実行は開始・再開・キャンセルができない。反映する前に `definition_versions.source_yaml` に該当が無いかを確かめ、あれば、その版の実行を終わらせてから、エイリアスを使わない（またはネストを浅くした）新しい版を公開する。
 
 **Version 1.5.21（2026-11-23）**: `event.publish` は、発行した実行を開始した Principal が executor 以上で所属し、実行リソース許可に入る実行の購読だけを再開する。開始者が無効化・削除されていれば照合しない（output は変わらない）。
 
@@ -335,7 +352,7 @@ Wait は **Signal**（`events`）と **Subscribe**（`subscribe`）の二モー�
 ### 1.4 Join（合流）
 
 - **join.all**: 待つ枝の先頭の状態名のリスト。Fork の枝の集合と一致させる。各枝は、最後の状態が `next` / `wait.events` などで Join に入った時点で記録される。すべての枝が入ると `Joined` 事実が発生し、`on.Joined` で次へ遷移できる。2 ノード以上の枝でも、先頭の完了だけでは成立しない。
-- **Join の input**: 「枝の先頭の名前 → Join に入った状態の output」の辞書。1 ノードの枝では先頭の output になる。
+- **Join の input**: 「枝の先頭の名前 → Join に入った状態の output」の辞書。1 ノードの枝では先頭の output になる。Join に `input` を書いても使わない（Hosted と Engine 単体で同じ）。
 - Join 状態は合成ノードとして実行され、**`action` は指定しない**（`wait` と同様に `action` 併記は Level 1 検証エラー）。
 - **Hosted Runtime**: Fork は物理子 execution に展開される。定義語彙（`fork` / `join.all` / `$.states…`）は維持する。実行時契約（兄弟参照不可・Join 後の親 Context マージ・読みモデル合成）は [execution/fork-join.md](execution/fork-join.md) を正とする。Engine 単体（Fork 展開ハンドラなし）でも、引き継ぎ・兄弟参照・マージの契約は同じ。
 - **引き継ぎ**: 枝は Fork 到達時点の親の `$.vars` / `$.states` を引き継ぎ、枝のどのノードからでも同じパスで読める。
@@ -467,6 +484,7 @@ State / action ノード完了時に、action 戻り値を `$.vars` へ代入す
 
 - 許可: `$.vars` または `$.vars.<seg>…`（SimpleJsonPath の識別子／引用キー）。未引用セグメントは ASCII（`A-Za-z_` で始まり英数字と `_`）。引用キー（`$["ユーザー"]`）は文字種制限なし
 - 禁止: `$.sys…` / `$.sys.now("…")` 等の CallPath / `$.states…` / `$.input…` / 配列インデックス付き（例: `$.vars.users[0]`）等（Level1 error）
+- パスの段数: `$.vars` の下で 58 段まで。超えると 422（Level1 error）。実行時は、パスの段数と output の深さの合計が 58 段を超えると、その状態が失敗になる（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）
 - 未指定: `$.states` のみ更新し、`$.vars` は変更しない
 - `output` 指定時も `$.states.<Name>.output` への記録は常に行う
 
@@ -555,6 +573,8 @@ states:
 - ネスト map の中の値もトップレベルと同じ規則で扱う。`$` で始まる文字列はパス式として評価し、`${...}` の拒否とパス構文の検証もかける。422 のメッセージのキーは論理パス（例: `body.orderId`）で示す
 - ネスト map のキーにドットがあれば、ドットキーと同じくネストの区切りとして扱う（`headers: { X.Trace: … }` は `headers.X.Trace`）
 - 空の map（`body: {}`）は空のオブジェクトとして渡る。ネスト map の中の空のキーは 422
+- 論理キーは、展開した後の長さで 256 文字まで（ドットを含む。例: `body: { orderId: … }` は `body.orderId` の 12 文字）。超えると 422 で、メッセージにはキーの先頭だけを示す。配列の中の map のキーは論理キーではないので、この上限の対象外。上限を入れる前に保存した版が超えていると、その版の実行は開始・再開・キャンセルができない。反映する前に該当が無いかを確かめ、あれば、その版の実行を終わらせてから、キーを短くした新しい版を公開する
+- `input` の深さは 50 段まで。論理キーをドットで区切った段数と、値に書いた配列・map の段数を合計する（`a.b.c: x` は 3 段、`a.b: [[x]]` は 4 段）。超えると 422。ドットを使わなければ、YAML のネストの上限（50 段）が先に掛かる。パス式で入る値の深さは定義からは分からないので数えない。上限を入れる前に保存した版が超えていても、その版の実行の開始・再開・キャンセルはできる。ただし、深すぎて記録を書けない実行はこれまでどおり `FAILED` になるか `ACTIVE` のまま残るので、新しい版を公開するときにキーを浅くする
 - 同じ論理キーを 2 回書く（例: `body: { orderId: … }` と `body.orderId: …`）と 422。キーの大文字小文字は区別しない
 - 同じ論理位置にスカラーと子を書く（例: `ship: "x"` と `ship.address: …`）と 422。action の有無によらない
 - 配列の中ではパス式を使えない。配列の要素や、配列の中の map の値に `$` で始まる文字列を書くと 422（キーは `items[0]` / `lines[0].sku` の形）。リテラルだけの配列はそのまま渡る（`$100` のように `$` / `$.` / `$[` で始まらない文字列はリテラル）
@@ -697,7 +717,7 @@ Action の `input` では、引用符の無い整数・真偽値・小数を Sta
 - **wait**: Signal 正本は **`events`**（イベント名 → 次ノード名）。Subscribe 正本は **`subscribe`**（`topic` / 任意 `key` / `next` の配列）。同時指定不可。単一イベントの旧形式 `event` + `next` も受理し、Loader が `events` へ正規化する。`timeout`（ISO 8601 duration）は現行変換では未使用。
 - **fork**: `branches` に並列ブランチのノード名の配列。
 - **join**: すべてのブランチの完了を待ち、`next` へ進む。
-  - Join と Fork の対応: 各枝先頭が当該 Join を**供給**する一意の Fork を選ぶ。供給は **1 経路**で足り、次を含む。(1) 枝の `next` が直接 Join。(2) `wait.events` / `wait.subscribe[].next` または `edges` を辿って Join に着く。(3) 枝先頭または枝内の内側 Fork で、その内側 Join の出口が当該 Join に到達する（ネスト。出口が他 Join のときは、その Join とペアの Fork が一段外側への供給を担う。3 段以上も各段が直近のペアだけを見る）。`error` は供給に数えない。`Join.all` は外側 Fork の枝先頭集合になる。例: [`docs/samples/ui-nested-fork.yaml`](../samples/ui-nested-fork.yaml)。Fork 再到達（循環）の例: [`docs/samples/ui-cyclic-fork.yaml`](../samples/ui-cyclic-fork.yaml)。
+  - Join と Fork の対応: 各枝先頭が当該 Join を**供給**する一意の Fork を選ぶ。供給は **1 経路**で足り、次を含む。(1) 枝の `next` が直接 Join。(2) `wait.events` / `wait.subscribe[].next` または `edges` を辿って Join に着く。(3) 枝先頭または枝内の内側 Fork で、その内側 Join の出口が当該 Join に到達する（ネスト。出口が他 Join のときは、その Join とペアの Fork が一段外側への供給を担う。3 段以上も各段が直近のペアだけを見る）。判定は枝とノードを書いた順序に依存しない。内側の Fork が供給するのは、対応する Join が 1 つに決まるときだけ。枝が Join を通らずに自分の Fork へ戻る経路は、その Fork の供給に数えない。Join を通らずに互いに行き来する複数の Fork は、内側の Fork として供給に数えない。`error` は供給に数えない。`Join.all` は外側 Fork の枝先頭集合になる。例: [`docs/samples/ui-nested-fork.yaml`](../samples/ui-nested-fork.yaml)。Fork 再到達（循環）の例: [`docs/samples/ui-cyclic-fork.yaml`](../samples/ui-cyclic-fork.yaml)。
   - 枝 Body は互いに素。Join 前の兄弟 `$.states…` 参照、領域外への出入（`wait.events` / `wait.subscribe[].next` の一部が領域外を含む場合を含む）は拒否する。`error` は枝内または当該 Join へ戻す（領域外へ出してはならない）。
 
 ### 2.3 例（Nodes 形式・抜粋）
@@ -879,10 +899,13 @@ Nodes 形式は、実行前に **states 形式の CompiledWorkflowDefinition に
 
 エンジンが States 形式に対して行う検証。`DefinitionValidator` はフェーズ順に実行し、各ルールが安定 `code`（`RuleId`）を持つ。HTTP 422 の details はルール単位の `code` を載せる。
 
+**エラーの件数の上限**: 1 回の検証で返すエラーは **100 件**まで。超えると収集を打ち切り、一覧の末尾に `code` が `Validation.TooManyErrors` の 1 件を足して、省いたエラーがあることを知らせる。示されたエラーを直してから、もう一度検証する。Action の input schema の検証（§1.1.2）も同じ上限で、すべての状態を合わせて数える。
+
 **Structural（旧 LEVEL 1）**
 
 - 構文・参照整合性
 - 自己遷移の禁止
+- 状態名・ノード名と `on` のキーは 256 文字まで（実行開始の HTTP `initialState` と同じ上限）。超える名前があれば、名前の先頭だけを示したエラーを返し、残りの検査はしない。上限を入れる前に保存した版が超えていても、その版の実行の開始と再開はできる。新しい版を公開するときに名前を短くする
 - 失敗時は Reachability / ForkRegion を実行しない
 
 **Reachability（旧 LEVEL 2）**
@@ -896,9 +919,9 @@ Nodes 形式は、実行前に **states 形式の CompiledWorkflowDefinition に
 - 枝＝単一 Definition（侵入・脱出・兄弟横断・ネスト横断）
 - Join 供給（`next` / `wait.events` / `wait.subscribe[].next` / `edges` の 1 経路。`error` は供給に数えない）
 - 禁止パターン（他枝 `$.states`、領域外 `wait.events` / `wait.subscribe[].next`）
-- フェーズ内は **Weight 昇順**のうえ **全件収集**
+- フェーズ内は **Weight 昇順**に、上限の件数まで集める
 
-Nodes 形式は変換後の states に対して同じ検証を適用する。Loader の Join 照合も同じ供給定義（`JoinSupply`）を使う。
+Nodes 形式は変換後の states に対して同じ検証を適用する。Loader の Join 照合（`ForkJoinMatcher`）も同じ供給定義に従う。
 
 ---
 

@@ -14,7 +14,7 @@ export const definitionEditorUiTextJa: DefinitionEditorFeatureUiText = {
     validation: {
       nameRequired: "定義名を入力してください。",
       yamlRequired: "YAML を入力してください。",
-      yamlLintInvalid: "YAML の構文エラーを修正してください。",
+      yamlLintInvalid: "YAML のエラーを修正してください。",
       nameInvalidFormat: "定義名は半角英字で開始し、半角英数字と . - _ のみ100文字以内で入力してください。",
       yamlTooLarge: "YAMLは256KB（262144バイト）以内で入力してください。",
       projectRequired: "作成先のプロジェクトを選んでください。",
@@ -62,6 +62,10 @@ export const definitionEditorUiTextJa: DefinitionEditorFeatureUiText = {
       closeDialog: "閉じる",
       rootObjectRequired: () => "YAML ルートはオブジェクトである必要があります。",
       nodesArrayRequired: () => "nodes は配列で指定してください。",
+      aliasNotSupported: (line: number) =>
+        `${line} 行目: YAML のエイリアス（*name）は使えません。値をそのまま書いてください。`,
+      nestedTooDeeply: (line: number, maxDepth: number) =>
+        `${line} 行目: ネストが深すぎます。${maxDepth} 段以内にしてください。`,
       nodesRequired: () => "nodes は1件以上必要です。",
       nodeNameRequired: () => "node.name は必須です。",
       duplicateNodeName: (nodeName: string) => `重複 node.name: '${nodeName}'`,

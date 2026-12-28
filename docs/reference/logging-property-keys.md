@@ -3,17 +3,19 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.20 |
-| 更新日 | 2026-12-27 |
+| Version | 1.21 |
+| 更新日 | 2026-12-28 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
 
-**Version 1.20（2026-12-27）**: Engine のログを足した。`no-redeliver` の Action の結果が分からないので、呼び直さずに失敗にした（`50023`、Error。キー `NodeId` / `DeliveryCount`）、Host の都合で実行を打ち切った（`50024`、Information）、実行が休止した（`50025`、Information）。該当する遷移が無いログ（`50013`）を Warning から Error に変えた。このとき、実行は Failed になる。
+**Version 1.21（2026-12-27）**: Engine のログを足した。`no-redeliver` の Action の結果が分からないので、呼び直さずに失敗にした（`50023`、Error。キー `NodeId` / `DeliveryCount`）、Host の都合で実行を打ち切った（`50024`、Information）、実行が休止した（`50025`、Information）。該当する遷移が無いログ（`50013`）を Warning から Error に変えた。このとき、実行は Failed になる。
 
-**Version 1.19（2026-12-27）**: ステップの保存に失敗したときのログを足した。間隔を空けてやり直す（`70413`、Warning。キー `Attempt` / `DelayMs`）、上限に達して Engine を打ち切った（`70414`、Error。キー `Attempts`）、投影の更新を積めなかった（`70415`、Warning）、Worker がローカルだけを捨てて lease 切れに任せた（`70021`、Warning）。
+**Version 1.20（2026-12-27）**: ステップの保存に失敗したときのログを足した。間隔を空けてやり直す（`70413`、Warning。キー `Attempt` / `DelayMs`）、上限に達して Engine を打ち切った（`70414`、Error。キー `Attempts`）、投影の更新を積めなかった（`70415`、Warning）、Worker がローカルだけを捨てて lease 切れに任せた（`70021`、Warning）。
 
-**Version 1.18（2026-12-27）**: 子の終わりを待つだけの親を checkpoint から載せ直し、進むものが無いので Engine から降ろしたログ（`30041`、Information）を足した。`50014`（Warning）の文言を「ステップの checkpoint を渡し先が受け取れなかった」に変えた。このとき、次の Action は呼ばない。キーは既存の `ExecutionId` を使う。
+**Version 1.19（2026-12-27）**: 子の終わりを待つだけの親を checkpoint から載せ直し、進むものが無いので Engine から降ろしたログ（`30041`、Information）を足した。`50014`（Warning）の文言を「ステップの checkpoint を渡し先が受け取れなかった」に変えた。このとき、次の Action は呼ばない。キーは既存の `ExecutionId` を使う。
+
+**Version 1.18（2026-12-27）**: `FailureCode` に `execution.value.too_deep`（値が深すぎて、実行の記録に残せない）が入ることがある。キーは変わらない。
 
 **Version 1.17（2026-12-21）**: 投影の更新が Engine を降ろさなくなり、待機の Checkpoint の保存を 1 つの操作にまとめたので、ログ `30007`・`30020` を廃止した。番号は使い回さない。合流の失敗と Fork の展開の上限で、checkpoint を消す前のグラフの反映に失敗したログ（`30039`、Error）と、適用した再開が保存されていないのでやり直すログ（`30040`、Warning）を足した。キーは既存の `ExecutionId`・`NodeId` を使う。
 
@@ -180,7 +182,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |
 | 内側の例外型 | `InnerErrorTypes` | Engine | 状態失敗。`InnerException` をたどった完全修飾名をカンマ区切り。無ければ空 |
 | スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
-| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`）。HTTP の `error.code` とは別 |
+| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`、深すぎる値は `execution.value.too_deep`）。HTTP の `error.code` とは別 |
 | 中断したノード数 | `InterruptedNodeCount` | Application（Worker） | プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）。失敗理由を残したノードの数。ノードの完了と次の開始のあいだで止まったときは 0 |
 | 待機のノード ID | `NodeId` | Application | 再開を受け付けたログ（`30028`）と、照合の外れた `Resume` を終えたログ（`30029`）。work item が指した待機のノード |
 | 配送回数 | `DeliveryCount` | Engine | 結果が分からない Action を呼び直さずに失敗にしたログ（`50023`）。同じ Action を呼ぶと決めた回数（1 始まり） |

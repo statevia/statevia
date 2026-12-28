@@ -209,7 +209,6 @@ internal static class ActionInputTreeNormalizer
         for (var i = 0; i < parts.Length - 1; i++)
         {
             var part = parts[i];
-            var segmentPath = BuildJsonPath(basePath, string.Join('.', parts, 0, i + 1));
             if (!current.TryGetValue(part, out var existing))
             {
                 // 中間パスが未存在なら空オブジェクトを挿入して降りる。
@@ -222,7 +221,7 @@ internal static class ActionInputTreeNormalizer
             if (!existing.IsObject || existing.Children is not Dictionary<string, NormalizedInputNode> childDict)
             {
                 errors.Add(new NormalizationError(
-                    segmentPath,
+                    BuildJsonPath(basePath, string.Join('.', parts, 0, i + 1)),
                     $"Input normalization conflict: cannot set nested property under scalar or leaf at '{part}'."));
                 return;
             }

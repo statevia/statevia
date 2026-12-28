@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
+using Statevia.Core.Engine.Definition.Validation;
 using Statevia.Core.Engine.Engine;
 using Statevia.Core.Engine.Execution;
 using Statevia.Core.Engine.FSM;
@@ -300,6 +301,34 @@ public sealed class ExecutionEngineInProcessForkJoinTests
         var afterInput = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(captured["After"]);
         Assert.Equal("from-a", afterInput["a"]?.ToString());
         Assert.Equal("from-b", afterInput["b"]?.ToString());
+    }
+
+    /// <summary>定義に書ける上限の深さの値を枝の output に持っていても、枝が Wait で止まっている間の checkpoint を JSON に書ける。</summary>
+    /// <remarks>枝の範囲は値を最も深く包むので、<see cref="Level1Validator.MaxInputDepth"/> の余裕をここで確かめる。</remarks>
+    [Fact]
+    public async Task ExportCheckpoint_BranchOutputAtMaxInputDepth_SerializesToJson()
+    {
+        // Arrange
+        var captured = new ConcurrentDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var deepValue = Enumerable.Range(0, Level1Validator.MaxInputDepth)
+            .Aggregate((object?)"deep-leaf", (inner, _) => new Dictionary<string, object?> { ["a"] = inner });
+        var def = TwoBranchDefinition(captured, afterInput: new() { ["a"] = "$.states.WaitA.output" })
+            .State("A1", _ => deepValue, next: "WaitA")
+            .Wait("WaitA", "go", next: "Join1")
+            .State("B1", _ => "from-b", next: "Join1")
+            .Build();
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
+        var id = engine.Start(def);
+        await WaitUntilAsync(() => ActiveWaitNodeIds(engine, id).Count == 1);
+        var checkpoint = engine.ExportCheckpoint(id);
+
+        // Act
+        var branchScopesJson = JsonSerializer.Serialize(checkpoint?.BranchScopes, JsonOptions);
+        var checkpointJson = JsonSerializer.Serialize(checkpoint, JsonOptions);
+
+        // Assert
+        Assert.Contains("deep-leaf", branchScopesJson, StringComparison.Ordinal);
+        Assert.Contains("deep-leaf", checkpointJson, StringComparison.Ordinal);
     }
 
     /// <summary>対になる Join が無い Fork（検証を通らない定義）は、実行を終端失敗にする。</summary>

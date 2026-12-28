@@ -26,20 +26,13 @@ internal sealed class CircularJoinRule : IValidationRule
             return;
         }
 
-        foreach (var (stateName, stateDef) in definition.States)
+        var waitingForever = Level2Validator.FindJoinsWaitingOnCycle(definition);
+        foreach (var stateName in definition.States.Keys.Where(waitingForever.Contains))
         {
-            if (stateDef.Join != null
-                && Level2Validator.HasCircularJoin(
-                    definition,
-                    stateName,
-                    stateDef.Join.All,
-                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)))
-            {
-                issues.Add(new ValidationIssue(
-                    RuleId,
-                    $"Circular join detected involving: {stateName}",
-                    stateName));
-            }
+            issues.Add(new ValidationIssue(
+                RuleId,
+                $"Circular join detected involving: {stateName}",
+                stateName));
         }
     }
 }

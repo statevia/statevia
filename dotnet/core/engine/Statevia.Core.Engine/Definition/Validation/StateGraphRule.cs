@@ -28,7 +28,8 @@ internal sealed class StateGraphRule : IValidationRule
             return;
         }
 
-        var errors = new List<string>();
+        // 上限より 1 件多く受け取り、issues 側に「上限を超えた」ことを伝える。
+        var errors = new BoundedErrorCollection<string>(DefinitionValidator.MaxIssues + 1);
         Level1Validator.CollectStateGraphErrors(definition, errors);
         foreach (var message in errors)
         {

@@ -28,9 +28,18 @@ internal sealed record ActionOutcome(
     long ElapsedMilliseconds,
     InProcessBranchScope? Scope);
 
+/// <summary>input が深すぎて実行しなかった State か Join。同じステップの中で、Failed の遷移へ進める。</summary>
+/// <param name="StateName">State 名。</param>
+/// <param name="NodeId">失敗で閉じたノードの ID。</param>
+/// <param name="Scope">属する枝の範囲（Engine 単体の Fork の中だけ。外は null）。</param>
+internal sealed record TooDeepFailure(string StateName, string NodeId, InProcessBranchScope? Scope);
+
 /// <summary>1 ステップの結果。排他の外で、保存・通知・Action の呼び出しに使う。</summary>
 internal sealed class StepOutcome
 {
+    /// <summary>まだ遷移へ進めていない、深すぎる input の失敗。ステップの反映の中で空になる。</summary>
+    public Queue<TooDeepFailure> TooDeepFailures { get; } = new();
+
     /// <summary>ステップの境目の Checkpoint。Fact を捨てたステップは null。</summary>
     public ExecutionRuntimeCheckpoint? Checkpoint { get; set; }
 
@@ -143,7 +152,16 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
 
         if (string.Equals(outcome.Fact, Fact.Completed, StringComparison.Ordinal))
         {
-            instance.SetOutput(outcome.StateName, outcome.Output, outcome.Scope);
+            try
+            {
+                instance.SetOutput(outcome.StateName, outcome.Output, outcome.Scope);
+            }
+            catch (StateExecutionFailedException exception)
+            {
+                // 深すぎて記録に残せない output。Action は動いた後なので、その状態の失敗として on.Failed を辿る。
+                _log.LogStateExecuteFailed(exception, instance.ExecutionId, outcome.StateName, outcome.NodeId, exception.Failure.Code);
+                outcome = outcome with { Fact = Fact.Failed, Output = null, Failure = exception.Failure };
+            }
         }
 
         instance.Graph.CompleteNode(outcome.NodeId, outcome.Fact, outcome.Output, outcome.Failure);
@@ -266,6 +284,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             try
             {
                 body(step);
+                ProcessTooDeepFailures(instance, step);
             }
 #pragma warning disable CA1031 // 遷移・入力の評価の例外は、そのステップで実行を Failed にして観測する
             catch (Exception exception)
@@ -290,6 +309,42 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         return step;
     }
 
+    /// <summary>
+    /// このステップで実行せずに失敗にしたノード（input が深すぎる State と Join）の Failed を、置いた順に遷移へ進める。
+    /// </summary>
+    /// <remarks>
+    /// <para>失敗の遷移先もまた input が深すぎることがある。呼び出しを重ねるとスタックがあふれるので、列に積んで順に処理する。</para>
+    /// <para>同じ State に戻ったら、実行を Failed にする。間で Action が 1 つも動かず Context が変わらないので、
+    /// 何度たどっても同じ結果になり、排他を持ったままステップが終わらなくなるため。</para>
+    /// </remarks>
+    private void ProcessTooDeepFailures(ExecutionInstance instance, StepOutcome step)
+    {
+        var visited = new HashSet<(string StateName, InProcessBranchScope? Scope)>();
+        while (step.TooDeepFailures.TryDequeue(out var failed))
+        {
+            if (!instance.IsFailed && !visited.Add((failed.StateName, failed.Scope)))
+            {
+                instance.MarkFailed();
+                LogTerminalFact(instance, failed.StateName, Fact.Failed);
+                return;
+            }
+
+            ProcessFact(instance, step, failed.StateName, Fact.Failed, output: null, failed.NodeId, failed.Scope);
+        }
+    }
+
+    /// <summary>実行しなかったノードを、値が深すぎる失敗（<see cref="NodeFailure.ValueTooDeep"/>）で閉じてログに残す。</summary>
+    private void RecordValueTooDeep(ExecutionInstance instance, string stateName, string nodeId)
+    {
+        instance.Graph.CompleteNode(nodeId, Fact.Failed, null, NodeFailure.ValueTooDeep);
+        _log.LogStateExecuteFailed(
+            new StateExecutionFailedException(NodeFailure.ValueTooDeep),
+            instance.ExecutionId,
+            stateName,
+            nodeId,
+            NodeFailure.ValueTooDeepCode);
+    }
+
     // 実行が終端になったステップの後始末。発行済みと待機のノードを Cancelled にして閉じ、枝の範囲を手放し、発行と通知を取りやめる。
     // 終端では Join が成立しないので、枝の範囲を残すと、開いたノードも到着も無い枝として Checkpoint の検証に落ちる。
     private static void CloseWhenTerminal(ExecutionInstance instance, StepOutcome step)
@@ -312,6 +367,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <summary>
     /// 遷移先の State を、発行済み（Wait なら待機）のノードとして置く。Join 状態なら Join への到着として扱う。
     /// </summary>
+    /// <remarks>input が深すぎて記録に残せないときは、Action を発行せず（Wait なら待機にせず）に失敗にする。ノードの input は空のまま残す。</remarks>
     private void PlaceState(
         ExecutionInstance instance,
         StepOutcome step,
@@ -361,10 +417,11 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         }
 
         var attempt = instance.NextAttempt(stateName);
+        var isInputTooDeep = RecordedValueDepth.Exceeds(input);
         var nodeId = instance.Graph.AddNode(
             stateName,
             nodeType: ResolveNodeType(def, stateName),
-            input: input,
+            input: isInputTooDeep ? null : input,
             attempt: attempt,
             workerId: workerId,
             wait: BuildWaitNodeGraphMetadata(def, stateName));
@@ -374,6 +431,13 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         }
 
         instance.RegisterNodeScope(nodeId, scope);
+        if (isInputTooDeep)
+        {
+            RecordValueTooDeep(instance, stateName, nodeId);
+            step.TooDeepFailures.Enqueue(new TooDeepFailure(stateName, nodeId, scope));
+            return;
+        }
+
         instance.AddActiveState(stateName);
         _log.LogStateScheduled(instance.ExecutionId, stateName, nodeId);
 
@@ -411,10 +475,11 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             return;
         }
 
+        var isInputTooDeep = RecordedValueDepth.Exceeds(input);
         var nodeId = instance.Graph.AddNode(
             stateName,
             nodeType: ResolveNodeType(def, stateName),
-            input: input,
+            input: isInputTooDeep ? null : input,
             attempt: instance.NextAttempt(stateName),
             workerId: workerId,
             wait: waitMetadata);
@@ -424,6 +489,13 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         }
 
         instance.RegisterNodeScope(nodeId, scope);
+        if (isInputTooDeep)
+        {
+            RecordValueTooDeep(instance, stateName, nodeId);
+            step.TooDeepFailures.Enqueue(new TooDeepFailure(stateName, nodeId, scope));
+            return;
+        }
+
         instance.AddActiveState(stateName);
         _log.LogStateScheduled(instance.ExecutionId, stateName, nodeId);
         step.Waits.Add(nodeId);
@@ -492,6 +564,11 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     }
 
     /// <summary>開始済みの Join 状態のノードを作って完了にし、Join の後へ進む。</summary>
+    /// <remarks>
+    /// Join の input は枝の output を枝の名前で 1 段包むので、枝の値が上限内でも深すぎることがある。
+    /// Join の input はそのまま Join の output になるので、<c>output</c> の代入先のパスの段数も足して先に検査する。
+    /// そのときは Join を失敗にし、通常の失敗と同じ遷移（<see cref="ProcessFact"/>）へ進む。
+    /// </remarks>
     private void RunStartedJoinState(
         ExecutionInstance instance,
         StepOutcome step,
@@ -503,7 +580,8 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         var joinInputs = instance.JoinTracker.GetJoinInputs(joinStateName);
         var joinSourceNodeIds = instance.JoinTracker.GetJoinSourceNodeIds(joinStateName);
         var attempt = instance.NextAttempt(joinStateName);
-        var nodeId = instance.Graph.AddNode(joinStateName, nodeType: "Join", input: joinInputs, attempt: attempt, workerId: workerId);
+        var isJoinValueTooDeep = instance.IsOutputTooDeep(joinStateName, joinInputs);
+        var nodeId = instance.Graph.AddNode(joinStateName, nodeType: "Join", input: isJoinValueTooDeep ? null : joinInputs, attempt: attempt, workerId: workerId);
         if (edgeType == EdgeType.Join)
         {
             foreach (var sourceNodeId in joinSourceNodeIds)
@@ -518,6 +596,12 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
 
         instance.RegisterNodeScope(nodeId, scope);
         _log.LogJoinStateScheduled(instance.ExecutionId, joinStateName, nodeId);
+        if (isJoinValueTooDeep)
+        {
+            RecordValueTooDeep(instance, joinStateName, nodeId);
+            step.TooDeepFailures.Enqueue(new TooDeepFailure(joinStateName, nodeId, scope));
+            return;
+        }
 
         instance.Graph.CompleteNode(nodeId, Fact.Joined, null);
         _log.LogJoinStateCompleted(instance.ExecutionId, joinStateName, nodeId, Fact.Joined);
@@ -655,6 +739,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <remarks>
     /// Engine 単体の Fork では、枝ごとに範囲を作り（Context は外側の写し）、枝の先頭をその範囲で置く。
     /// 枝の先頭の input 写像は写す前に外側の Context で評価する（Hosted と同じ）。
+    /// 枝の先頭の input が 1 つでも深すぎるときは、どの枝も置かずに実行を Failed にする（<see cref="FailForkWithTooDeepInput"/>）。
     /// </remarks>
     private void PlaceTransitionTarget(
         ExecutionInstance instance,
@@ -673,6 +758,12 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                     nextState,
                     ApplyStateInput(instance, nextState, output, scope)))
                 .ToList();
+
+            if (plans.Find(plan => RecordedValueDepth.Exceeds(plan.MappedInput)) is { } tooDeep)
+            {
+                FailForkWithTooDeepInput(instance, tooDeep.BranchState, nodeId, scope);
+                return;
+            }
 
             if (isHostedFork())
             {
@@ -707,6 +798,30 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
 
         var mappedInput = ApplyStateInput(instance, transition.Next, output, scope);
         PlaceState(instance, step, transition.Next, nodeId, EdgeType.Next, mappedInput, scope);
+    }
+
+    /// <summary>枝の先頭の input が深すぎる Fork で、その枝の先頭のノードに理由を残し、実行を Failed にする。</summary>
+    /// <remarks>
+    /// Hosted では枝が別の実行になり、書けない input を渡せない。枝の側の <c>on.Failed</c> / <c>error</c> は辿らず、
+    /// Engine 単体でも同じ結果にする。
+    /// </remarks>
+    private void FailForkWithTooDeepInput(
+        ExecutionInstance instance,
+        string branchState,
+        string forkNodeId,
+        InProcessBranchScope? scope)
+    {
+        var branchNodeId = instance.Graph.AddNode(
+            branchState,
+            nodeType: ResolveNodeType(instance.Definition, branchState),
+            input: null,
+            attempt: instance.NextAttempt(branchState),
+            workerId: workerId);
+        instance.Graph.AddEdge(forkNodeId, branchNodeId, EdgeType.Fork);
+        instance.RegisterNodeScope(branchNodeId, scope);
+        RecordValueTooDeep(instance, branchState, branchNodeId);
+        instance.MarkFailed();
+        LogTerminalFact(instance, branchState, Fact.Failed);
     }
 
     /// <summary>
@@ -877,10 +992,12 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         }
     }
 
-    /// <summary>状態の <c>input</c> 写像を範囲の Context で評価する。写像が無ければ候補 input をそのまま返す。</summary>
+    /// <summary>状態の <c>input</c> 写像を範囲の Context で評価する。写像が無い状態と Join では、候補 input をそのまま返す。</summary>
     private object? ApplyStateInput(ExecutionInstance instance, string targetState, object? rawInput, InProcessBranchScope? scope)
     {
-        if (!instance.Definition.StateInputs.TryGetValue(targetState, out var spec))
+        // Join の input は、入ってきた状態の output を枝の名前で並べたもので、定義の input では変えない（Hosted の枝の終端と同じ）。
+        if (instance.Definition.JoinTable.ContainsKey(targetState)
+            || !instance.Definition.StateInputs.TryGetValue(targetState, out var spec))
         {
             return rawInput;
         }

@@ -69,4 +69,12 @@ public sealed class IdentifierConstraintsTests
         Assert.Equal(IdentifierConstraints.AllowedPattern, IdentifierCharset.AllowedPattern);
         Assert.Equal(IdentifierConstraints.PathIdentifierPattern, IdentifierCharset.PathIdentifierPattern);
     }
+
+    /// <summary>Engine の状態名の最大長が Contracts と一致する。</summary>
+    [Fact]
+    public void EngineStateNameMaxLength_MatchesContracts()
+    {
+        // Arrange & Act & Assert
+        Assert.Equal(IdentifierConstraints.StateNameMaxLength, IdentifierCharset.StateNameMaxLength);
+    }
 }

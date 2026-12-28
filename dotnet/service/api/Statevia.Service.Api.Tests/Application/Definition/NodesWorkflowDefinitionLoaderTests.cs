@@ -96,6 +96,69 @@ public sealed class NodesWorkflowDefinitionLoaderTests
         Assert.DoesNotContain("innerA", outer.All, StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>内側の Fork を枝の先頭に書いた 3 段の入れ子は、読み込みから Engine の検証まで通る。</summary>
+    [Fact]
+    public void Load_TripleNestedForkWithInnerForkFirst_PassesEngineValidation()
+    {
+        // Arrange
+        var yaml = """
+            version: 1
+            workflow: {name: InnerForkFirst}
+            nodes:
+              - {name: start, type: start, next: fork0}
+              - {name: fork0, type: fork, branches: [fork1, step0]}
+              - {name: step0, type: action, action: noop, next: join0}
+              - {name: fork1, type: fork, branches: [fork2, step1]}
+              - {name: step1, type: action, action: noop, next: join1}
+              - {name: fork2, type: fork, branches: [step2, step3]}
+              - {name: step2, type: action, action: noop, next: join2}
+              - {name: step3, type: action, action: noop, next: join2}
+              - {name: join0, type: join, next: endNode}
+              - {name: join1, type: join, next: join0}
+              - {name: join2, type: join, next: join1}
+              - {name: endNode, type: end}
+            """;
+
+        // Act
+        var definition = _loader.Load(yaml);
+
+        // Assert
+        Assert.Equal(["fork1", "step0"], definition.States["join0"].Join!.All);
+        Assert.Equal(["fork2", "step1"], definition.States["join1"].Join!.All);
+        Assert.Equal(["step2", "step3"], definition.States["join2"].Join!.All);
+        Assert.True(DefinitionValidator.Validate(definition).IsValid);
+    }
+
+    /// <summary>内側の枝が待機からのやり直しで自分の Fork へ戻る定義は、読み込みから Engine の検証まで通る。</summary>
+    [Fact]
+    public void Load_InnerBranchRetryingItsFork_PassesEngineValidation()
+    {
+        // Arrange
+        var yaml = """
+            version: 1
+            workflow: {name: InnerRetry}
+            nodes:
+              - {name: start, type: start, next: outer}
+              - {name: outer, type: fork, branches: [fast, prepare]}
+              - {name: fast, type: action, action: noop, next: outerJoin}
+              - {name: prepare, type: action, action: noop, next: inner}
+              - {name: inner, type: fork, branches: [work, review]}
+              - {name: work, type: action, action: noop, next: innerJoin}
+              - {name: review, type: wait, events: {ok: innerJoin, retry: inner}}
+              - {name: innerJoin, type: join, next: outerJoin}
+              - {name: outerJoin, type: join, next: endNode}
+              - {name: endNode, type: end}
+            """;
+
+        // Act
+        var definition = _loader.Load(yaml);
+
+        // Assert
+        Assert.Equal(["fast", "prepare"], definition.States["outerJoin"].Join!.All);
+        Assert.Equal(["work", "review"], definition.States["innerJoin"].Join!.All);
+        Assert.True(DefinitionValidator.Validate(definition).IsValid);
+    }
+
     /// <summary>
     /// 3 段ネストでも各 Join が直近の Fork とだけペアになり、外側 Join が解決できる。
     /// </summary>

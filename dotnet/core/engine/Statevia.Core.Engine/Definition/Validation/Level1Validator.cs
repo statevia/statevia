@@ -8,6 +8,20 @@ namespace Statevia.Core.Engine.Definition.Validation;
 /// </summary>
 public static class Level1Validator
 {
+    /// <summary>定義に書く input の深さの上限（50 段。論理キーの段数と、値に書いた配列・map の段数の合計）。</summary>
+    /// <remarks>
+    /// <para><c>a.b.c: x</c> は 3 段、<c>a.b: [[x]]</c> は 4 段と数える。ドットキーも実行時にはネストしたオブジェクトになり、深すぎると実行の記録を JSON に書けない。</para>
+    /// <para>
+    /// <c>System.Text.Json</c> は既定で 64 段までしか書かない。Checkpoint は input と output を 4〜6 段の中に包み、
+    /// 最も深いのは Engine 単体の Fork の枝の範囲（6 段）なので、どこに置いても保存できるのは 58 段までになる。
+    /// Join の input は枝の名前でさらに 1 段ずつ包み、Fork を入れ子にするとその数だけ増えるので、残りの 8 段をその分に充てる。
+    /// </para>
+    /// <para>YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）と同じ値なので、ドットを使わない input がこの上限で拒否されることは無い。</para>
+    /// <para>パス式で入る値の深さは実行時まで分からないので、ここでは数えない。</para>
+    /// <para>読み込みではなくここで検査する。上限を入れる前に保存した版の実行を、再開・キャンセルできるようにするため。</para>
+    /// </remarks>
+    public const int MaxInputDepth = 50;
+
     /// <summary>ワークフロー定義を検証し、エラー一覧を返します（Structural フェーズのみ）。</summary>
     /// <param name="definition">ワークフロー定義。</param>
     /// <returns>検証結果。</returns>
@@ -20,10 +34,19 @@ public static class Level1Validator
     /// <summary>
     /// 空でない定義に対する状態グラフ検査（名前・遷移・Wait・Join・input/output・終端）。
     /// </summary>
+    /// <remarks>
+    /// 長すぎる名前があれば、それだけを報告して残りの検査をしない。残りのエラーは名前を複製するため。
+    /// </remarks>
     /// <param name="definition">検証対象（状態 1 件以上）。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    internal static void CollectStateGraphErrors(WorkflowDefinition definition, List<string> errors)
+    internal static void CollectStateGraphErrors(WorkflowDefinition definition, BoundedErrorCollection<string> errors)
     {
+        ValidateNameLengths(definition, errors);
+        if (errors.Count > 0)
+        {
+            return;
+        }
+
         var stateNames = new HashSet<string>(definition.States.Keys, StringComparer.OrdinalIgnoreCase);
         var terminalTransitionCount = 0;
 
@@ -31,6 +54,11 @@ public static class Level1Validator
 
         foreach (var (stateName, stateDef) in definition.States)
         {
+            if (errors.IsTruncated)
+            {
+                return;
+            }
+
             ValidateStateName(stateName, errors);
             ValidateActionSegments(stateName, stateDef, errors);
             ValidateActionAndWait(stateName, stateDef, errors);
@@ -49,10 +77,31 @@ public static class Level1Validator
 
     }
 
-    /// <summary>状態名が空でないことを検証する。</summary>
+    /// <summary>状態名と <c>on</c> のキーが <see cref="IdentifierCharset.StateNameMaxLength"/> 文字以内であることを検証する。</summary>
+    /// <param name="definition">検証対象。</param>
+    /// <param name="errors">検出したエラーメッセージの蓄積先。長い名前は先頭だけを載せる。</param>
+    private static void ValidateNameLengths(WorkflowDefinition definition, BoundedErrorCollection<string> errors)
+    {
+        foreach (var (stateName, stateDef) in definition.States)
+        {
+            if (stateName.Length > IdentifierCharset.StateNameMaxLength)
+            {
+                errors.Add(
+                    $"State name '{ErrorMessagePreview.Of(stateName)}' is too long (maximum length is {IdentifierCharset.StateNameMaxLength} characters).");
+            }
+
+            foreach (var fact in (stateDef.On?.Keys ?? []).Where(static fact => fact.Length > IdentifierCharset.StateNameMaxLength))
+            {
+                errors.Add(
+                    $"State '{ErrorMessagePreview.Of(stateName)}' on key '{ErrorMessagePreview.Of(fact)}' is too long (maximum length is {IdentifierCharset.StateNameMaxLength} characters).");
+            }
+        }
+    }
+
+    /// <summary>状態名が空でなく、ASCII 識別子であることを検証する。</summary>
     /// <param name="stateName">検証対象の状態名。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    private static void ValidateStateName(string stateName, List<string> errors)
+    private static void ValidateStateName(string stateName, BoundedErrorCollection<string> errors)
     {
         if (string.IsNullOrWhiteSpace(stateName))
         {
@@ -68,7 +117,7 @@ public static class Level1Validator
     }
 
     /// <summary>module alias が Identifier であることを検証する。</summary>
-    private static void ValidateModuleAliases(WorkflowDefinition definition, List<string> errors)
+    private static void ValidateModuleAliases(WorkflowDefinition definition, BoundedErrorCollection<string> errors)
     {
         if (definition.Modules is null)
             return;
@@ -84,7 +133,7 @@ public static class Level1Validator
     }
 
     /// <summary>action の各ドット区切りセグメントが Identifier であることを検証する。</summary>
-    private static void ValidateActionSegments(string stateName, StateDefinition stateDef, List<string> errors)
+    private static void ValidateActionSegments(string stateName, StateDefinition stateDef, BoundedErrorCollection<string> errors)
     {
         if (string.IsNullOrWhiteSpace(stateDef.Action))
             return;
@@ -104,7 +153,7 @@ public static class Level1Validator
     /// <param name="stateName">検証対象の状態名。</param>
     /// <param name="stateDef">状態定義。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    private static void ValidateActionAndWait(string stateName, StateDefinition stateDef, List<string> errors)
+    private static void ValidateActionAndWait(string stateName, StateDefinition stateDef, BoundedErrorCollection<string> errors)
     {
         if (stateDef.Wait != null && !string.IsNullOrWhiteSpace(stateDef.Action))
         {
@@ -116,7 +165,7 @@ public static class Level1Validator
     /// <param name="stateName">検証対象の状態名。</param>
     /// <param name="stateDef">状態定義。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    private static void ValidateActionAndJoin(string stateName, StateDefinition stateDef, List<string> errors)
+    private static void ValidateActionAndJoin(string stateName, StateDefinition stateDef, BoundedErrorCollection<string> errors)
     {
         if (stateDef.Join != null && !string.IsNullOrWhiteSpace(stateDef.Action))
         {
@@ -134,7 +183,7 @@ public static class Level1Validator
         string stateName,
         StateDefinition stateDef,
         HashSet<string> stateNames,
-        List<string> errors,
+        BoundedErrorCollection<string> errors,
         ref int terminalTransitionCount)
     {
         if (stateDef.On == null)
@@ -168,7 +217,7 @@ public static class Level1Validator
         string transitionPath,
         TransitionDefinition? trans,
         HashSet<string> stateNames,
-        List<string> errors,
+        BoundedErrorCollection<string> errors,
         bool isDefaultTransition,
         ref int terminalTransitionCount)
     {
@@ -219,7 +268,7 @@ public static class Level1Validator
     private static void ValidateTransitionShape(
         string transitionPath,
         TransitionDefinition trans,
-        List<string> errors,
+        BoundedErrorCollection<string> errors,
         bool isDefaultTransition)
     {
         var hasNext = !string.IsNullOrWhiteSpace(trans.Next);
@@ -265,7 +314,7 @@ public static class Level1Validator
         string transitionPath,
         bool usesConditionalForm,
         int linearCount,
-        List<string> errors)
+        BoundedErrorCollection<string> errors)
     {
         if (usesConditionalForm)
         {
@@ -285,7 +334,7 @@ public static class Level1Validator
     private static void ValidateNonDefaultTransitionShape(
         string transitionPath,
         TransitionShapeFlags shape,
-        List<string> errors)
+        BoundedErrorCollection<string> errors)
     {
         if (shape.UsesLinearForm && shape.UsesConditionalForm)
         {
@@ -330,7 +379,7 @@ public static class Level1Validator
         string transitionPath,
         TransitionDefinition trans,
         HashSet<string> stateNames,
-        List<string> errors,
+        BoundedErrorCollection<string> errors,
         ref int terminalTransitionCount)
     {
         if (!string.IsNullOrWhiteSpace(trans.Next))
@@ -379,10 +428,10 @@ public static class Level1Validator
         string transitionPath,
         IReadOnlyList<TransitionCaseDefinition> cases,
         HashSet<string> stateNames,
-        List<string> errors,
+        BoundedErrorCollection<string> errors,
         ref int terminalTransitionCount)
     {
-        for (var i = 0; i < cases.Count; i++)
+        for (var i = 0; i < cases.Count && !errors.IsTruncated; i++)
         {
             var transitionCase = cases[i];
             ValidateCondition(transitionPath, i, transitionCase.When, errors);
@@ -402,7 +451,7 @@ public static class Level1Validator
     /// <param name="next"><c>next</c> で指定された状態名。</param>
     /// <param name="stateNames">定義済み状態名の集合。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    private static void ValidateNextPointer(string stateName, string? next, HashSet<string> stateNames, List<string> errors)
+    private static void ValidateNextPointer(string stateName, string? next, HashSet<string> stateNames, BoundedErrorCollection<string> errors)
     {
         if (next == null)
         {
@@ -429,7 +478,7 @@ public static class Level1Validator
         string transitionPath,
         IReadOnlyList<string> forkStates,
         HashSet<string> stateNames,
-        List<string> errors)
+        BoundedErrorCollection<string> errors)
     {
         foreach (var forkState in forkStates.Where(fs => !stateNames.Contains(fs)))
         {
@@ -446,7 +495,7 @@ public static class Level1Validator
         string transitionPath,
         int caseIndex,
         ConditionExpressionDefinition condition,
-        List<string> errors)
+        BoundedErrorCollection<string> errors)
     {
         var whenPathError = string.IsNullOrWhiteSpace(condition.Path)
             ? $"Transition '{transitionPath}.cases[{caseIndex}]' has invalid when.path: {condition.Path}"
@@ -526,7 +575,7 @@ public static class Level1Validator
     /// <param name="stateDef">状態定義。</param>
     /// <param name="stateNames">定義済み状態名の集合。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    private static void ValidateJoin(StateDefinition stateDef, HashSet<string> stateNames, List<string> errors)
+    private static void ValidateJoin(StateDefinition stateDef, HashSet<string> stateNames, BoundedErrorCollection<string> errors)
     {
         if (stateDef.Join == null)
         {
@@ -543,7 +592,7 @@ public static class Level1Validator
     /// <param name="stateName">検証対象の状態名。</param>
     /// <param name="stateDef">状態定義。</param>
     /// <param name="errors">検出したエラーメッセージの蓄積先。</param>
-    private static void ValidateStateInput(string stateName, StateDefinition stateDef, List<string> errors)
+    private static void ValidateStateInput(string stateName, StateDefinition stateDef, BoundedErrorCollection<string> errors)
     {
         var m = stateDef.Input;
         if (m == null)
@@ -571,12 +620,34 @@ public static class Level1Validator
                 continue;
             }
 
+            if (CountKeySegments(key) + MeasureDepth(valueDef.Literal) > MaxInputDepth)
+            {
+                errors.Add(
+                    $"input key '{ErrorMessagePreview.Of(key)}' is nested too deeply for state '{stateName}' (maximum depth is {MaxInputDepth}, counting dot-separated segments and nested values).");
+            }
+
             if (valueDef.Path != null)
             {
                 ValidateInputPath(stateName, valueDef.Path, key, errors);
             }
         }
     }
+
+    /// <summary>論理キーをドットで区切った段数を数える。</summary>
+    /// <remarks>空の区切りは数えない（<c>a..b</c> は 2 段）。<see cref="StateInputEvaluator"/> が組み立てるネストの段数と一致する。</remarks>
+    private static int CountKeySegments(string key) =>
+        key.Split('.', StringSplitOptions.RemoveEmptyEntries).Length;
+
+    /// <summary>配列と map のネストの段数を数える（スカラーは 0、空の配列と map は 1）。</summary>
+    /// <remarks>再帰の深さは、YAML のネストの上限（<see cref="DefinitionYamlDeserializer.MaxNestingDepth"/>）で抑えられている。</remarks>
+    private static int MeasureDepth(object? value) =>
+        value switch
+        {
+            string => 0,
+            IDictionary map => 1 + map.Values.Cast<object?>().Select(MeasureDepth).DefaultIfEmpty().Max(),
+            IEnumerable sequence => 1 + sequence.Cast<object?>().Select(MeasureDepth).DefaultIfEmpty().Max(),
+            _ => 0
+        };
 
     /// <summary>
     /// input の CallPath / SimpleJsonPath 妥当性を検証する。
@@ -585,7 +656,7 @@ public static class Level1Validator
         string stateName,
         string path,
         string? key,
-        List<string> errors)
+        BoundedErrorCollection<string> errors)
     {
         var validity = ExecutionContextReadPath.Classify(path);
         if (validity is ReadPathValidity.Valid)
@@ -601,7 +672,7 @@ public static class Level1Validator
             : message);
     }
 
-    private static void ValidateStateOutput(string stateName, StateDefinition stateDef, List<string> errors)
+    private static void ValidateStateOutput(string stateName, StateDefinition stateDef, BoundedErrorCollection<string> errors)
     {
         var output = stateDef.Output;
         if (output is null)
@@ -644,6 +715,15 @@ public static class Level1Validator
 
             errors.Add(
                 $"output must be under $.{ExecutionContextKeys.Vars} for state '{stateName}': {output}");
+            return;
+        }
+
+        // 代入先のパスだけで深さの上限を超える定義は、実行すると必ず失敗する。
+        if (RecordedValueDepth.GetVarsPathDepth(output) > RecordedValueDepth.MaxDepth)
+        {
+            errors.Add(
+                $"output path is nested too deeply for state '{stateName}' " +
+                $"(maximum depth is {RecordedValueDepth.MaxDepth} segments under $.{ExecutionContextKeys.Vars})");
         }
     }
 
