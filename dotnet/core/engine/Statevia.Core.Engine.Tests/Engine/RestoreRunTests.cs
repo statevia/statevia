@@ -1,6 +1,5 @@
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
-using Statevia.Core.Engine.Engine;
 using Statevia.Core.Engine.Execution;
 using Xunit;
 
@@ -385,29 +384,29 @@ public sealed class RestoreRunTests
         TaskCompletionSource started,
         TaskCompletionSource release,
         bool cooperative = true) => new()
-    {
-        Name = "Slow",
-        Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Slow"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
+            Name = "Slow",
+            Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Completed"] = new TransitionTarget { End = true },
+                ["Slow"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Completed"] = new TransitionTarget { End = true },
+                },
             },
-        },
-        ForkTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
-        JoinTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
-        WaitEventRouteTable = new Dictionary<string, IReadOnlyDictionary<string, WaitEventRouteDefinition>>(StringComparer.OrdinalIgnoreCase),
-        InitialState = "Slow",
-        StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Slow"] = new DefaultStateExecutor(async (_, _, ct) =>
+            ForkTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
+            JoinTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
+            WaitEventRouteTable = new Dictionary<string, IReadOnlyDictionary<string, WaitEventRouteDefinition>>(StringComparer.OrdinalIgnoreCase),
+            InitialState = "Slow",
+            StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
             {
-                started.TrySetResult();
-                await (cooperative ? release.Task.WaitAsync(ct) : release.Task);
-                return null;
+                ["Slow"] = new DefaultStateExecutor(async (_, _, ct) =>
+                {
+                    started.TrySetResult();
+                    await (cooperative ? release.Task.WaitAsync(ct) : release.Task);
+                    return null;
+                }),
             }),
-        }),
-    };
+        };
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
     {

@@ -561,7 +561,8 @@ public sealed class ExecutionEngineInProcessForkJoinTests
                 {
                     _ = engine.ExportCheckpoint(checkpoint.ExecutionId);
                     try { read.Set(); } catch (ObjectDisposedException) { /* 期限切れの後 */ }
-                }) { IsBackground = true };
+                })
+                { IsBackground = true };
                 reader.Start();
                 readsWhileAccepting.Enqueue(read.Wait(TimeSpan.FromSeconds(2)));
             }
