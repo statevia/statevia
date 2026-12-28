@@ -68,7 +68,7 @@ internal sealed class ForkJoinMatcher
         _suppliedJoins = nodes.Select(_ => NewJoinSet()).ToArray();
         _joinsFedByFork = new ulong[]?[nodes.Count];
         _exitsByJoin = new ulong[]?[_joinNodes.Length];
-        foreach (var component in ComponentsFromInnermost())
+        foreach (var component in new ComponentFinder(nodes, _targets).FindFromInnermost())
         {
             ResolveComponent(component);
         }
@@ -182,93 +182,6 @@ internal sealed class ForkJoinMatcher
         return exits;
     }
 
-    /// <summary>
-    /// Join を通らずに互いに行き来できるノードを組にまとめ、後続と枝の組が先に来る順で返す。Join は含めない。
-    /// </summary>
-    /// <remarks>
-    /// Tarjan の強連結成分分解。入れ子の深さは定義の大きさまで伸びるので、再帰せずに自前のスタックでたどる。
-    /// </remarks>
-    private List<List<int>> ComponentsFromInnermost()
-    {
-        var components = new List<List<int>>();
-        var order = new int[_nodes.Count];
-        Array.Fill(order, NotFound);
-        var lowest = new int[_nodes.Count];
-        var nextTarget = new int[_nodes.Count];
-        var isOpen = new bool[_nodes.Count];
-        var open = new Stack<int>();
-        var path = new Stack<int>();
-        var visitedCount = 0;
-
-        void Enter(int node)
-        {
-            order[node] = lowest[node] = visitedCount++;
-            isOpen[node] = true;
-            open.Push(node);
-            path.Push(node);
-        }
-
-        for (var root = 0; root < _nodes.Count; root++)
-        {
-            if (_nodes[root].IsJoin || order[root] != NotFound)
-            {
-                continue;
-            }
-
-            Enter(root);
-            while (path.TryPeek(out var node))
-            {
-                if (nextTarget[node] < _targets[node].Length)
-                {
-                    var target = _targets[node][nextTarget[node]++];
-                    if (_nodes[target].IsJoin)
-                    {
-                        continue;
-                    }
-
-                    if (order[target] == NotFound)
-                    {
-                        Enter(target);
-                    }
-                    else if (isOpen[target])
-                    {
-                        lowest[node] = Math.Min(lowest[node], order[target]);
-                    }
-
-                    continue;
-                }
-
-                path.Pop();
-                if (path.TryPeek(out var parent))
-                {
-                    lowest[parent] = Math.Min(lowest[parent], lowest[node]);
-                }
-
-                if (lowest[node] == order[node])
-                {
-                    components.Add(CloseComponent(node, open, isOpen));
-                }
-            }
-        }
-
-        return components;
-    }
-
-    private static List<int> CloseComponent(int first, Stack<int> open, bool[] isOpen)
-    {
-        var component = new List<int>();
-        int member;
-        do
-        {
-            member = open.Pop();
-            isOpen[member] = false;
-            component.Add(member);
-        }
-        while (member != first);
-
-        return component;
-    }
-
     private int IndexOf(string name) => _indexByName.GetValueOrDefault(name, NotFound);
 
     private ulong[] NewJoinSet() => new ulong[(_joinNodes.Length + BitsPerWord - 1) / BitsPerWord];
@@ -310,6 +223,116 @@ internal sealed class ForkJoinMatcher
         for (var word = 0; word < target.Length; word++)
         {
             target[word] &= other[word];
+        }
+    }
+
+    /// <summary>Join を通らずに互いに行き来できるノードを組にまとめる。</summary>
+    /// <remarks>
+    /// Tarjan の強連結成分分解。入れ子の深さは定義の大きさまで伸びるので、再帰せずに自前のスタックでたどる。
+    /// </remarks>
+    private sealed class ComponentFinder
+    {
+        private readonly IReadOnlyList<JoinSupplyNode> _nodes;
+        private readonly int[][] _targets;
+        private readonly List<List<int>> _components = [];
+
+        /// <summary>ノードに入った順番。まだ入っていなければ <see cref="NotFound"/>。</summary>
+        private readonly int[] _order;
+
+        /// <summary>ノードから戻れる、組の決まっていないノードのうち、最も先に入ったものの順番。</summary>
+        private readonly int[] _lowest;
+        private readonly int[] _nextTarget;
+        private readonly bool[] _isOpen;
+
+        /// <summary>入ったが、まだ組の決まっていないノード。</summary>
+        private readonly Stack<int> _open = new();
+
+        /// <summary>始点から今のノードまでの経路。</summary>
+        private readonly Stack<int> _path = new();
+        private int _enteredCount;
+
+        public ComponentFinder(IReadOnlyList<JoinSupplyNode> nodes, int[][] targets)
+        {
+            _nodes = nodes;
+            _targets = targets;
+            _order = new int[nodes.Count];
+            Array.Fill(_order, NotFound);
+            _lowest = new int[nodes.Count];
+            _nextTarget = new int[nodes.Count];
+            _isOpen = new bool[nodes.Count];
+        }
+
+        /// <summary>後続と枝の組が先に来る順で、すべての組を返す。Join は含めない。</summary>
+        public List<List<int>> FindFromInnermost()
+        {
+            for (var root = 0; root < _nodes.Count; root++)
+            {
+                EnterIfNew(root);
+                while (_path.TryPeek(out var node))
+                {
+                    if (_nextTarget[node] < _targets[node].Length)
+                    {
+                        Follow(node, _targets[node][_nextTarget[node]++]);
+                    }
+                    else
+                    {
+                        Leave(node);
+                    }
+                }
+            }
+
+            return _components;
+        }
+
+        private bool EnterIfNew(int node)
+        {
+            if (_nodes[node].IsJoin || _order[node] != NotFound)
+            {
+                return false;
+            }
+
+            _order[node] = _lowest[node] = _enteredCount++;
+            _isOpen[node] = true;
+            _open.Push(node);
+            _path.Push(node);
+            return true;
+        }
+
+        private void Follow(int node, int target)
+        {
+            if (!EnterIfNew(target) && _isOpen[target])
+            {
+                _lowest[node] = Math.Min(_lowest[node], _order[target]);
+            }
+        }
+
+        private void Leave(int node)
+        {
+            _path.Pop();
+            if (_path.TryPeek(out var parent))
+            {
+                _lowest[parent] = Math.Min(_lowest[parent], _lowest[node]);
+            }
+
+            if (_lowest[node] == _order[node])
+            {
+                CloseComponent(node);
+            }
+        }
+
+        private void CloseComponent(int first)
+        {
+            var component = new List<int>();
+            int member;
+            do
+            {
+                member = _open.Pop();
+                _isOpen[member] = false;
+                component.Add(member);
+            }
+            while (member != first);
+
+            _components.Add(component);
         }
     }
 }
