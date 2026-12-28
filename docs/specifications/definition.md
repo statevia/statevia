@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.26 |
-| 更新日 | 2026-12-27 |
+| Version | 1.5.27 |
+| 更新日 | 2026-12-28 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
 ---
@@ -30,6 +30,8 @@
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.27（2026-12-28）**: Nodes 形式の Join と Fork の対応を、枝とノードを書いた順序に依存しない判定にする。これまでは 3 段以上の入れ子で内側の Fork を枝の先頭に書くと、正しい定義でも「対応する Fork が無い」と拒否することがあった。あわせて、サイズの上限内の定義で API の CPU を使い切れるのを防ぐ。これまで検証を通っていた定義の `join.all` は変わらない（§2.2）。
 
 **Version 1.5.26（2026-12-27）**: `output` のパスを、`$.vars` の下で 58 段までにする。超えるパスは、実行すると必ず記録に残せずに失敗するため（§1.6「`output` フィールド」）。Join の `input` 写像は使わないと明記し、評価していた Engine 単体を合わせた（§1.4）。
 
@@ -715,7 +717,7 @@ Action の `input` では、引用符の無い整数・真偽値・小数を Sta
 - **wait**: Signal 正本は **`events`**（イベント名 → 次ノード名）。Subscribe 正本は **`subscribe`**（`topic` / 任意 `key` / `next` の配列）。同時指定不可。単一イベントの旧形式 `event` + `next` も受理し、Loader が `events` へ正規化する。`timeout`（ISO 8601 duration）は現行変換では未使用。
 - **fork**: `branches` に並列ブランチのノード名の配列。
 - **join**: すべてのブランチの完了を待ち、`next` へ進む。
-  - Join と Fork の対応: 各枝先頭が当該 Join を**供給**する一意の Fork を選ぶ。供給は **1 経路**で足り、次を含む。(1) 枝の `next` が直接 Join。(2) `wait.events` / `wait.subscribe[].next` または `edges` を辿って Join に着く。(3) 枝先頭または枝内の内側 Fork で、その内側 Join の出口が当該 Join に到達する（ネスト。出口が他 Join のときは、その Join とペアの Fork が一段外側への供給を担う。3 段以上も各段が直近のペアだけを見る）。`error` は供給に数えない。`Join.all` は外側 Fork の枝先頭集合になる。例: [`docs/samples/ui-nested-fork.yaml`](../samples/ui-nested-fork.yaml)。Fork 再到達（循環）の例: [`docs/samples/ui-cyclic-fork.yaml`](../samples/ui-cyclic-fork.yaml)。
+  - Join と Fork の対応: 各枝先頭が当該 Join を**供給**する一意の Fork を選ぶ。供給は **1 経路**で足り、次を含む。(1) 枝の `next` が直接 Join。(2) `wait.events` / `wait.subscribe[].next` または `edges` を辿って Join に着く。(3) 枝先頭または枝内の内側 Fork で、その内側 Join の出口が当該 Join に到達する（ネスト。出口が他 Join のときは、その Join とペアの Fork が一段外側への供給を担う。3 段以上も各段が直近のペアだけを見る）。判定は枝とノードを書いた順序に依存しない。内側の Fork が供給するのは、対応する Join が 1 つに決まるときだけ。枝が Join を通らずに自分の Fork へ戻る経路は、その Fork の供給に数えない。Join を通らずに互いに行き来する複数の Fork は、内側の Fork として供給に数えない。`error` は供給に数えない。`Join.all` は外側 Fork の枝先頭集合になる。例: [`docs/samples/ui-nested-fork.yaml`](../samples/ui-nested-fork.yaml)。Fork 再到達（循環）の例: [`docs/samples/ui-cyclic-fork.yaml`](../samples/ui-cyclic-fork.yaml)。
   - 枝 Body は互いに素。Join 前の兄弟 `$.states…` 参照、領域外への出入（`wait.events` / `wait.subscribe[].next` の一部が領域外を含む場合を含む）は拒否する。`error` は枝内または当該 Join へ戻す（領域外へ出してはならない）。
 
 ### 2.3 例（Nodes 形式・抜粋）
@@ -919,7 +921,7 @@ Nodes 形式は、実行前に **states 形式の CompiledWorkflowDefinition に
 - 禁止パターン（他枝 `$.states`、領域外 `wait.events` / `wait.subscribe[].next`）
 - フェーズ内は **Weight 昇順**に、上限の件数まで集める
 
-Nodes 形式は変換後の states に対して同じ検証を適用する。Loader の Join 照合も同じ供給定義（`JoinSupply`）を使う。
+Nodes 形式は変換後の states に対して同じ検証を適用する。Loader の Join 照合（`ForkJoinMatcher`）も同じ供給定義に従う。
 
 ---
 
