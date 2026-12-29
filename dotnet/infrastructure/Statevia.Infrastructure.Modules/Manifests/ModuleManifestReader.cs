@@ -30,11 +30,19 @@ public static class ModuleManifestReader
     private const string VersionRule = "Use 'major.minor.patch' with an optional '-prerelease'. Build metadata is not allowed.";
     private const string TypeNameRule = "Use a namespace-qualified type name without type arguments (up to 512 characters).";
 
-    private static readonly string[] RootKeys = ["moduleId", "name", "version", "execution", "actions"];
-    private static readonly string[] ModuleExecutionKeys = ["runtime", "resources", "deliveryPolicy"];
-    private static readonly string[] ActionKeys = ["actionId", "execution", "publication"];
-    private static readonly string[] ActionExecutionKeys = ["runtime", "entrypoint", "resources", "deliveryPolicy"];
-    private static readonly string[] EntrypointKeys = ["assembly", "type"];
+    // 複数の箇所で使うキーの名前。
+    private const string ExecutionKey = "execution";
+    private const string RuntimeKey = "runtime";
+    private const string ActionIdKey = "actionId";
+    private const string AssemblyKey = "assembly";
+    private const string ActionsKey = "actions";
+    private const string DeliveryPolicyKey = "deliveryPolicy";
+
+    private static readonly string[] RootKeys = ["moduleId", "name", "version", ExecutionKey, ActionsKey];
+    private static readonly string[] ModuleExecutionKeys = [RuntimeKey, "resources", DeliveryPolicyKey];
+    private static readonly string[] ActionKeys = [ActionIdKey, ExecutionKey, "publication"];
+    private static readonly string[] ActionExecutionKeys = [RuntimeKey, "entrypoint", "resources", DeliveryPolicyKey];
+    private static readonly string[] EntrypointKeys = [AssemblyKey, "type"];
     private static readonly string[] ResourceKeys = ["cpu", "memoryMiB", "timeoutSeconds"];
 
     /// <summary>UTF-8 のファイルの先頭に付くことのある BOM。YAML の本文には含めない。</summary>
@@ -110,7 +118,7 @@ public static class ModuleManifestReader
         var moduleId = ReadRequiredText(root, "moduleId", ManifestTextRules.IsIdentifier, IdentifierRule, violations);
         var name = ReadRequiredText(root, "name", ManifestTextRules.IsDisplayText, DisplayTextRule, violations);
         var version = ReadRequiredText(root, "version", ManifestTextRules.IsVersion, VersionRule, violations);
-        var defaults = root.GetMap("execution", ModuleExecutionKeys) is { } execution
+        var defaults = root.GetMap(ExecutionKey, ModuleExecutionKeys) is { } execution
             ? ReadExecution(execution, violations)
             : ExecutionValues.Empty;
         var actions = ReadActionMaps(root, violations)
@@ -133,14 +141,13 @@ public static class ModuleManifestReader
 
     private static List<ManifestMap> ReadActionMaps(ManifestMap root, ManifestViolationCollection violations)
     {
-        const string actionsKey = "actions";
         var violationCount = violations.Count;
-        var items = root.GetList(actionsKey) ?? [];
+        var items = root.GetList(ActionsKey) ?? [];
         if (items.Count == 0 && violations.Count == violationCount)
         {
             violations.Add(new(
                 ModuleManifestViolationReason.MissingValue,
-                actionsKey,
+                ActionsKey,
                 "At least one action is required."));
         }
 
@@ -148,13 +155,13 @@ public static class ModuleManifestReader
         {
             violations.Add(new(
                 ModuleManifestViolationReason.InvalidValue,
-                actionsKey,
+                ActionsKey,
                 $"A module can declare up to {MaxActionCount} actions."));
             return [];
         }
 
         return items
-            .Select((item, index) => ManifestMap.Create(item, $"{actionsKey}[{index}]", violations, ActionKeys))
+            .Select((item, index) => ManifestMap.Create(item, $"{ActionsKey}[{index}]", violations, ActionKeys))
             .OfType<ManifestMap>()
             .ToList();
     }
@@ -171,7 +178,7 @@ public static class ModuleManifestReader
         {
             violations.Add(new(
                 ModuleManifestViolationReason.DuplicateActionId,
-                ManifestLocation.Append(action.Location, "actionId"),
+                ManifestLocation.Append(action.Location, ActionIdKey),
                 "The same actionId appears more than once."));
         }
     }
@@ -184,12 +191,12 @@ public static class ModuleManifestReader
         ManifestViolationCollection moduleViolations)
     {
         var actionViolations = new ManifestViolationCollection();
-        var actionId = ReadRequiredText(action, "actionId", ManifestTextRules.IsIdentifier, IdentifierRule, actionViolations);
+        var actionId = ReadRequiredText(action, ActionIdKey, ManifestTextRules.IsIdentifier, IdentifierRule, actionViolations);
         if (actionId is not null && moduleId is not null && !IsInModuleNamespace(actionId, moduleId))
         {
             actionViolations.Add(new(
                 ModuleManifestViolationReason.NamespaceMismatch,
-                action.LocationOf("actionId"),
+                action.LocationOf(ActionIdKey),
                 "actionId must have the form '{moduleId}.{actionName}'."));
         }
 
@@ -214,8 +221,7 @@ public static class ModuleManifestReader
         ManifestViolationCollection moduleViolations,
         ManifestViolationCollection actionViolations)
     {
-        const string executionKey = "execution";
-        var execution = action.GetMap(executionKey, ActionExecutionKeys);
+        var execution = action.GetMap(ExecutionKey, ActionExecutionKeys);
         var values = execution is null ? defaults : ReadExecution(execution, moduleViolations).WithDefaults(defaults);
         var entrypointMap = execution?.GetMap("entrypoint", EntrypointKeys);
 
@@ -225,8 +231,8 @@ public static class ModuleManifestReader
             ? null
             : ReadRequiredText(entrypointMap, "type", ManifestTextRules.IsTypeName, TypeNameRule, actionViolations);
 
-        var executionLocation = action.LocationOf(executionKey);
-        if (!IsSupportedRuntime(values.Runtime, ManifestLocation.Append(executionLocation, "runtime"), actionViolations))
+        var executionLocation = action.LocationOf(ExecutionKey);
+        if (!IsSupportedRuntime(values.Runtime, ManifestLocation.Append(executionLocation, RuntimeKey), actionViolations))
         {
             return null;
         }
@@ -242,7 +248,7 @@ public static class ModuleManifestReader
 
         if (string.IsNullOrWhiteSpace(assembly))
         {
-            entrypointMap.ReportMissing("assembly", actionViolations);
+            entrypointMap.ReportMissing(AssemblyKey, actionViolations);
         }
 
         return string.IsNullOrWhiteSpace(assembly) || type is null
@@ -276,12 +282,12 @@ public static class ModuleManifestReader
 
     private static string? ReadAssemblyPath(ManifestMap entrypoint, ManifestViolationCollection moduleViolations)
     {
-        var assembly = entrypoint.GetString("assembly");
+        var assembly = entrypoint.GetString(AssemblyKey);
         if (!string.IsNullOrWhiteSpace(assembly) && !ModuleRelativePath.IsValid(assembly))
         {
             moduleViolations.Add(new(
                 ModuleManifestViolationReason.PathOutsideModule,
-                entrypoint.LocationOf("assembly"),
+                entrypoint.LocationOf(AssemblyKey),
                 "assembly must be a relative path inside the module directory, separated by '/'."));
         }
 
@@ -290,7 +296,7 @@ public static class ModuleManifestReader
 
     private static ExecutionValues ReadExecution(ManifestMap execution, ManifestViolationCollection moduleViolations) =>
         new(
-            execution.GetString("runtime"),
+            execution.GetString(RuntimeKey),
             execution.GetMap("resources", ResourceKeys) is { } resources
                 ? new ActionResourceRecommendation(
                     resources.GetPositiveNumber("cpu"),
@@ -303,8 +309,7 @@ public static class ModuleManifestReader
         ManifestMap execution,
         ManifestViolationCollection moduleViolations)
     {
-        const string deliveryPolicyKey = "deliveryPolicy";
-        switch (execution.GetString(deliveryPolicyKey))
+        switch (execution.GetString(DeliveryPolicyKey))
         {
             case null:
                 return null;
@@ -315,7 +320,7 @@ public static class ModuleManifestReader
             default:
                 moduleViolations.Add(new(
                     ModuleManifestViolationReason.InvalidValue,
-                    execution.LocationOf(deliveryPolicyKey),
+                    execution.LocationOf(DeliveryPolicyKey),
                     "Expected 'redeliver' or 'no-redeliver'."));
                 return null;
         }
