@@ -64,6 +64,10 @@
       <TestActionModuleCopy Include="$(TestActionModuleOutput)*.dll" />
     </ItemGroup>
     <Copy SourceFiles="@(TestActionModuleCopy)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="$(MSBuildThisFileDirectory)..\..\..\tests\Fixtures\ActionModules\TestActionModule\module.yaml"
+      DestinationFiles="$(OutputPath)TestActionModule.module.yaml"
+      SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

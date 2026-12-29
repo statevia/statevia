@@ -1,0 +1,16 @@
+# 起動口の型に公開のコンストラクタが無い Manifest。登録できる Action は無い。
+moduleId: private.ctor
+name: Private Ctor Module
+version: "1.0.0"
+execution:
+  runtime: dotnet
+actions:
+  - actionId: private.ctor.action
+    execution:
+      entrypoint:
+        assembly: private.ctor.dll
+        type: Statevia.Tests.Fixtures.ActionModules.PrivateCtorActionModule.PrivateCtorState
+    publication:
+      displayName: Private constructor
+      inputSchema: { type: object }
+      outputSchema: { type: object }

@@ -34,8 +34,14 @@
       <ActionHostFixtureCopy Include="$(TestActionModuleOutput)*.dll" />
       <ActionHostFixtureCopy Include="$(MalformedActionModuleOutput)*.dll" />
       <ActionHostFixtureCopy Include="$(PrivateCtorActionModuleOutput)*.dll" />
+      <!-- 出力先が 1 つなので、module.yaml は Module ごとの名前で置く。 -->
+      <ActionHostFixtureManifest Include="TestActionModule;MalformedActionModule;PrivateCtorActionModule" />
     </ItemGroup>
     <Copy SourceFiles="@(ActionHostFixtureCopy)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="$(MSBuildThisFileDirectory)..\..\..\tests\Fixtures\ActionModules\%(ActionHostFixtureManifest.Identity)\module.yaml"
+      DestinationFiles="$(OutputPath)%(ActionHostFixtureManifest.Identity).module.yaml"
+      SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

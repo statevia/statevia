@@ -25,6 +25,10 @@
       SourceFiles="$(TargetPath)"
       DestinationFiles="$(DefaultTenantModulesDir)$(ReferenceModuleId).dll"
       SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="$(MSBuildThisFileDirectory)module.yaml"
+      DestinationFolder="$(DefaultTenantModulesDir)"
+      SkipUnchangedFiles="true" />
   </Target>
 
 </Project>
