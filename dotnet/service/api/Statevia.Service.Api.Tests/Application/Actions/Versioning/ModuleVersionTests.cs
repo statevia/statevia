@@ -1,5 +1,4 @@
 using Statevia.Core.Actions.Abstractions.Catalog;
-using Statevia.Service.Api.Application.Actions.Versioning;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Versioning;
 

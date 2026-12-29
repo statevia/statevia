@@ -1,5 +1,4 @@
 using Statevia.Core.Actions.Abstractions.Catalog;
-using Statevia.Core.Actions.Abstractions.Publication;
 using Statevia.Core.Engine.Abstractions;
 using System.Text;
 
