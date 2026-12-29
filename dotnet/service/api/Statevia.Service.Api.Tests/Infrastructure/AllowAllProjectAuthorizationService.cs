@@ -20,6 +20,15 @@ internal sealed class AllowAllProjectAuthorizationService : IProjectAuthorizatio
         EnsureCanReadAsync(uow, tenantId, projectId, ct);
 
     /// <inheritdoc />
+    public Task EnsureCanExecuteForPrincipalAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        Guid principalId,
+        Guid projectId,
+        CancellationToken ct) =>
+        EnsureCanExecuteAsync(uow, tenantId, projectId, ct);
+
+    /// <inheritdoc />
     public Task EnsureCanPublishAsync(
         ICoreUnitOfWork uow,
         Guid tenantId,

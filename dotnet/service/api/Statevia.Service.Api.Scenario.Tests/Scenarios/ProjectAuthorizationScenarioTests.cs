@@ -22,6 +22,7 @@ namespace Statevia.Service.Api.Scenario.Tests.Scenarios;
 ///   <item>Executor でも実行リソース許可の外なら、イベント送信は 403 <c>RESOURCE_GRANT_DENIED</c> で待機は残る</item>
 ///   <item>集合配送は呼び出し元が所属する Project の待機だけを再開し、所属しない Project の待機は待機のまま（どちらも 204）</item>
 ///   <item>集合配送の候補に、所属しない Project の実行の topic / key は出ない</item>
+///   <item><c>workflow.invoke</c> の子は、親の開始者が子の定義の Project で Executor なら開始し、Reader なら開始しない</item>
 /// </list>
 /// </remarks>
 [Trait("Category", "Scenario")]
@@ -355,6 +356,107 @@ public sealed class ProjectAuthorizationScenarioTests : ScenarioTestBase
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         await ScenarioHttpClient.AssertErrorCodeAsync(response, "PROJECT_ACCESS_DENIED");
     }
+
+    /// <summary>親の開始者が子の定義の Project で Executor なら、Worker が子を開始し、親は <c>WaitChild</c> で待つ。</summary>
+    [SkippableFact]
+    public async Task InvokeChildWorkflow_WhenStarterIsExecutorOfChildProject_StartsChild()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var parent = await CreateNestedDefinitionsAsync(ProjectAccessRole.Executor);
+        using var starterClient = parent.StarterClient;
+        using var childOwnerClient = parent.ChildOwnerClient;
+
+        // Act
+        var executionId = await StartNestedParentAsync(parent);
+
+        // Assert
+        var observed = await ExecutionSettleProbe.WaitUntilAsync(
+            starterClient,
+            executionId,
+            snapshot => snapshot.Waits.Count == 1 || snapshot.Status != "ACTIVE",
+            "親が待機するか終端になる");
+        Assert.Equal("WaitChild", Assert.Single(observed.Waits).NodeName);
+        Assert.Equal(1, await CountExecutionsAsync(childOwnerClient));
+    }
+
+    /// <summary>親の開始者が子の定義の Project で Reader のみなら、子は開始せず、親は失敗の遷移へ進む。</summary>
+    [SkippableFact]
+    public async Task InvokeChildWorkflow_WhenStarterIsReaderOfChildProject_DoesNotStartChild()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var parent = await CreateNestedDefinitionsAsync(ProjectAccessRole.Reader);
+        using var starterClient = parent.StarterClient;
+        using var childOwnerClient = parent.ChildOwnerClient;
+
+        // Act
+        var executionId = await StartNestedParentAsync(parent);
+
+        // Assert
+        var observed = await ExecutionSettleProbe.WaitUntilAsync(
+            starterClient,
+            executionId,
+            snapshot => snapshot.Waits.Count == 1 || snapshot.Status != "ACTIVE",
+            "親が待機するか終端になる");
+        Assert.Contains(observed.Nodes, node => node.NodeName == "StartFailed");
+        Assert.Equal(0, await CountExecutionsAsync(childOwnerClient));
+    }
+
+    /// <summary>親と子の定義を別々の Project に作り、親の Project では Executor の開始者を用意する。</summary>
+    /// <param name="childProjectRole">子の定義の Project での、開始者のロール。</param>
+    /// <returns>親子の定義と、開始者・子のオーナーのクライアント。</returns>
+    private async Task<NestedDefinitions> CreateNestedDefinitionsAsync(ProjectAccessRole childProjectRole)
+    {
+        var parentSuffix = Guid.NewGuid().ToString("N")[..8];
+        var childSuffix = Guid.NewGuid().ToString("N")[..8];
+        var (parentProjectId, parentDefinitionId) = await CreateOwnedDefinitionAsync(
+            parentSuffix, WorkflowYamlFixtures.InvokeChildWorkflow, separateProject: true);
+        var (childProjectId, childDefinitionId) = await CreateOwnedDefinitionAsync(
+            childSuffix, WorkflowYamlFixtures.LinearNoopWorkflow, separateProject: true);
+        var starterUsername = $"starter-{parentSuffix}";
+        var starterPrincipalId = await _seeder.SeedUserAsync(
+            starterUsername,
+            "Password1!",
+            isTenantAdmin: false,
+            permissionKeys: [WellKnownPermissionKeys.ExecutionsRead, WellKnownPermissionKeys.ExecutionsWrite]);
+        await _seeder.GrantProjectRoleAsync(parentProjectId, starterPrincipalId, ProjectAccessRole.Executor);
+        await _seeder.GrantProjectRoleAsync(childProjectId, starterPrincipalId, childProjectRole);
+        var starterLogin = await _http.LoginAsync("default", starterUsername, "Password1!");
+        var childOwnerLogin = await _http.LoginAsync("default", $"owner-{childSuffix}", "Password1!");
+        return new NestedDefinitions(
+            parentDefinitionId,
+            childDefinitionId,
+            _http.CreateAuthenticatedClient(starterLogin.AccessToken, "default"),
+            _http.CreateAuthenticatedClient(childOwnerLogin.AccessToken, "default"));
+    }
+
+    /// <summary>開始者が親を開始し、親の実行の表示 ID を返す。</summary>
+    private static async Task<string> StartNestedParentAsync(NestedDefinitions nested)
+    {
+        var response = await nested.StarterClient.PostAsJsonAsync("/v1/executions", new
+        {
+            definitionId = nested.ParentDefinitionId,
+            input = new { childDefinitionId = nested.ChildDefinitionId }
+        });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var execution = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return execution.GetProperty("displayId").GetString()!;
+    }
+
+    /// <summary>クライアントから見える実行の件数を返す。</summary>
+    private static async Task<int> CountExecutionsAsync(HttpClient client)
+    {
+        var body = await client.GetFromJsonAsync<JsonElement>("/v1/executions?limit=10&offset=0");
+        return body.GetProperty("totalCount").GetInt32();
+    }
+
+    /// <summary><see cref="CreateNestedDefinitionsAsync"/> の結果。</summary>
+    private sealed record NestedDefinitions(
+        string ParentDefinitionId,
+        string ChildDefinitionId,
+        HttpClient StarterClient,
+        HttpClient ChildOwnerClient);
 
     /// <summary>オーナー（Project admin）が定義を作って Start し、Project と実行の表示 ID を返す。</summary>
     /// <remarks>定義は <paramref name="yamlFactory"/> で作る。省略時は <see cref="WorkflowYamlFixtures.WaitWorkflow"/>。</remarks>

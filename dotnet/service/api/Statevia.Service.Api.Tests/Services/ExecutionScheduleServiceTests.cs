@@ -1041,7 +1041,8 @@ public sealed partial class ExecutionScheduleServiceTests
                 resourceGrants ?? new EmptyPrincipalResourceGrantStore(),
                 accessor,
                 principalAccess),
-            accessor);
+            accessor,
+            principalAccess);
 
         var transactionExecutor = new TestCoreTransactionExecutor(uowFactory);
         return new ExecutionScheduleService(

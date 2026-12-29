@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.27 |
-| 更新日 | 2026-12-28 |
+| Version | 1.5.28 |
+| 更新日 | 2026-12-29 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
 ---
@@ -30,6 +30,8 @@
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.28（2026-12-29）**: `workflow.invoke` の子の開始は、親の実行の開始者が有効で、子の定義の Project に executor 以上で所属し、実行リソース許可に入るときだけ通す。実行リソース許可は、これまでは見ない決まりだった。実装が Worker のテナント文脈の Principal（常に無い）で判定し、子の開始がいつも失敗していたのを直した。
 
 **Version 1.5.27（2026-12-28）**: Nodes 形式の Join と Fork の対応を、枝とノードを書いた順序に依存しない判定にする。これまでは 3 段以上の入れ子で内側の Fork を枝の先頭に書くと、正しい定義でも「対応する Fork が無い」と拒否することがあった。あわせて、サイズの上限内の定義で API の CPU を使い切れるのを防ぐ。これまで検証を通っていた定義の `join.all` は変わらない（§2.2）。
 
@@ -274,6 +276,7 @@ signal は Wait を再開できなかったため退役した。
 - **制約**:
   - 現在テナント内の定義・実行に限定
   - 子開始は HTTP `POST /v1/executions` と同じ Live Principal 経路を使わない。親実行（Action を実行中の `executions` 行。Hosted Fork 枝ならその枝）の `security_snapshot_json` を継承し、子定義の project 文脈だけ再評価する
+  - 子を開始できるのは、親実行の開始者（継承した snapshot の `startedByPrincipalId`）が、いま有効で、子定義の Project に executor 以上で所属し、実行リソース許可に入るとき。親を通して、開始者が直接は開始できない定義を開始させないため。開始者の permission key は、いまの値では見直さない（`event.publish` と同じ）。満たさなければ子を作らず、ノードは事実 `Failed` になる
   - 開始は常に非同期。親 Action は子の終端を待たず、開始直後の `{ workflowId, displayId, status }` を返す。子終端は親 wait を自動再開しない（Hosted Fork の `statevia.event.child.completed` とは別）。**子→親を再開する専用 Action（`execution.resume` 等）は無い。** Signal モード（`wait.events`）の正本は人手 / HTTP Resume。Subscribe モードなら既存の topic / key 発行で進められるが、公式の親子契約ではなく、一致購読が複数なら 1:N になり得る（抑止は作者の key 設計）
   - 子 `definitionId` が、実行中の定義または祖先定義の UUID と一致する場合は開始しない（実行時判定。定義保存では検証しない）
 

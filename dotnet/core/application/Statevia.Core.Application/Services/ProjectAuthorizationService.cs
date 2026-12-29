@@ -50,6 +50,22 @@ internal sealed class ProjectAuthorizationService : IProjectAuthorizationService
             ct);
 
     /// <inheritdoc />
+    public Task EnsureCanExecuteForPrincipalAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        Guid principalId,
+        Guid projectId,
+        CancellationToken ct) =>
+        EnsureMinimumRoleForPrincipalAsync(
+            uow,
+            tenantId,
+            principalId,
+            projectId,
+            ProjectAccessRole.Executor,
+            forbiddenWhenBelowMinimum: true,
+            ct);
+
+    /// <inheritdoc />
     public Task EnsureCanPublishAsync(
         ICoreUnitOfWork uow,
         Guid tenantId,
@@ -117,6 +133,26 @@ internal sealed class ProjectAuthorizationService : IProjectAuthorizationService
         if (_tenantContext.PrincipalId is not { } principalId)
             throw new UnauthorizedException("Authentication required.", ApiErrorCodes.Unauthorized);
 
+        await EnsureMinimumRoleForPrincipalAsync(
+                uow,
+                tenantId,
+                principalId,
+                projectId,
+                minimumRole,
+                forbiddenWhenBelowMinimum,
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task EnsureMinimumRoleForPrincipalAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        Guid principalId,
+        Guid projectId,
+        ProjectAccessRole minimumRole,
+        bool forbiddenWhenBelowMinimum,
+        CancellationToken ct)
+    {
         var effectiveRole = await _projects
             .ResolveEffectiveRoleAsync(uow, tenantId, principalId, projectId, ct)
             .ConfigureAwait(false);

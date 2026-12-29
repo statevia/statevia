@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.2.9 |
-| 更新日 | 2026-12-07 |
+| Version | 1.2.10 |
+| 更新日 | 2026-12-29 |
 | 関連 | [decisions/action-module-signing.md](../../decisions/action-module-signing.md), [actions/platform.md](../actions/platform.md) |
 
 ---
@@ -130,6 +130,7 @@ Start 成功時に `ExecutionSecuritySnapshot` を `executions.security_snapshot
 - 定期実行の run-as の ServiceAccount も、ユーザーと同じく定義の Project の所属で認可する。定期実行だけ所属を免除する経路は無い。発火の Start は run-as を呼び出し元にするため、run-as は定義の Project に executor 以上で所属している必要がある。有効なスケジュールの保存と手動実行の前に同じ条件を確かめ、満たさなければ 422（`field=runAsPrincipalId`）にする（[api-http.md](../api-http.md) §3.12）。
 - スケジュールの一覧と取得は、定義の Project での reader 以上の所属と実行リソース許可で絞る。`tenant.admin` でも所属が無ければ見えない。
 - 集合配送（`POST /v1/events`）は、呼び出し元が executor 以上で所属し実行リソース許可に入る実行の購読だけを照合する。Builtin `event.publish` は、発行した実行の開始者（`startedByPrincipalId`）で同じ判定をする。開始者が無効なら照合しない。範囲の外の購読は応答を変えずに除く。候補（`GET /v1/event-subscriptions`）は reader 以上の所属と実行リソース許可で絞る。
+- Builtin `workflow.invoke` の子の開始は、親の実行の開始者（`startedByPrincipalId`）が有効で、子の定義の Project に executor 以上で所属し、実行リソース許可に入るときだけ通す。どれもいまの値を見る。開始者の permission key（`executions.write`）は、いまの値では見直さない。Worker のテナント文脈には Principal が無いので、文脈では判定しない。満たさなければ子を作らず、親のノードは失敗する。
 - スナップショット未保存の execution（移行前データ）は Resume / Cancel で **Live** にフォールバック。
 - Principal 無効化（`disabled_at` / `deleted_at` / `is_active=false`）は Identity で **403**（`PRINCIPAL_INACTIVE`）。
 
@@ -146,7 +147,7 @@ User と ServiceAccount は、所属のあとに `principal_resource_grants` を
 
 不一致は **403**（`RESOURCE_GRANT_DENIED`）。定義が当該テナントに無いとき、または Project 未所属のときは **404**。論理定義 ID を見る。版は見ない。一覧は外れた行を件数ごと落とす。
 
-- System と、親から始まる継承子 Start はこの表を見ない。
+- System と、並列分岐で作られる子の Start はこの表を見ない。Builtin `workflow.invoke` の子の開始は、親の実行の開始者でこの表を見る。
 - 許可は Snapshot に焼き込まない。Resume と Cancel の Owner も Live の名簿を見る。許可キーの Snapshot / Operator 判定はそのまま。
 - 変更はテナント管理者 API だけ。一般の Runtime API では自分の許可を書き換えられない。他テナントの Principal・project・定義は **404**。
 - 定義を論理削除しても許可行は残ってよい。Start は **404**。削除済み定義の実行でも Resume と Cancel は所属 project を解決してこの表を見る。
