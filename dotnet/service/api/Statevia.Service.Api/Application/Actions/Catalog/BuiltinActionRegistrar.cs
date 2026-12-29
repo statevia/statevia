@@ -13,6 +13,9 @@ internal static class BuiltinActionRegistrar
     private const string BuiltinModuleId = "statevia.action.builtin";
     private const string BuiltinVersion = "1.0.0";
 
+    /// <summary>標準の配送ポリシー（少なくとも 1 回届き、2 回以上届くこともある）の宣言。起動口とリソースの推奨は持たない。</summary>
+    private static readonly ActionExecutionContract RedeliverContract = new(ActionDeliveryPolicy.Redeliver);
+
     /// <summary>全 Builtin を Catalog へ登録する。</summary>
     /// <param name="catalog">登録先 Catalog。</param>
     public static void Register(IActionCatalog catalog)
@@ -38,7 +41,9 @@ internal static class BuiltinActionRegistrar
         var actionId = WellKnownActionIds.NoOpCanonical;
         catalog.Register(
             CreateBuiltinDescriptor(actionId),
-            new ActionCatalogEntry(InProcessFactory: CreateFactory(new NoOpState())),
+            new ActionCatalogEntry(
+                InProcessFactory: CreateFactory(new NoOpState()),
+                ExecutionContract: RedeliverContract),
             new ActionCapabilityMetadata(ActionCapabilityCategory.Transform, "No-op", IsExperimental: false),
             BuiltinActionSchemas.NoOp(actionId));
     }
@@ -48,7 +53,9 @@ internal static class BuiltinActionRegistrar
         var actionId = WellKnownActionIds.Sleep;
         catalog.Register(
             CreateBuiltinDescriptor(actionId),
-            new ActionCatalogEntry(InProcessFactory: CreateFactory(new SleepActionState())),
+            new ActionCatalogEntry(
+                InProcessFactory: CreateFactory(new SleepActionState()),
+                ExecutionContract: RedeliverContract),
             new ActionCapabilityMetadata(ActionCapabilityCategory.Timing, "Sleep", IsExperimental: false),
             BuiltinActionSchemas.Sleep(actionId));
     }
@@ -65,7 +72,9 @@ internal static class BuiltinActionRegistrar
         var retiredState = new RetiredActionState(actionId, RetiredBuiltinActions.SignalReplacementHint);
         catalog.Register(
             CreateBuiltinDescriptor(actionId),
-            new ActionCatalogEntry(InProcessFactory: CreateFactory(retiredState), IsRetired: true),
+            new ActionCatalogEntry(
+                InProcessFactory: CreateFactory(retiredState), IsRetired: true,
+                ExecutionContract: RedeliverContract),
             capabilityMetadata: null,
             BuiltinActionSchemas.Signal(actionId));
     }
@@ -75,7 +84,9 @@ internal static class BuiltinActionRegistrar
         var actionId = WellKnownActionIds.Publish;
         catalog.Register(
             CreateBuiltinDescriptor(actionId),
-            new ActionCatalogEntry(InProcessFactory: CreateScopedFactory<PublishActionState>()),
+            new ActionCatalogEntry(
+                InProcessFactory: CreateScopedFactory<PublishActionState>(),
+                ExecutionContract: RedeliverContract),
             new ActionCapabilityMetadata(ActionCapabilityCategory.Event, "Publish", IsExperimental: false),
             BuiltinActionSchemas.Publish(actionId));
     }
@@ -85,7 +96,9 @@ internal static class BuiltinActionRegistrar
         var actionId = WellKnownActionIds.Workflow;
         catalog.Register(
             CreateBuiltinDescriptor(actionId),
-            new ActionCatalogEntry(InProcessFactory: CreateScopedFactory<WorkflowActionState>()),
+            new ActionCatalogEntry(
+                InProcessFactory: CreateScopedFactory<WorkflowActionState>(),
+                ExecutionContract: RedeliverContract),
             new ActionCapabilityMetadata(ActionCapabilityCategory.Workflow, "Workflow", IsExperimental: true),
             BuiltinActionSchemas.Workflow(actionId));
     }
