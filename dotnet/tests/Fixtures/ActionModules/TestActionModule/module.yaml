@@ -1,0 +1,21 @@
+# テスト用 Module の Manifest。テストは DLL を test.module.dll の名前で配置する。
+moduleId: test.module
+name: Test Module
+version: "1.0.0"
+execution:
+  runtime: dotnet
+actions:
+  - actionId: test.module.echo
+    execution:
+      entrypoint:
+        assembly: test.module.dll
+        type: Statevia.Tests.Fixtures.ActionModules.TestActionModule.EchoState
+    publication:
+      displayName: Echo
+      category: Test
+      inputSchema:
+        type: object
+        additionalProperties: true
+      outputSchema:
+        type: object
+        additionalProperties: true

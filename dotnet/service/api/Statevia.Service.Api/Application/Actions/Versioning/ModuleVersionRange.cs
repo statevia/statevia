@@ -1,3 +1,4 @@
+using Statevia.Core.Actions.Abstractions.Catalog;
 using System.Globalization;
 
 namespace Statevia.Service.Api.Application.Actions.Versioning;
@@ -98,7 +99,7 @@ internal sealed class ModuleVersionRange
             throw new FormatException($"'{version}' is not a valid exact version.");
         }
 
-        return new ModuleVersionRange(parsed!);
+        return new ModuleVersionRange(parsed);
     }
 
     private static ModuleVersionRange ParseCaret(string version)

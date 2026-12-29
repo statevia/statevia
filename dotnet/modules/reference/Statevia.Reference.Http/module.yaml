@@ -1,0 +1,88 @@
+# Statevia Reference HTTP の Manifest。Module ディレクトリへ DLL と一緒に配置する。
+moduleId: statevia.action.reference.http
+name: Statevia Reference HTTP
+version: "1.0.0"
+execution:
+  runtime: dotnet
+actions:
+  - actionId: statevia.action.reference.http.request
+    execution:
+      entrypoint:
+        # ビルドの成果物は、配置するときに {moduleId}.dll の名前になる。
+        assembly: statevia.action.reference.http.dll
+        type: Statevia.Reference.Http.HttpRequestActionState
+      deliveryPolicy: redeliver
+    publication:
+      displayName: HTTP Request
+      category: Http
+      inputSchema:
+        $schema: https://json-schema.org/draft/2020-12/schema
+        $id: https://statevia.dev/schemas/actions/statevia.action.reference.http.request/input
+        type: object
+        additionalProperties: false
+        required: [url, method]
+        properties:
+          url:
+            title: URL
+            type: string
+            format: uri
+            x-statevia-valueKind: literalOrPath
+          method:
+            title: HTTP method
+            type: string
+            enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
+            x-statevia-valueKind: literalOrPath
+          headers:
+            title: Headers
+            type: object
+            additionalProperties:
+              type: string
+            x-statevia-valueKind: literalOrPath
+          body:
+            title: Body
+            x-statevia-valueKind: literalOrPath
+          timeout:
+            title: Timeout (seconds)
+            type: integer
+            minimum: 1
+            x-statevia-valueKind: literalOrPath
+          idempotencyKey:
+            title: Idempotency-Key
+            type: string
+            x-statevia-valueKind: literalOrPath
+      outputSchema:
+        $schema: https://json-schema.org/draft/2020-12/schema
+        $id: https://statevia.dev/schemas/actions/statevia.action.reference.http.request/output
+        type: object
+        additionalProperties: false
+        required: [statusCode, headers, body]
+        properties:
+          statusCode:
+            type: integer
+          headers:
+            type: object
+            additionalProperties:
+              type: string
+          body: {}
+      ui:
+        fieldOrder: [url, method, headers, body, timeout, idempotencyKey]
+        fields:
+          url:
+            widget: url
+            labelKey: statevia.action.reference.http.request.ui.fields.url.label
+          method:
+            widget: select
+            labelKey: statevia.action.reference.http.request.ui.fields.method.label
+          headers:
+            widget: text
+            labelKey: statevia.action.reference.http.request.ui.fields.headers.label
+          body:
+            widget: text
+            labelKey: statevia.action.reference.http.request.ui.fields.body.label
+          timeout:
+            widget: text
+            labelKey: statevia.action.reference.http.request.ui.fields.timeout.label
+          idempotencyKey:
+            widget: text
+            labelKey: statevia.action.reference.http.request.ui.fields.idempotencyKey.label
+            sensitive: true

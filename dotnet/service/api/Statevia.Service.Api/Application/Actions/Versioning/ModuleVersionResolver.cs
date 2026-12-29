@@ -1,3 +1,5 @@
+using Statevia.Core.Actions.Abstractions.Catalog;
+
 namespace Statevia.Service.Api.Application.Actions.Versioning;
 
 /// <summary>compile 時に版レンジを具体版（fullVersion）へ解決する（Compiler 配下の責務）。</summary>

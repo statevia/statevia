@@ -14,6 +14,12 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <ProjectReference Include="..\Statevia.Reference.Notification\Statevia.Reference.Notification.csproj" />
+    <ProjectReference Include="..\..\..\infrastructure\Statevia.Infrastructure.Modules\Statevia.Infrastructure.Modules.csproj" />
+  </ItemGroup>
+
+  <!-- 検証する Manifest を、テストの出力へ Module ディレクトリの形で置く。 -->
+  <ItemGroup>
+    <None Include="..\Statevia.Reference.Notification\module.yaml" Link="ReferenceModule\module.yaml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

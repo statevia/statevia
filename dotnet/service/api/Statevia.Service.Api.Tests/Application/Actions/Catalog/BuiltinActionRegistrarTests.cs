@@ -1,5 +1,6 @@
 using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
+using Statevia.Core.Engine.Abstractions;
 using Statevia.Service.Api.Application.Actions;
 using Statevia.Service.Api.Application.Actions.Catalog;
 
@@ -57,6 +58,33 @@ public sealed class BuiltinActionRegistrarTests
         Assert.False(catalog.TryGetCapabilityMetadata(WellKnownActionIds.Signal, out _));
         Assert.True(catalog.TryGetRegistration(WellKnownActionIds.Sleep, out var sleep));
         Assert.False(sleep.Entry.IsRetired);
+    }
+
+    /// <summary>すべての Builtin が、配送ポリシーをコードで宣言している。起動口とリソースの推奨は持たない。</summary>
+    [Fact]
+    public void Register_DeclaresDeliveryPolicyForEveryBuiltin()
+    {
+        // Arrange
+        var catalog = new InMemoryActionCatalog();
+        string[] expectedActionIds =
+        [
+            WellKnownActionIds.NoOpCanonical,
+            WellKnownActionIds.Publish,
+            WellKnownActionIds.Signal,
+            WellKnownActionIds.Sleep,
+            WellKnownActionIds.Workflow,
+        ];
+
+        // Act
+        BuiltinActionRegistrar.Register(catalog);
+
+        // Assert
+        Assert.Equal(expectedActionIds.Order(StringComparer.Ordinal), catalog.GetRegisteredActionIds());
+        Assert.All(expectedActionIds, actionId =>
+        {
+            Assert.True(catalog.TryGetRegistration(actionId, out var registration));
+            Assert.Equal(new ActionExecutionContract(ActionDeliveryPolicy.Redeliver), registration.Entry.ExecutionContract);
+        });
     }
 
     /// <summary>null Catalog は ArgumentNullException。</summary>

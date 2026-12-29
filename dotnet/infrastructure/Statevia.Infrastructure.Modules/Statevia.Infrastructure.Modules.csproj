@@ -17,6 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Statevia.Infrastructure.Modules.Tests" />
     <InternalsVisibleTo Include="Statevia.Service.Api" />
     <InternalsVisibleTo Include="Statevia.Service.Api.Tests" />
     <InternalsVisibleTo Include="Statevia.Service.Api.Bootstrap" />

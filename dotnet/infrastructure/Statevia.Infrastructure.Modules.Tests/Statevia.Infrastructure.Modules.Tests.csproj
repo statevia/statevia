@@ -19,6 +19,23 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Statevia.Infrastructure.Modules\Statevia.Infrastructure.Modules.csproj" />
+    <ProjectReference Include="..\..\tests\Fixtures\ActionModules\TestActionModule\TestActionModule.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\tests\Fixtures\ActionModules\MalformedActionModule\MalformedActionModule.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\tests\Fixtures\ActionModules\PrivateCtorActionModule\PrivateCtorActionModule.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <!-- テスト用 Module の DLL と module.yaml を、出力の Fixtures/{プロジェクト名}/ へ置く。 -->
+  <Target Name="CopyActionModuleFixtures" AfterTargets="Build">
+    <ItemGroup>
+      <ActionModuleFixture Include="TestActionModule;MalformedActionModule;PrivateCtorActionModule" />
+      <ActionModuleFixture>
+        <SourceDirectory>$(MSBuildThisFileDirectory)..\..\tests\Fixtures\ActionModules\%(Identity)\</SourceDirectory>
+      </ActionModuleFixture>
+    </ItemGroup>
+    <Copy
+      SourceFiles="%(ActionModuleFixture.SourceDirectory)module.yaml;%(ActionModuleFixture.SourceDirectory)bin\$(Configuration)\$(TargetFramework)\%(ActionModuleFixture.Identity).dll"
+      DestinationFolder="$(OutputPath)Fixtures\%(ActionModuleFixture.Identity)"
+      SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

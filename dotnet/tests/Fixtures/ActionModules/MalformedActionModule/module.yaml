@@ -1,0 +1,42 @@
+# 一部の Action だけに違反がある Manifest。malformed.module.good だけが登録できる。
+moduleId: malformed.module
+name: Malformed Module
+version: "1.0.0"
+execution:
+  runtime: dotnet
+actions:
+  # actionId が空白だけ。
+  - actionId: "   "
+    execution:
+      entrypoint:
+        assembly: malformed.module.dll
+        type: Statevia.Tests.Fixtures.ActionModules.MalformedActionModule.PassThroughState
+    publication:
+      displayName: Blank action id
+      inputSchema: { type: object }
+      outputSchema: { type: object }
+  # actionId が moduleId で始まらない。
+  - actionId: wrong.prefix.action
+    execution:
+      entrypoint:
+        assembly: malformed.module.dll
+        type: Statevia.Tests.Fixtures.ActionModules.MalformedActionModule.PassThroughState
+    publication:
+      displayName: Wrong prefix
+      inputSchema: { type: object }
+      outputSchema: { type: object }
+  # 起動口が無い。
+  - actionId: malformed.module.noentrypoint
+    publication:
+      displayName: No entrypoint
+      inputSchema: { type: object }
+      outputSchema: { type: object }
+  - actionId: malformed.module.good
+    execution:
+      entrypoint:
+        assembly: malformed.module.dll
+        type: Statevia.Tests.Fixtures.ActionModules.MalformedActionModule.PassThroughState
+    publication:
+      displayName: Good
+      inputSchema: { type: object }
+      outputSchema: { type: object }

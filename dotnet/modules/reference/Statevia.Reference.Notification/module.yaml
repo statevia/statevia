@@ -1,0 +1,76 @@
+# Statevia Reference Notification の Manifest。Module ディレクトリへ DLL と一緒に配置する。
+moduleId: statevia.action.reference.notification
+name: Statevia Reference Notification
+version: "1.0.0"
+execution:
+  runtime: dotnet
+actions:
+  - actionId: statevia.action.reference.notification.send
+    execution:
+      entrypoint:
+        # ビルドの成果物は、配置するときに {moduleId}.dll の名前になる。
+        assembly: statevia.action.reference.notification.dll
+        type: Statevia.Reference.Notification.NotificationSendActionState
+      deliveryPolicy: redeliver
+    publication:
+      displayName: Notification
+      category: Notification
+      inputSchema:
+        $schema: https://json-schema.org/draft/2020-12/schema
+        $id: https://statevia.dev/schemas/actions/statevia.action.reference.notification.send/input
+        type: object
+        additionalProperties: false
+        required: [channel, to, subject, body]
+        properties:
+          channel:
+            title: Channel
+            type: string
+            enum: [email]
+            x-statevia-valueKind: literalOrPath
+          to:
+            title: To
+            type: string
+            x-statevia-valueKind: literalOrPath
+          subject:
+            title: Subject
+            type: string
+            x-statevia-valueKind: literalOrPath
+          body:
+            title: Body
+            type: string
+            x-statevia-valueKind: literalOrPath
+          from:
+            title: From
+            type: string
+            format: email
+            x-statevia-valueKind: literalOrPath
+      outputSchema:
+        $schema: https://json-schema.org/draft/2020-12/schema
+        $id: https://statevia.dev/schemas/actions/statevia.action.reference.notification.send/output
+        type: object
+        additionalProperties: false
+        required: [channel]
+        properties:
+          channel:
+            type: string
+          messageId:
+            # "null" は型の名前。引用符が無いと YAML の null になる。
+            type: [string, "null"]
+      ui:
+        fieldOrder: [channel, to, subject, body, from]
+        fields:
+          channel:
+            widget: select
+            labelKey: statevia.action.reference.notification.send.ui.fields.channel.label
+          to:
+            widget: text
+            labelKey: statevia.action.reference.notification.send.ui.fields.to.label
+          subject:
+            widget: text
+            labelKey: statevia.action.reference.notification.send.ui.fields.subject.label
+          body:
+            widget: text
+            labelKey: statevia.action.reference.notification.send.ui.fields.body.label
+          from:
+            widget: text
+            labelKey: statevia.action.reference.notification.send.ui.fields.from.label

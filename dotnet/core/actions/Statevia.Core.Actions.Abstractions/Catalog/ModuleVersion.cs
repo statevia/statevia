@@ -1,6 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
-namespace Statevia.Service.Api.Application.Actions.Versioning;
+namespace Statevia.Core.Actions.Abstractions.Catalog;
 
 /// <summary>Module の SemVer 2.0 サブセット表現（major.minor.patch ＋任意の pre-release）。</summary>
 /// <remarks>
@@ -14,7 +15,7 @@ namespace Statevia.Service.Api.Application.Actions.Versioning;
 /// 数値は非数値より低く、非数値同士は序数比較、識別子数が多い方が高い）。
 /// </para>
 /// </remarks>
-internal sealed record ModuleVersion : IComparable<ModuleVersion>
+public sealed record ModuleVersion : IComparable<ModuleVersion>
 {
     /// <summary>各数値コンポーネント（major / minor / patch）の最大桁数。</summary>
     /// <remarks>
@@ -63,14 +64,14 @@ internal sealed record ModuleVersion : IComparable<ModuleVersion>
     /// <exception cref="FormatException">SemVer サブセットとして解析できないとき。</exception>
     public static ModuleVersion Parse(string value) =>
         TryParse(value, out var version)
-            ? version!
+            ? version
             : throw new FormatException($"'{value}' is not a valid module version.");
 
     /// <summary>SemVer 文字列の解析を試みる。</summary>
     /// <param name="value">解析対象。</param>
     /// <param name="version">解析結果（失敗時は <see langword="null"/>）。</param>
     /// <returns>解析できたら <see langword="true"/>。</returns>
-    public static bool TryParse(string? value, out ModuleVersion? version)
+    public static bool TryParse(string? value, [NotNullWhen(true)] out ModuleVersion? version)
     {
         version = null;
         if (string.IsNullOrWhiteSpace(value))
