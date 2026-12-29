@@ -83,6 +83,39 @@ public static class WorkflowYamlFixtures
         """;
 
     /// <summary>
+    /// <c>workflow.invoke</c> で子を開始し、成功なら <c>WaitChild</c> で待ち、失敗なら <c>StartFailed</c> を通って完了するワークフロー定義 YAML を返す。
+    /// </summary>
+    /// <remarks>子の定義は開始の input の <c>childDefinitionId</c> で渡す。</remarks>
+    /// <param name="nameSuffix">定義名に付与する一意サフィックス（Guid 推奨）。</param>
+    /// <returns>YAML 文字列。</returns>
+    public static string InvokeChildWorkflow(string nameSuffix) => $"""
+        workflow:
+          name: scenario-invoke-{nameSuffix}
+        states:
+          StartChild:
+            action: statevia.action.builtin.workflow.invoke
+            input:
+              definitionId: $.input.childDefinitionId
+            on:
+              Completed:
+                next: WaitChild
+              Failed:
+                next: StartFailed
+          WaitChild:
+            wait:
+              events:
+                ChildCompleted: End
+          StartFailed:
+            on:
+              Completed:
+                next: End
+          End:
+            on:
+              Completed:
+                end: true
+        """;
+
+    /// <summary>
     /// 並列分岐の 2 つの枝が同じイベント名 <c>Go</c> で待つワークフロー定義 YAML を返す。
     /// </summary>
     /// <remarks>

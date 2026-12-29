@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.7 |
-| 更新日 | 2026-11-22 |
+| Version | 1.8 |
+| 更新日 | 2026-12-29 |
 
 ---
 
@@ -54,7 +54,7 @@ Runtime API の **semantic permission key** の調べ物。Normative 契約は [
 
 ### プロジェクト認可（併用）
 
-定義と実行の閲覧、publish、Start、既存実行の Cancel・Resume・イベント送信、Project の更新とメンバー操作は、**global permission** に加え呼び出し元 Principal の `project_accesses` を評価する。既存実行の操作は Owner でも開始時ではなく現在の所属を見る。Principal の無い Worker 経路は受理時の判定に任せる。`tenant.admin` は所属が無い定義を読めない。メンバー操作だけは `project.admin` または `tenant.admin`。
+定義と実行の閲覧、publish、Start、既存実行の Cancel・Resume・イベント送信、Project の更新とメンバー操作は、**global permission** に加え呼び出し元 Principal の `project_accesses` を評価する。既存実行の操作は Owner でも開始時ではなく現在の所属を見る。既存実行の操作では、Principal の無い Worker 経路は受理時の判定に任せる。Builtin `workflow.invoke` の子の開始は、親の実行の開始者で判定する（有効であること、いまの所属が executor 以上であること、次節の実行リソース許可）。`tenant.admin` は所属が無い定義を読めない。メンバー操作だけは `project.admin` または `tenant.admin`。
 
 | 状況 | HTTP | `error.code` |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ Runtime API の **semantic permission key** の調べ物。Normative 契約は [
 | 4 | その種別の許可行があり、対象が外れる | 403 | `RESOURCE_GRANT_DENIED` |
 | 4 | その種別の許可行が無い | 追加制限なし | — |
 
-project の行と definition の行は独立する。両方にあるときは両方を満たすものだけが通る。一覧の件数も同じ条件で絞る。System と、親から始まる継承子 Start は 4 を見ない。Resume と Cancel の Owner も 4 は Live の名簿を見る。許可は Snapshot に焼かない。
+project の行と definition の行は独立する。両方にあるときは両方を満たすものだけが通る。一覧の件数も同じ条件で絞る。System と、並列分岐で作られる子の Start は 4 を見ない。Builtin `workflow.invoke` の子の開始は、親の実行の開始者の 4 を見る。Resume と Cancel の Owner も 4 は Live の名簿を見る。許可は Snapshot に焼かない。
 
 詳細: [security-runtime.md](../specifications/platform/security-runtime.md)、[api-http.md](../specifications/api-http.md) §2.7 / §3.12 / §4.1.3。
 

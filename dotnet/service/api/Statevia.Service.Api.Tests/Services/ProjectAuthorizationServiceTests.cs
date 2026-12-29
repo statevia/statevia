@@ -65,6 +65,44 @@ public sealed class ProjectAuthorizationServiceTests
         Assert.Null(exception);
     }
 
+    /// <summary>テナント文脈に Principal が無くても、指定した Principal が Executor なら許可する。</summary>
+    [Fact]
+    public async Task EnsureCanExecuteForPrincipalAsync_WhenContextHasNoPrincipal_UsesGivenPrincipal()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var seeded = await SeedMembershipAsync(db, ProjectAccessRole.Executor);
+        var service = CreateService(seeded.TenantId, principalId: null);
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+
+        // Act
+        await using var uow = await uowFactory.CreateAsync();
+        var exception = await Record.ExceptionAsync(() =>
+            service.EnsureCanExecuteForPrincipalAsync(uow, seeded.TenantId, seeded.PrincipalId, seeded.ProjectId, default));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    /// <summary>テナント文脈の Principal が Executor でも、指定した Principal が未所属なら 404。</summary>
+    [Fact]
+    public async Task EnsureCanExecuteForPrincipalAsync_WhenGivenPrincipalIsNotMember_ThrowsNotFound()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var seeded = await SeedMembershipAsync(db, ProjectAccessRole.Executor);
+        var service = CreateService(seeded.TenantId, seeded.PrincipalId);
+        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
+
+        // Act
+        await using var uow = await uowFactory.CreateAsync();
+        var act = () => service.EnsureCanExecuteForPrincipalAsync(
+            uow, seeded.TenantId, Guid.NewGuid(), seeded.ProjectId, default);
+
+        // Assert
+        await Assert.ThrowsAsync<NotFoundException>(act);
+    }
+
     /// <summary>Publisher のメンバーは publish を許可する。</summary>
     [Fact]
     public async Task EnsureCanPublishAsync_WithPublisherRole_DoesNotThrow()
@@ -160,7 +198,7 @@ public sealed class ProjectAuthorizationServiceTests
         Assert.Equal("PROJECT_ACCESS_DENIED", ex.Code);
     }
 
-    private static ProjectAuthorizationService CreateService(Guid tenantId, Guid principalId, bool isTenantAdmin = false) =>
+    private static ProjectAuthorizationService CreateService(Guid tenantId, Guid? principalId, bool isTenantAdmin = false) =>
         new(
             new ProjectRepository(new DefaultIdGenerator()),
             new FixedTenantContextAccessor(new TenantContextState(

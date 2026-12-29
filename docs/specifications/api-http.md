@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.62 |
-| 更新日 | 2026-12-27 |
+| Version | 1.63 |
+| 更新日 | 2026-12-29 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.63（2026-12-29）**: Builtin `workflow.invoke` の子の開始も、親の実行の開始者の実行リソース許可で判定する（§1.1）。HTTP の要求と応答の形は変わらない。
 
 **Version 1.62（2026-12-27）**: 定義 YAML の `output` のパスが `$.vars` の下で 58 段を超えるときは **422** を返す。実行時に深くなりすぎた値は、実行グラフの `failure.code` が `execution.value.too_deep` のノードとして返す（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）。
 
@@ -174,7 +176,7 @@ Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 
 **`definitions.project_id` は NOT NULL。** 認可 truth は呼び出し元 Principal の `project_accesses`（`reader` / `executor` / `publisher` / `admin`）。所属が無い Principal は未登録と同じ 404。`tenant.admin` でも所属行が無ければ定義と実行は読めない。Project は現在テナントの中だけ。他テナントへの付与はしない。`UNIQUE(tenant_id, slug)`。
 
-定義の取得・一覧、実行の取得・一覧、publish、Start は現在テナントの所属で評価する。Reader 未満は 404（存在秘匿）。Reader のみの Start は 403（`PROJECT_ACCESS_DENIED`）。集合配送（`POST /v1/events`）は executor 以上、その候補（`GET /v1/event-subscriptions`）は reader 以上の所属がある Project の実行の購読だけを扱い、範囲の外は応答を変えずに除く（§3.11）。User と ServiceAccount は、所属のあと `principal_resource_grants` を見る（[security-runtime.md](platform/security-runtime.md)）。対象は定義と実行の閲覧、Start、Resume、イベント送信、集合配送とその候補、Cancel。publish、Project 設定、メンバー、Group は見ない。不一致は 403（`RESOURCE_GRANT_DENIED`）。行が無い種別は追加制限なし。project 行と definition 行の両方があるときは両方を満たすものだけ通る。一覧の件数も同じ条件で絞る。System と継承子 Start は見ない。許可は Snapshot に焼かない。
+定義の取得・一覧、実行の取得・一覧、publish、Start は現在テナントの所属で評価する。Reader 未満は 404（存在秘匿）。Reader のみの Start は 403（`PROJECT_ACCESS_DENIED`）。集合配送（`POST /v1/events`）は executor 以上、その候補（`GET /v1/event-subscriptions`）は reader 以上の所属がある Project の実行の購読だけを扱い、範囲の外は応答を変えずに除く（§3.11）。User と ServiceAccount は、所属のあと `principal_resource_grants` を見る（[security-runtime.md](platform/security-runtime.md)）。対象は定義と実行の閲覧、Start、Resume、イベント送信、集合配送とその候補、Cancel。publish、Project 設定、メンバー、Group は見ない。不一致は 403（`RESOURCE_GRANT_DENIED`）。行が無い種別は追加制限なし。project 行と definition 行の両方があるときは両方を満たすものだけ通る。一覧の件数も同じ条件で絞る。System と、並列分岐で作られる子の Start は見ない。Builtin `workflow.invoke` の子の開始は、親の実行の開始者で見る。許可は Snapshot に焼かない。
 
 **publish トランザクション:** `ICoreTransactionExecutor.ExecuteReadCommittedAsync` の 1 コールバック内で `definition_versions` INSERT → `definitions.latest_version` 更新。
 

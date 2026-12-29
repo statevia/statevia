@@ -123,13 +123,10 @@ internal sealed class ExecutionLifecycleCommandService(
             throw new NotFoundException(ExecutionValidationMessages.DefinitionNotFound);
 
         var tenantId = tenantContext.GetRequiredTenantId();
-        await authorization.EnsureCanExecuteOnDefinitionAsync(tenantId, defUuid.Value, ct).ConfigureAwait(false);
-
         var inherited = requestContext.ParentExecutionId is { } parentExecutionId
             ? await LoadInheritedChildStartAsync(tenantId, parentExecutionId, defUuid.Value, ct).ConfigureAwait(false)
             : null;
-        if (inherited is null)
-            await authorization.EnsureResourceGrantAsync(tenantId, defUuid.Value, ct).ConfigureAwait(false);
+        await EnsureCanStartAsync(tenantId, defUuid.Value, inherited, ct).ConfigureAwait(false);
         var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
         var versionRow = await ResolveStartDefinitionVersionAsync(tenantId, defUuid.Value, request, ct).ConfigureAwait(false);
@@ -1854,6 +1851,30 @@ internal sealed class ExecutionLifecycleCommandService(
     private sealed record InheritedChildStart(
         ExecutionSecuritySnapshot ParentSnapshot,
         Guid ParentDefinitionId);
+
+    /// <summary>HTTP Start は呼び出し元、子開始は親を開始した Principal で、定義の Project の実行権と実行リソース許可を要求する。</summary>
+    /// <remarks>Worker のテナント文脈には Principal が無いので、子開始は文脈では判定できない。子開始では、開始者が無効化・削除されていないことも要求する。</remarks>
+    private async Task EnsureCanStartAsync(
+        Guid tenantId,
+        Guid definitionId,
+        InheritedChildStart? inherited,
+        CancellationToken ct)
+    {
+        if (inherited is not null)
+        {
+            await authorization
+                .EnsureStarterCanExecuteOnChildDefinitionAsync(
+                    tenantId,
+                    inherited.ParentSnapshot.StartedByPrincipalId,
+                    definitionId,
+                    ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await authorization.EnsureCanExecuteOnDefinitionAsync(tenantId, definitionId, ct).ConfigureAwait(false);
+        await authorization.EnsureResourceGrantAsync(tenantId, definitionId, ct).ConfigureAwait(false);
+    }
 
     /// <summary>HTTP Start は Live Principal、子開始は親 snapshot を継承する。</summary>
     private Task<ExecutionSecuritySnapshot> CaptureStartSnapshotAsync(

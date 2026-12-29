@@ -1570,6 +1570,7 @@ public sealed class ExecutionServiceTests
                 Dedup = new FakeCommandDedupRepository(),
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                Principals = new FixedUserPrincipalDataAccess(ownerPrincipalId, TestTenantIds.T1TenantId),
             });
         sqlite.TenantAccessor.Set(TestTenantIds.T1Context with { PrincipalId = null });
 
@@ -5037,7 +5038,8 @@ public sealed class ExecutionServiceTests
                 deps.ResourceGrants ?? new EmptyPrincipalResourceGrantStore(),
                 sqlite.TenantAccessor,
                 deps.Principals ?? new MissingPrincipalDataAccess()),
-            sqlite.TenantAccessor);
+            sqlite.TenantAccessor,
+            deps.Principals ?? new MissingPrincipalDataAccess());
         var checkpointStoreResolved = checkpointStore ?? new FakeExecutionCheckpointStore();
         var engineSession = new ExecutionEngineSession(
             engine,
@@ -5274,6 +5276,200 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.NotEqual(Guid.Empty, response.ResourceId);
     }
+
+    /// <summary>
+    /// テナント文脈に Principal の無い Worker からの子の開始は、親の開始者が子の定義の Project で Executor なら受理し、
+    /// 子の実行は親の開始者を引き継ぐ。
+    /// </summary>
+    [Fact]
+    public async Task StartAsync_FromParentExecution_WhenStarterIsProjectExecutor_AcceptsChild()
+    {
+        // Arrange
+        var (sqlite, childDefinitionId) = await SeedSharedDefinitionForStartAsync(ProjectAccessRole.Executor);
+        using var database = sqlite;
+        var starterPrincipalId = sqlite.TenantAccessor.PrincipalId!.Value;
+        var child = CreateChildStartSut(sqlite, childDefinitionId, starterPrincipalId);
+
+        // Act
+        await child.StartAsync();
+
+        // Assert
+        var added = Assert.Single(child.Executions.Added);
+        var snapshot = ExecutionSecuritySnapshotJson.TryDeserialize(added.Execution.SecuritySnapshotJson);
+        Assert.Equal(starterPrincipalId, snapshot?.StartedByPrincipalId);
+    }
+
+    /// <summary>親の開始者が子の定義の Project で Reader のみなら、子の開始は 403 で、子の実行を作らない。</summary>
+    [Fact]
+    public async Task StartAsync_FromParentExecution_WhenStarterIsProjectReader_ThrowsForbidden()
+    {
+        // Arrange
+        var (sqlite, childDefinitionId) = await SeedSharedDefinitionForStartAsync(ProjectAccessRole.Reader);
+        using var database = sqlite;
+        var child = CreateChildStartSut(sqlite, childDefinitionId, sqlite.TenantAccessor.PrincipalId!.Value);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<ForbiddenException>(child.StartAsync);
+
+        // Assert
+        Assert.Equal("PROJECT_ACCESS_DENIED", ex.Code);
+        Assert.Empty(child.Executions.Added);
+    }
+
+    /// <summary>親の開始者が子の定義の Project に所属していなければ、子の開始は 404 で、子の実行を作らない。</summary>
+    [Fact]
+    public async Task StartAsync_FromParentExecution_WhenStarterIsNotProjectMember_ThrowsNotFound()
+    {
+        // Arrange
+        var (sqlite, childDefinitionId) = await SeedSharedDefinitionForStartAsync(ProjectAccessRole.Executor);
+        using var database = sqlite;
+        var child = CreateChildStartSut(sqlite, childDefinitionId, starterPrincipalId: Guid.NewGuid());
+
+        // Act
+        await Assert.ThrowsAsync<NotFoundException>(child.StartAsync);
+
+        // Assert
+        Assert.Empty(child.Executions.Added);
+    }
+
+    /// <summary>親の開始者が無効化されていれば、所属が残っていても子の開始は 403 で、子の実行を作らない。</summary>
+    [Fact]
+    public async Task StartAsync_FromParentExecution_WhenStarterIsDisabled_ThrowsPrincipalInactive()
+    {
+        // Arrange
+        var (sqlite, childDefinitionId) = await SeedSharedDefinitionForStartAsync(ProjectAccessRole.Executor);
+        using var database = sqlite;
+        var child = CreateChildStartSut(
+            sqlite,
+            childDefinitionId,
+            sqlite.TenantAccessor.PrincipalId!.Value,
+            starterDisabledAt: DateTime.UtcNow);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<ForbiddenException>(child.StartAsync);
+
+        // Assert
+        Assert.Equal("PRINCIPAL_INACTIVE", ex.Code);
+        Assert.Empty(child.Executions.Added);
+    }
+
+    /// <summary>子の定義が親の開始者の実行リソース許可の外なら、所属があっても子の開始は 403 で、子の実行を作らない。</summary>
+    [Fact]
+    public async Task StartAsync_FromParentExecution_WhenChildIsOutsideStarterGrant_ThrowsResourceGrantDenied()
+    {
+        // Arrange
+        var (sqlite, childDefinitionId) = await SeedSharedDefinitionForStartAsync(ProjectAccessRole.Executor);
+        using var database = sqlite;
+        var child = CreateChildStartSut(
+            sqlite,
+            childDefinitionId,
+            sqlite.TenantAccessor.PrincipalId!.Value,
+            grantedDefinitionId: Guid.NewGuid());
+
+        // Act
+        var ex = await Assert.ThrowsAsync<ForbiddenException>(child.StartAsync);
+
+        // Assert
+        Assert.Equal("RESOURCE_GRANT_DENIED", ex.Code);
+        Assert.Empty(child.Executions.Added);
+    }
+
+    /// <summary>実 Project 認可で、Principal の無いテナント文脈から子を開始するテスト対象を作る。</summary>
+    /// <param name="sqlite">子の定義と所属を投入済みの DB。テナント文脈の Principal は外す。</param>
+    /// <param name="childDefinitionId">子の定義。</param>
+    /// <param name="starterPrincipalId">親の security snapshot に入れる開始者。</param>
+    /// <param name="starterDisabledAt">開始者の無効化日時。省略時は有効。</param>
+    /// <param name="grantedDefinitionId">開始者に許可する唯一の定義。省略時は許可を絞らない。</param>
+    /// <returns>子の開始と、作られた実行の記録。</returns>
+    private static ChildStartSut CreateChildStartSut(
+        SqliteTestDatabase sqlite,
+        Guid childDefinitionId,
+        Guid starterPrincipalId,
+        DateTime? starterDisabledAt = null,
+        Guid? grantedDefinitionId = null)
+    {
+        var tenantId = sqlite.TenantAccessor.TenantId!.Value;
+        var parentExecutionId = Guid.NewGuid();
+        var keys = new[] { WellKnownPermissionKeys.ExecutionsWrite };
+        var parentSnapshot = new ExecutionSecuritySnapshot
+        {
+            TenantId = tenantId,
+            StartedByPrincipalId = starterPrincipalId,
+            PrincipalType = "User",
+            EffectivePermissionKeys = keys,
+            PermissionSetHash = PermissionSetHash.Compute(keys),
+            AuthorizationContext = new AuthorizationContextSnapshot
+            {
+                ProjectId = Guid.NewGuid(),
+                ProjectRole = "admin",
+                GroupSnapshots = [],
+                IsTenantAdmin = false
+            },
+            EvaluationMode = SecurityEvaluationMode.Snapshot,
+            CapturedAt = DateTime.UtcNow
+        };
+        var executions = new FakeExecutionRepository
+        {
+            ByIdResult = new ExecutionRow
+            {
+                ExecutionId = parentExecutionId,
+                TenantId = tenantId,
+                DefinitionId = Guid.NewGuid(),
+                DefinitionVersionId = Guid.NewGuid(),
+                Status = ExecutionProjectionStatuses.Running,
+                StartedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+                SecuritySnapshotJson = ExecutionSecuritySnapshotJson.Serialize(parentSnapshot)
+            }
+        };
+        var sut = BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = new FakeExecutionEngine(),
+                DisplayIds = new FakeDisplayIdService { ResolveResultDefinition = childDefinitionId },
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("child"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executions,
+                Definitions = TestRepositoryFactory.CreateDefinitionRepository(),
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                ProjectAuthorization = new ProjectAuthorizationService(
+                    new ProjectRepository(new DefaultIdGenerator()),
+                    sqlite.TenantAccessor,
+                    new DenyTenantAdminAuthorization()),
+                Principals = new FixedUserPrincipalDataAccess(starterPrincipalId, tenantId, starterDisabledAt),
+                ResourceGrants = grantedDefinitionId is { } granted
+                    ? new FixedPrincipalResourceGrantStore(
+                    [
+                        new PrincipalResourceGrantRow
+                        {
+                            TenantId = tenantId,
+                            PrincipalId = starterPrincipalId,
+                            ResourceKind = PrincipalResourceGrantKinds.Definition,
+                            ResourceId = granted,
+                            CreatedAt = DateTime.UtcNow
+                        }
+                    ])
+                    : null,
+            });
+        sqlite.TenantAccessor.Set(new TenantContextState(tenantId, "worker", null, TenantLifecycle.Active));
+
+        return new ChildStartSut(
+            () => sut.StartAsync(
+                new StartExecutionRequest { DefinitionId = "child-def" },
+                idempotencyKey: null,
+                new CommandRequestContext("POST", "/internal/workflow-action", parentExecutionId),
+                CancellationToken.None),
+            executions);
+    }
+
+    /// <summary><see cref="CreateChildStartSut"/> の結果。</summary>
+    /// <param name="StartAsync">子を開始する。</param>
+    /// <param name="Executions">作られた実行の記録。</param>
+    private sealed record ChildStartSut(Func<Task<ExecutionResponse>> StartAsync, FakeExecutionRepository Executions);
 
     /// <summary>
     /// Reader のイベント送信は、子の待機の届け先を解決する前に 403 で止まる。

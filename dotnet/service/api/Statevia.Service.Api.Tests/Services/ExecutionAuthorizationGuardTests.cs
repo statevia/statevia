@@ -141,7 +141,8 @@ public sealed class ExecutionAuthorizationGuardTests
                 new EmptyPrincipalResourceGrantStore(),
                 db.TenantAccessor,
                 new MissingPrincipalDataAccess()),
-            db.TenantAccessor);
+            db.TenantAccessor,
+            new MissingPrincipalDataAccess());
 
         // Act & Assert
         await Assert.ThrowsAsync<NotFoundException>(() =>
@@ -446,7 +447,8 @@ public sealed class ExecutionAuthorizationGuardTests
                 resourceGrants ?? new EmptyPrincipalResourceGrantStore(),
                 accessor,
                 principals ?? new MissingPrincipalDataAccess()),
-            accessor);
+            accessor,
+            principals ?? new MissingPrincipalDataAccess());
     }
 
     /// <summary>Principal 付きのテナント文脈を作る。</summary>
@@ -593,6 +595,14 @@ public sealed class ExecutionAuthorizationGuardTests
             ExecuteCalls.Add((tenantId, projectId));
             return executeFailure is null ? Task.CompletedTask : Task.FromException(executeFailure);
         }
+
+        public Task EnsureCanExecuteForPrincipalAsync(
+            ICoreUnitOfWork uow,
+            Guid tenantId,
+            Guid principalId,
+            Guid projectId,
+            CancellationToken ct) =>
+            throw new NotImplementedException();
 
         public Task EnsureCanPublishAsync(
             ICoreUnitOfWork uow,
