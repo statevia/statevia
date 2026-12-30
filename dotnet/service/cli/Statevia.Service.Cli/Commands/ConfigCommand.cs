@@ -158,9 +158,9 @@ public static class ConfigCommand
             return 1;
         }
 
-        if (key == ConfigKey.ApiBase && !Uri.TryCreate(value.Trim(), UriKind.Absolute, out _))
+        if (key == ConfigKey.ApiBase && !CliApiBaseUrl.TryParse(value, out _))
         {
-            await Console.Error.WriteLineAsync("Invalid api-base URL.").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"Invalid api-base URL. {CliApiBaseUrl.FormatHint}").ConfigureAwait(false);
             return 1;
         }
 
@@ -188,9 +188,9 @@ public static class ConfigCommand
         if (string.IsNullOrWhiteSpace(value))
             return allowEmpty ? current : null;
 
-        if (key == ConfigKey.ApiBase && !Uri.TryCreate(value.Trim(), UriKind.Absolute, out _))
+        if (key == ConfigKey.ApiBase && !CliApiBaseUrl.TryParse(value, out _))
         {
-            await Console.Error.WriteLineAsync("Invalid api-base URL.").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"Invalid api-base URL. {CliApiBaseUrl.FormatHint}").ConfigureAwait(false);
             return null;
         }
 

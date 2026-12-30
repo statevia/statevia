@@ -133,6 +133,16 @@ public static class ModuleInstallCommand
             return 1;
         }
 
+        // 展開は既存の Module を置き換えるので、reload で使う URL の誤りは展開の前に断る。
+        Uri? reloadApiBaseUri = null;
+        if (!skipReload
+            && !string.IsNullOrWhiteSpace(resolvedApiBase)
+            && !CliApiBaseUrl.TryParse(resolvedApiBase, out reloadApiBaseUri))
+        {
+            await Console.Error.WriteLineAsync(CliApiBaseUrl.InvalidMessage).ConfigureAwait(false);
+            return 1;
+        }
+
         try
         {
             var installedDirectory = ModuleZipInstaller.Install(zipFile.FullName, tenantModulesRoot);
@@ -145,7 +155,7 @@ public static class ModuleInstallCommand
                 return 0;
             }
 
-            if (string.IsNullOrWhiteSpace(resolvedApiBase))
+            if (reloadApiBaseUri is null)
             {
                 await Console.Out.WriteLineAsync(
                         "Reload skipped: specify --api-base to call POST /internal/modules/reload.")
@@ -153,7 +163,7 @@ public static class ModuleInstallCommand
                 return 0;
             }
 
-            return await ReloadModulesAsync(resolvedApiBase, apiKey, normalizedTenantKey, ReloadTimeout)
+            return await ReloadModulesAsync(reloadApiBaseUri, apiKey, normalizedTenantKey, ReloadTimeout)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -164,13 +174,13 @@ public static class ModuleInstallCommand
     }
 
     /// <summary>reload を要求し、応答を待って結果を出力する。</summary>
-    /// <param name="apiBase">Service API の基底 URL。</param>
+    /// <param name="apiBaseUri">検証済みの Service API の基底 URL。</param>
     /// <param name="apiKey"><c>--api-key</c> の値。未指定なら保存済みの認証を使う。</param>
     /// <param name="tenantKey"><c>X-Tenant-Id</c> に載せる正規化済みのテナントキー。</param>
     /// <param name="timeout">応答を待つ時間の上限。コマンドは <see cref="ReloadTimeout"/> を渡し、テストだけが短くする。</param>
-    /// <returns>2xx なら 0。それ以外（認証の解決の失敗、不正な <c>--api-base</c>、接続の失敗、時間切れ、2xx 以外）は 1。</returns>
+    /// <returns>2xx なら 0。それ以外（認証の解決の失敗、接続の失敗、時間切れ、2xx 以外）は 1。</returns>
     internal static async Task<int> ReloadModulesAsync(
-        string apiBase,
+        Uri apiBaseUri,
         string? apiKey,
         string tenantKey,
         TimeSpan timeout)
@@ -190,12 +200,6 @@ public static class ModuleInstallCommand
         catch (CliHomeFileException ex)
         {
             await Console.Error.WriteLineAsync(ex.Message).ConfigureAwait(false);
-            return 1;
-        }
-
-        if (!Uri.TryCreate(apiBase, UriKind.Absolute, out var apiBaseUri))
-        {
-            await Console.Error.WriteLineAsync("Invalid --api-base URL.").ConfigureAwait(false);
             return 1;
         }
 

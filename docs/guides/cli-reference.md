@@ -52,6 +52,8 @@ CLI の非秘密設定・JWT・API キーは **`{UserProfile}/.statevia`** に�
 
 設定値（`api-base` / `tenant` / `modules-path`）の優先順位は **フラグ > 対応する環境変数 > ホーム `config`** です。
 
+`api-base` は `http://` か `https://` で始まる絶対 URL で指定します。`localhost:8080` のようにスキームが無い値は、どの源泉の値でも、API を呼ぶサブコマンドと `config set` がエラー（終了コード 1）にします。`module install` は展開の前に確かめるので、既存の Module は変わりません。
+
 | 環境変数 | 対象 |
 | --- | --- |
 | `STATEVIA_HOME` | ホームディレクトリ |

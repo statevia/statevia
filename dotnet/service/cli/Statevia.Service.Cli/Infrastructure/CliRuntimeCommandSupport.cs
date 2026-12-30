@@ -113,9 +113,9 @@ internal static class CliRuntimeCommandSupport
             return null;
         }
 
-        if (!Uri.TryCreate(resolvedApiBase, UriKind.Absolute, out var apiBaseUri))
+        if (!CliApiBaseUrl.TryParse(resolvedApiBase, out var apiBaseUri))
         {
-            await Console.Error.WriteLineAsync("Invalid --api-base URL.").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync(CliApiBaseUrl.InvalidMessage).ConfigureAwait(false);
             return null;
         }
 
