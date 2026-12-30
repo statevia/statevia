@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.23 |
-| 更新日 | 2026-12-27 |
+| Version | 1.24 |
+| 更新日 | 2026-12-30 |
 
 ---
+
+**Version 1.24（2026-12-30）**: リモートの Module Source のキャッシュの場所（`CacheRoot`）を足した。
 
 **Version 1.23（2026-12-27）**: `Statevia:Runtime:Worker:ActionParallelism`（Action の並列枠。既定 4）を足した。
 
@@ -73,6 +75,7 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `Statevia:Modules:Oci:*` | OCI Module Source | 未設定時はソース無効 |
 | `Statevia:Modules:S3:*` | S3 Module Source（`Enabled` / `Artifacts` 等） | 未設定時はソース無効 |
 | `Statevia:Modules:Git:*` | Git Module Source（`Enabled` / `Artifacts` 等。HTTP archive・GitHub / GitLab） | 未設定時はソース無効 |
+| `Statevia:Modules:Oci:CacheRoot` / `S3:CacheRoot` / `Git:CacheRoot` | 取得した Module を展開するディレクトリ。未設定時は `{ContentRoot}` の下の `oci-modules-cache` / `s3-modules-cache` / `git-modules-cache`。Service API と Worker の各プロセス（レプリカを含む）で別の場所にする。共有すると、読み込んだ Module のファイルをほかのプロセスが消すことがある | 共有しても起動時には検出しない |
 | `Statevia:ExecutionPolicy:*` | 実行モード下限・テナント Policy | 下表 Docker / Sandbox 制約を参照 |
 | `Statevia:ExecutionPolicy:Sandbox:ContainerProvider` | Container Mode のランタイム（例: `docker`） | `Image` 未設定でも**起動は継続**（実行時 fail-safe） |
 | `Statevia:ExecutionPolicy:Sandbox:TimeoutSeconds` | 実行タイムアウト秒（設定時 10〜3600）。デプロイ既定で、テナント上限 `sandbox.timeoutSeconds` で上書きできる | 範囲外、または天井キーを超える → **起動失敗** |

@@ -20,6 +20,11 @@ namespace Statevia.Infrastructure.Modules;
 /// 1 つの Action の違反はその Action だけを登録せず、ほかの Action は登録する。
 /// 登録した Module の中身を変えても、再起動まで反映しない（load した assembly を回収できないため）。
 /// </para>
+/// <para>
+/// リモートの Source を読む load は、取得から登録までを 1 つずつ行う。並行に走らせると、後の load が、
+/// 先に登録した Module のキャッシュを消して展開し直すため。効くのは 1 つのプロセスの中だけなので、
+/// キャッシュルートは複数のプロセスで共有しない。
+/// </para>
 /// </remarks>
 internal sealed class ModuleHost
 {
@@ -32,6 +37,9 @@ internal sealed class ModuleHost
     private readonly IModuleSignatureVerifier _signatureVerifier;
     private readonly ILogger<ModuleHost> _logger;
     private readonly object _sync = new();
+
+    /// <summary>リモートの Source の取得から登録までを、同時に 1 つに限る。</summary>
+    private readonly SemaphoreSlim _remoteLoadGate = new(1, 1);
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="moduleSource">Module を discover する Source（filesystem とリモートの集約）。</param>
@@ -57,6 +65,10 @@ internal sealed class ModuleHost
     }
 
     /// <summary>Module Source から discover し未 load の module を登録する。</summary>
+    /// <remarks>
+    /// <paramref name="discoverRemote"/> が <see langword="true"/> の load は、先に走っているリモートの load が終わるまで待つ。
+    /// 待っている間もキャンセルできる。filesystem だけの load は待たない。
+    /// </remarks>
     /// <param name="ownerTenantId">Module Action の所有者テナント ID（UUID 文字列）。</param>
     /// <param name="cancellationToken">キャンセル。</param>
     /// <param name="filesystemTenantKey">
@@ -69,6 +81,7 @@ internal sealed class ModuleHost
     /// <exception cref="ArgumentException">
     /// <paramref name="discoverFilesystem"/> が true なのに <paramref name="filesystemTenantKey"/> が空のとき。
     /// </exception>
+    /// <exception cref="OperationCanceledException">待機中、discover 中、または登録の合間にキャンセルされたとき。</exception>
     public async Task LoadAsync(
         string ownerTenantId,
         CancellationToken cancellationToken,
@@ -82,6 +95,33 @@ internal sealed class ModuleHost
             ArgumentException.ThrowIfNullOrWhiteSpace(filesystemTenantKey);
         }
 
+        if (!discoverRemote)
+        {
+            await DiscoverAndRegisterAsync(
+                ownerTenantId, filesystemTenantKey, discoverFilesystem, discoverRemote, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await _remoteLoadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await DiscoverAndRegisterAsync(
+                ownerTenantId, filesystemTenantKey, discoverFilesystem, discoverRemote, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _remoteLoadGate.Release();
+        }
+    }
+
+    /// <summary>指定した範囲の Source を discover し、見つかった Module を順に登録する。</summary>
+    private async Task DiscoverAndRegisterAsync(
+        string ownerTenantId,
+        string? filesystemTenantKey,
+        bool discoverFilesystem,
+        bool discoverRemote,
+        CancellationToken cancellationToken)
+    {
         var previousTenantKey = ModuleDiscoveryContext.TenantKey;
         var previousFilesystem = ModuleDiscoveryContext.DiscoverFilesystem;
         var previousRemote = ModuleDiscoveryContext.DiscoverRemote;

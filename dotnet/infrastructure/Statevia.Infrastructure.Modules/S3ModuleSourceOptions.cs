@@ -24,6 +24,7 @@ internal sealed class S3ModuleSourceOptions
     /// <summary>
     /// materialize 先のキャッシュルート絶対パス。未設定時は <c>{ContentRoot}/s3-modules-cache</c>。
     /// filesystem / OCI キャッシュとは分離し、二重 discover を避ける。
+    /// 展開の排他はプロセスの中だけなので、複数のプロセス（Service API と Worker など）で同じ場所を指定しない。
     /// </summary>
     public string? CacheRoot { get; set; }
 
