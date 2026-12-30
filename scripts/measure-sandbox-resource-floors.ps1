@@ -46,6 +46,9 @@
 
 .PARAMETER SkipGrpc
   grpcurl による ExecuteAction を省略し、起動安定性のみ測る（Timeout 測定では不可）。
+
+.PARAMETER TenantKey
+  Module を置くテナントディレクトリの名前。配置は {modulesRoot}/{TenantKey}/test.module/。
 #>
 [CmdletBinding()]
 param(
@@ -106,11 +109,12 @@ $timeoutLadder = @(
 )
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$moduleProject = Join-Path $repoRoot "dotnet/tests/Fixtures/ActionModules/TestActionModule/TestActionModule.csproj"
+$fixtureDir = Join-Path $repoRoot "dotnet/tests/Fixtures/ActionModules/TestActionModule"
+$moduleProject = Join-Path $fixtureDir "TestActionModule.csproj"
 $workRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("statevia-sandbox-floor-" + [guid]::NewGuid().ToString("N"))
 $modulesRoot = Join-Path $workRoot "modules"
-# Action Host の discover はテナント配下ではなく modules 直下の module ディレクトリを見る
-$moduleDir = Join-Path $modulesRoot "TestActionModule"
+# Action Host は modules 直下をテナントディレクトリとして読み、その子を Module ディレクトリとして探す
+$moduleDir = Join-Path $modulesRoot $TenantKey "test.module"
 $protoPath = Join-Path $repoRoot "dotnet/infrastructure/Statevia.Infrastructure.Actions.Grpc/Protos/action_execution.proto"
 $results = [System.Collections.Generic.List[object]]::new()
 
@@ -128,20 +132,16 @@ function Ensure-TestModuleLayout {
 
     # 出力先の対象フレームワークは、dotnet/Directory.Build.props の値をビルドシステムから読む（版を直書きしない）。
     $targetFramework = (& dotnet msbuild $moduleProject -getProperty:TargetFramework).Trim()
-    $outDir = Join-Path $repoRoot "dotnet/tests/Fixtures/ActionModules/TestActionModule/bin/Release/$targetFramework"
+    $outDir = Join-Path $fixtureDir "bin/Release/$targetFramework"
     $entryDll = Join-Path $outDir "TestActionModule.dll"
     if (-not (Test-Path $entryDll)) {
         throw "Built assembly not found: $entryDll"
     }
 
-    # Action Host テストの TestModuleLayout と同様、依存 DLL も同ディレクトリへ載せる
-    Get-ChildItem -Path $outDir -Filter "*.dll" | ForEach-Object {
-        Copy-Item -Force $_.FullName $moduleDir
-    }
-    $deps = Join-Path $outDir "TestActionModule.deps.json"
-    if (Test-Path $deps) {
-        Copy-Item -Force $deps $moduleDir
-    }
+    # Action Host テストの TestModuleLayout と同じ配置にする。DLL の名前は module.yaml の assembly に合わせる。
+    # 契約の DLL（Statevia.Core.*）は Action Host 側のものが使われるので置かない。
+    Copy-Item -Force $entryDll (Join-Path $moduleDir "test.module.dll")
+    Copy-Item -Force (Join-Path $fixtureDir "module.yaml") $moduleDir
 }
 
 function Test-TcpReady([string] $HostName, [int] $Port, [int] $TimeoutSeconds) {
