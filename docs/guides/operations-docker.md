@@ -298,6 +298,6 @@ CI ではスコープ `modules.reload` の API キーを `--api-key` または `
 - `POST /internal/modules/reload`（テナント管理者 JWT または `modules.reload`）で **自テナント**の再 scan / load。リモートの取得元（OCI・S3・Git）は全体で共有するので、`default` テナントで呼んだときだけ読み直す。取得元が復旧したあとの反映は、`default` テナントの reload か再起動で行う。
 - リモートの取得元からの取得は、`Artifacts` の 1 件ごとに 5 分で打ち切る（変更はできない）。打ち切った Module は登録せず、残りの Module の取得を続ける。どれを打ち切ったかは、`Failed to materialize` で始まる Error のログの `TimeoutException` で確かめる。メッセージに `deadline` があれば 5 分の期限、`client's own timeout` があれば取得元のクライアント自身の期限（Git は 1 リクエスト 100 秒）で打ち切られている。
 - 取得は 1 件ずつ順に行う。止まる取得元が複数あると、起動と reload は最長で「件数 × 5 分」かかる。
-- reload の応答を待たずに呼び出し側が切断すると、reload 全体が止まり、取得済みの Module も登録しない。CLI の `module install` は 100 秒で切断するので、取得に時間がかかるときは、応答を長く待てるクライアントで `POST /internal/modules/reload` を呼ぶか、再起動する。
+- reload の応答を待たずに呼び出し側が切断すると、reload 全体が止まり、取得済みの Module も登録しない。CLI の `module install` は応答を最長で 1 時間待つ。取得にそれより長くかかるときは、応答をさらに長く待てるクライアントで `POST /internal/modules/reload` を呼ぶか、再起動する。API の前にリバースプロキシを置くときは、プロキシの応答待ちの期限も取得にかかる時間より長くする。
 
 詳細は `docs/architecture/repository-layout.md` と `docs/specifications/actions/module-zip-layout.md` を参照。

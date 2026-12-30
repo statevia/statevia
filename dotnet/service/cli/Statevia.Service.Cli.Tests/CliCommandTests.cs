@@ -1,3 +1,4 @@
+using Statevia.Service.Cli.Commands;
 using Statevia.Service.Cli.Infrastructure;
 using System.IO.Compression;
 using System.Net;
@@ -347,6 +348,70 @@ public sealed class CliCommandTests : IDisposable
         // Assert
         await listenerTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, exitCode);
+    }
+
+    /// <summary>API へ接続できないとき、reload の失敗と再実行の案内を標準エラーに出して 1 を返す。</summary>
+    [Fact]
+    public async Task ModuleInstall_ReloadConnectionRefused_WritesGuidanceAndReturnsFailure()
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
+        CreateModuleZip(zipPath);
+        var port = GetFreeTcpPort();
+
+        // Act
+        var (exitCode, _, stderr) = await CliCommandTestSupport.RunAsync(
+            "module",
+            "install",
+            zipPath,
+            "--modules-path",
+            modulesRoot,
+            "--tenant",
+            "default",
+            "--api-base",
+            $"http://127.0.0.1:{port}",
+            "--api-key",
+            "test-api-key");
+
+        // Assert
+        Assert.Equal(1, exitCode);
+        Assert.StartsWith("Reload failed for tenant 'default': ", stderr, StringComparison.Ordinal);
+        Assert.Contains("retry reload or use --skip-reload.", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>応答が期限までに返らないとき、reload の失敗と再実行の案内を標準エラーに出して 1 を返す。</summary>
+    [Fact]
+    public async Task ReloadModules_ResponseTimeout_WritesGuidanceAndReturnsFailure()
+    {
+        // Arrange: 接続は受け付けるが、応答を返さないサーバー。
+        using var silentServer = new TcpListener(IPAddress.Loopback, 0);
+        silentServer.Start();
+        var port = ((IPEndPoint)silentServer.LocalEndpoint).Port;
+        var previousError = Console.Error;
+        using var errorWriter = new StringWriter();
+        Console.SetError(errorWriter);
+
+        // Act
+        int exitCode;
+        try
+        {
+            exitCode = await ModuleInstallCommand.ReloadModulesAsync(
+                $"http://127.0.0.1:{port}",
+                "test-api-key",
+                "default",
+                TimeSpan.FromMilliseconds(200));
+        }
+        finally
+        {
+            Console.SetError(previousError);
+        }
+
+        // Assert
+        var stderr = errorWriter.ToString();
+        Assert.Equal(1, exitCode);
+        Assert.StartsWith("Reload failed for tenant 'default': timed out ", stderr, StringComparison.Ordinal);
+        Assert.Contains("retry reload or use --skip-reload.", stderr, StringComparison.Ordinal);
     }
 
     /// <summary>reload は不正 api-base で失敗する。</summary>

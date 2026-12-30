@@ -226,7 +226,8 @@ statevia module install ./my-module.zip \
 | `--skip-reload` | reload をスキップ |
 
 - `--tenant` がどの源泉にも無い・不正キー（`..` 等）は非ゼロ終了。ルート直下への展開はしない。
-- reload のテナントは install で解決したテナントのみ（別フラグなし）。非 2xx は非ゼロ。トークンと API キーは標準出力に出さない。
+- reload のテナントは install で解決したテナントのみ（別フラグなし）。非 2xx・接続の失敗・時間切れは、`Reload failed for tenant ...` を標準エラーに出して終了コード 1。Module の展開は済んでいるので、原因を直してから `POST /internal/modules/reload` を呼ぶか、Service API を再起動する。トークンと API キーは標準出力に出さない。
+- reload の応答は最長で 1 時間待つ（変更はできない）。リモートの取得元の取得が終わるまで応答が返らないため（[operations-docker.md の「運用確認」](operations-docker.md#運用確認)）。API への接続は 30 秒で打ち切る。待っている間に中断すると、サーバーの reload も止まる。
 - reload 認証の優先順位: `--api-key` / `STATEVIA_API_KEY` → ホーム `secrets` → `auth login` の資格情報。
 - 本コマンドは **運用者／デプロイ向け**（modules 書き込み＝ホスト信頼境界）。テナント存在確認や容量上限は未実装。SaaS 向け強化は別途。
 - Git / S3 / OCI からの取得 CLI は未対応（プロセスグローバル Source 設定とは別）。
