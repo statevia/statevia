@@ -19,8 +19,8 @@ public sealed class DockerDotNetContainerClientTests
             NetworkMode: "bridge",
             CpuLimit: null,
             MemoryLimitMiB: null,
-            ModulesHostPath: null,
             ModulesContainerPath: "/app/modules",
+            ModulesMount: null,
             ContainerGrpcPort: 5001);
 
         // Act / Assert
@@ -114,17 +114,16 @@ public sealed class DockerDotNetContainerClientTests
 
         // Act
         var environment = DockerDotNetContainerClient.BuildContainerEnvironment(5001, "/app/modules/");
-        var bind = DockerDotNetContainerClient.BuildReadOnlyModulesBind(tenantDirectory, "/app/modules/");
-        var withoutHost = DockerDotNetContainerClient.BuildReadOnlyModulesBind(null, "/app/modules");
+        var bind = DockerDotNetContainerClient.BuildReadOnlyModulesBind(
+            new TenantModulesMount(tenantDirectory, "/app/modules/acme"));
+        var withoutHost = DockerDotNetContainerClient.BuildReadOnlyModulesBind(null);
 
         // Assert
         Assert.Equal(
             ["ASPNETCORE_URLS=http://+:5001", "STATEVIA_MODULES_PATH=/app/modules"],
             environment);
         Assert.DoesNotContain(environment, value => value.Contains(secretName, StringComparison.Ordinal));
-        Assert.NotNull(bind);
-        Assert.EndsWith(":ro", bind, StringComparison.Ordinal);
-        Assert.Contains(Path.GetFullPath(tenantDirectory), bind, StringComparison.Ordinal);
+        Assert.Equal($"{Path.GetFullPath(tenantDirectory)}:/app/modules/acme:ro", bind);
         Assert.Null(withoutHost);
     }
 

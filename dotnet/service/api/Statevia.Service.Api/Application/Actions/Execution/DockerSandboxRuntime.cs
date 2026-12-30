@@ -11,6 +11,10 @@ namespace Statevia.Service.Api.Application.Actions.Execution;
 /// v1 の <see cref="DockerSandboxOptions.ActionRuntimeProfile"/> は <c>dotnet-8.0</c> のみ。
 /// Engine 内部状態は渡さず、リクエストと入力のみを Host へ委譲する。
 /// </para>
+/// <para>
+/// Module は、実行テナントのディレクトリだけをコンテナの <c>{ModulesContainerPath}/{tenantKey}</c> へ読み取り専用でマウントする。
+/// Action Host は modules ルートの直下をテナントのディレクトリとして読むので、ルートへ直接マウントすると Module が見つからない。
+/// </para>
 /// </remarks>
 /// <param name="options">実行ポリシー（Sandbox.Docker 含む）。</param>
 /// <param name="docker">Docker クライアント境界。</param>
@@ -89,13 +93,14 @@ internal sealed class DockerSandboxRuntime(
         DockerStartedContainer? started = null;
         try
         {
-            var mount = await ResolveTenantModulesMountAsync(
+            var resolution = await ResolveTenantModulesMountAsync(
                 request,
                 dockerOptions.ModulesHostPath,
+                modulesContainerPath,
                 timeoutCts.Token).ConfigureAwait(false);
-            if (mount.RejectedResult is not null)
+            if (resolution.RejectedResult is not null)
             {
-                return mount.RejectedResult;
+                return resolution.RejectedResult;
             }
 
             started = await docker.StartActionHostContainerAsync(
@@ -104,8 +109,8 @@ internal sealed class DockerSandboxRuntime(
                     networkMode,
                     limits.CpuLimit,
                     limits.MemoryLimitMiB,
-                    mount.HostPath,
                     modulesContainerPath,
+                    resolution.Mount,
                     grpcPort),
                 timeoutCts.Token).ConfigureAwait(false);
 
@@ -157,22 +162,24 @@ internal sealed class DockerSandboxRuntime(
 
     /// <summary>
     /// <paramref name="configuredModulesHostPath"/> が無いときはマウントしない。
-    /// あるときは実行テナントのディレクトリだけを返す。解決できないときは Docker を呼ばない。
+    /// あるときは実行テナントのディレクトリだけを、コンテナの modules ルートの下の同じテナントキーへ割り当てる。
+    /// 解決できないときは Docker を呼ばない。
     /// </summary>
-    private async Task<TenantModulesMount> ResolveTenantModulesMountAsync(
+    private async Task<TenantModulesMountResolution> ResolveTenantModulesMountAsync(
         ActionExecutionRequest request,
         string? configuredModulesHostPath,
+        string modulesContainerPath,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(configuredModulesHostPath))
         {
-            return new TenantModulesMount(null, null);
+            return new TenantModulesMountResolution(null, null);
         }
 
         if (!Guid.TryParse(request.TenantId, out var tenantId))
         {
             DockerSandboxRuntimeLog.TenantModulesMountRejected(logger);
-            return new TenantModulesMount(null, Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage));
+            return new TenantModulesMountResolution(null, Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage));
         }
 
         string? tenantKey;
@@ -182,7 +189,8 @@ internal sealed class DockerSandboxRuntime(
             if (!string.IsNullOrWhiteSpace(tenantKey))
             {
                 var hostPath = TenantModulePath.ResolveTenantModulesRoot(configuredModulesHostPath.Trim(), tenantKey);
-                return new TenantModulesMount(hostPath, null);
+                var containerPath = $"{modulesContainerPath.TrimEnd('/')}/{TenantModulePath.NormalizeTenantKey(tenantKey)}";
+                return new TenantModulesMountResolution(new TenantModulesMount(hostPath, containerPath), null);
             }
         }
         catch (OperationCanceledException)
@@ -194,14 +202,14 @@ internal sealed class DockerSandboxRuntime(
 #pragma warning restore CA1031
         {
             DockerSandboxRuntimeLog.TenantModulesMountRejected(logger);
-            return new TenantModulesMount(null, Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage));
+            return new TenantModulesMountResolution(null, Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage));
         }
 
         DockerSandboxRuntimeLog.TenantModulesMountRejected(logger);
-        return new TenantModulesMount(null, Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage));
+        return new TenantModulesMountResolution(null, Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage));
     }
 
-    private readonly record struct TenantModulesMount(string? HostPath, ActionExecutionResult? RejectedResult);
+    private readonly record struct TenantModulesMountResolution(TenantModulesMount? Mount, ActionExecutionResult? RejectedResult);
 
     private static ActionExecutionResult TimedOut() =>
         Failure(ActionExecutionErrorCodes.SandboxTimeout, "Docker sandbox execution timed out.");
