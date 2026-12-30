@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.1 |
-| 更新日 | 2026-11-22 |
+| Version | 2.0 |
+| 更新日 | 2026-12-30 |
 | 関連 | [module-zip-layout.md](../specifications/actions/module-zip-layout.md), [operations-docker.md](operations-docker.md) |
 
 ---
+
+**Version 2.0（2026-12-30）**: 署名の対象を、entry DLL からファイル一覧（`{moduleDirectoryName}.files.sha256`）に変えた。以前の署名は `Untrusted` になるので、署名し直す（§3）。
 
 Action Module の署名検証は、Module の **改ざん検知**（Signed）と **運営による信頼**（Verified）を分離する。本書は発行者と運用者の責務と手順を示す。
 
@@ -24,7 +26,7 @@ Action Module の署名検証は、Module の **改ざん検知**（Signed）と
 
 | ロール | 担うこと | 担保される性質 |
 |--------|----------|----------------|
-| **発行者** | 鍵ペア生成・entry DLL への署名・`signature.json` 同梱 | 改ざんされていないこと（`Signed`） |
+| **発行者** | 鍵ペア生成・ファイル一覧の作成と署名・2 つのファイルの同梱 | 改ざんされていないこと（`Signed`） |
 | **運用者** | 信頼するフィンガープリントの登録（`TrustedSignerFingerprints`） | 運営が信頼した署名者であること（`Verified`） |
 
 **重要:** 発行者の手順だけでは `Signed` 止まりとなる。運用者がフィンガープリントを登録して初めて `Verified` に昇格する。`signature.json` 内の `signerName` は自己申告で、信頼判定には使われない（表示専用）。
@@ -40,7 +42,7 @@ sequenceDiagram
     participant Api as Service API
 
     Pub->>Pub: 鍵ペア生成 (一度だけ)
-    Pub->>Pub: entry DLL に署名 + signature.json 作成
+    Pub->>Pub: ファイル一覧を作って署名 + signature.json 作成
     Pub->>Ops: module zip + 公開鍵を配布
     Ops->>Ops: 公開鍵からフィンガープリントを算出
     Ops->>Ops: 真正性を帯域外で確認 (公式サイト等)
@@ -54,19 +56,28 @@ sequenceDiagram
 
 ## 3. 発行者の手順
 
-前提: アルゴリズム `RSA-SHA256`、`publicKeyPem` は SubjectPublicKeyInfo（`BEGIN PUBLIC KEY`）、署名対象は **entry DLL のバイト列**。
+前提: アルゴリズム `RSA-SHA256`、`publicKeyPem` は SubjectPublicKeyInfo（`BEGIN PUBLIC KEY`）、署名対象は **ファイル一覧 `{moduleDirectoryName}.files.sha256` のバイト列**。一覧には、`module.yaml` と依存 DLL を含む全ファイルの SHA-256 を並べる。
 
 ```bash
 # 1) 鍵ペア生成（秘密鍵は厳重保管。CI のシークレットストア等）
 openssl genrsa -out signer-private.pem 2048
 openssl rsa -in signer-private.pem -pubout -out signer-public.pem
 
-# 2) entry DLL に署名（SHA-256 + PKCS#1 v1.5）
-openssl dgst -sha256 -sign signer-private.pem -out sig.bin order.module/order.module.dll
+# 2) ファイル一覧を作る（署名に関わる 2 つのファイルは除く。パスの先頭に ./ を付けない）
+#    zip に入れる中身がすべてそろってから作る。後から足したファイルは Untrusted の原因になる
+(
+  cd order.module
+  find . -type f ! -path './order.module.files.sha256' ! -path './order.module.signature.json' -printf '%P\0' \
+    | LC_ALL=C sort -z | xargs -0 sha256sum
+) > files.sha256
+mv files.sha256 order.module/order.module.files.sha256
+
+# 3) ファイル一覧に署名（SHA-256 + PKCS#1 v1.5）
+openssl dgst -sha256 -sign signer-private.pem -out sig.bin order.module/order.module.files.sha256
 base64 -w0 sig.bin > sig.b64
 
-# 3) signature.json を module ディレクトリ直下に作成
-#    ファイル名は {moduleDirectoryName}.signature.json（entry DLL の兄弟）
+# 4) signature.json を module ディレクトリ直下に作成
+#    ファイル名は {moduleDirectoryName}.signature.json
 cat > order.module/order.module.signature.json <<EOF
 {
   "algorithm": "RSA-SHA256",
@@ -76,6 +87,8 @@ cat > order.module/order.module.signature.json <<EOF
 }
 EOF
 ```
+
+ファイル一覧は、改行を LF のままにする。署名した後に改行コードや中身を変えると、署名が合わなくなる。`find -printf` は GNU 版の機能なので、macOS では `findutils` を入れて `gfind` を使う。
 
 その後、`docs/specifications/actions/module-zip-layout.md` の手順で zip 化し、**公開鍵（またはフィンガープリント）を別経路で**運用者へ伝える。秘密鍵は配布しない。
 
@@ -111,7 +124,7 @@ openssl pkey -in signer-public.pem -pubin -pubout -outform DER | openssl dgst -s
 ```bash
 statevia auth login --api-base http://localhost:8080 --tenant default --username ops
 statevia module install ./order.module.zip --modules-path ./modules --api-base http://localhost:8080
-# 反映には Service API 再起動、または内部 reload が必要
+# 新しい Module は内部 reload、置き換えた Module は Service API・Worker・Action Host の再起動で反映する
 ```
 
 5. **確認**: `GET /v1/admin/modules`（テナント管理者 JWT または `modules.read`）で `status` と `message` を確認する。テナント管理者は Studio の `/admin/modules`（「アクションモジュール」）でも見られる。画面は reload しないので、反映は上の CLI の手順で行う。この一覧は TrustLevel を返さない。
@@ -125,7 +138,7 @@ statevia module install ./order.module.zip --modules-path ./modules --api-base h
 | `signature.json` なし | `Community`（`RequireSignature=true` なら登録 skip） | OutOfProcess |
 | 署名有効・フィンガープリント登録済み | `Verified` | OutOfProcess（開発は InProcess に緩和） |
 | 署名有効・フィンガープリント未登録 | `Signed`（改ざんなしのみ保証） | OutOfProcess（緩和なし） |
-| 署名不正・破損・未対応アルゴリズム | `Untrusted` | OutOfProcess（saas-shared は Container） |
+| 署名不正・破損・未対応アルゴリズム、ファイル一覧が無い・中身と合わない | `Untrusted` | OutOfProcess（saas-shared は Container） |
 
 UI / 一覧で `signerName` を表示する場合は、必ず `TrustLevel` とセットで提示する（例: `Acme Corp (Signed)` / `Acme Corp (Verified)`）。
 
@@ -134,8 +147,8 @@ UI / 一覧で `signerName` を表示する場合は、必ず `TrustLevel` と�
 ## 6. 鍵ローテーション・失効
 
 - **追加**: 新鍵のフィンガープリントを `TrustedSignerFingerprints` に追記する（旧鍵と一時併存可）。
-- **降格**: 漏洩・廃止した鍵はフィンガープリントを配列から除去する。次回 reload / 起動で該当 Module は `Verified` → `Signed` に降格する。
-- **将来拡張**: 即時の失効リスト（`RevokedSignerFingerprints`）と、依存 DLL も含む manifest 署名は拡張ポイントとして設計済み（詳細は [actions/platform.md](../specifications/actions/platform.md)）。
+- **降格**: 漏洩・廃止した鍵はフィンガープリントを配列から除去する。次回の起動で該当 Module は `Verified` → `Signed` に降格する。
+- **将来拡張**: 即時の失効リスト（`RevokedSignerFingerprints`）は拡張ポイントとして設計済み（詳細は [actions/platform.md](../specifications/actions/platform.md)）。
 
 ---
 
@@ -143,5 +156,7 @@ UI / 一覧で `signerName` を表示する場合は、必ず `TrustLevel` と�
 
 - 信頼の起点は **運用者の `TrustedSignerFingerprints` のみ**。`signature.json` 同梱の公開鍵・`signerName` は信頼判定に使わない。`signerName` を詐称しても未登録なら `Signed` 止まり。
 - フィンガープリントは `publicKeyPem` から **Service API が再計算**した値で照合する（manifest 申告値は不採用）。
-- 現状の署名対象は **entry DLL 単体**。同梱依存 DLL の差し替えは検知できないため、信頼境界は entry DLL のみと理解する。
+- 署名は Module ディレクトリの**全ファイル**に効く。`module.yaml` や依存 DLL の書き換え、足されたファイル、シンボリックリンクがあれば `Untrusted` になる。
+- `Untrusted` でも登録はされ、隔離の強い実行モードで動く。登録を止める設定 `RequireSignature=true` が拒むのは、署名ファイルの無い Module だけである。
+- 検査するのは登録のときだけで、常駐の Action Host は検査しない。登録した後の書き換えは、modules ディレクトリの権限で防ぐ。
 - 秘密鍵は配布・コミットしない。署名は CI 等の保護された環境で行う。

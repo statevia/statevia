@@ -40,7 +40,6 @@ public sealed class ModuleLoadHostedServiceTests
             catalog,
             loadCatalog,
             verifier,
-            provider,
             Options.Create(new ModuleHostOptions()),
             NullLogger<ModuleHost>.Instance);
         var dependencies = new ModuleLoadHostedServiceDependencies(
@@ -55,7 +54,7 @@ public sealed class ModuleLoadHostedServiceTests
         await hostedService.StartAsync(CancellationToken.None);
 
         // Act
-        CreateModuleLayoutFromBuiltAssembly("test.module", modulesRoot, tenantKey: "default");
+        TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"));
         var loaded = await WaitUntilAsync(
             () => catalog.Exists("test.module.echo"),
             TimeSpan.FromSeconds(10));
@@ -114,30 +113,6 @@ public sealed class ModuleLoadHostedServiceTests
         }
 
         return condition();
-    }
-
-    private static void CreateModuleLayoutFromBuiltAssembly(
-        string moduleDirectoryName,
-        string modulesRoot,
-        string tenantKey = "default")
-    {
-        var moduleDirectory = Path.Combine(modulesRoot, tenantKey, moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        var targetPath = Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll");
-        File.Copy(builtAssemblyPath, targetPath, overwrite: true);
-
-        foreach (var dependency in Directory.GetFiles(Path.GetDirectoryName(builtAssemblyPath)!, "*.dll"))
-        {
-            var dependencyName = Path.GetFileName(dependency);
-            if (string.Equals(dependencyName, Path.GetFileName(targetPath), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            File.Copy(dependency, Path.Combine(moduleDirectory, dependencyName), overwrite: true);
-        }
     }
 
     private static string CreateTempDirectory()

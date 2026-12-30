@@ -6,6 +6,7 @@ namespace Statevia.Core.Actions.Abstractions.Modules;
 /// 複数 Source は実装側の Composite が <see cref="Priority"/> 昇順で集約する。
 /// 同一 Module（modules ルート直下のディレクトリ名が一致）が複数 Source から発見された場合は
 /// 高優先（数値が小さい）側が勝ち、低優先側は警告ログを残して破棄する。
+/// ただし <c>module.yaml</c> の無い Module は、優先度に関わらず <c>module.yaml</c> のある Module に負ける。登録できる Module を隠さないため。
 /// </para>
 /// </remarks>
 public interface IModuleSource

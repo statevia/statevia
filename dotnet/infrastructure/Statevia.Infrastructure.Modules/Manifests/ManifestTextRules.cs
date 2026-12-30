@@ -23,6 +23,16 @@ internal static class ManifestTextRules
         && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-')
         && value.Split('.').All(segment => segment.Length > 0);
 
+    /// <summary>Statevia 本体の Builtin Action の名前空間に入る ID か。</summary>
+    /// <remarks>
+    /// Catalog は全テナントで共有する。Module がこの名前空間に別の版を登録すると、版を書かない Builtin の参照が
+    /// 1 つに決まらなくなり、ほかのテナントの定義と実行まで失敗する。
+    /// </remarks>
+    /// <param name="value">moduleId か actionId。</param>
+    /// <returns>Builtin の名前空間なら <see langword="true"/>。</returns>
+    public static bool IsBuiltinNamespace(string value) =>
+        $"{value}.".StartsWith("statevia.action.builtin.", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>表示名として正しいか。制御文字を認めない。</summary>
     /// <param name="value">確かめる値。</param>
     /// <returns>正しければ <see langword="true"/>。</returns>

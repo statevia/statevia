@@ -1,11 +1,9 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Infrastructure.Modules;
 using Statevia.Service.Api.Application.Actions.Catalog;
-using System.IO.Compression;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Modules;
 
@@ -20,7 +18,7 @@ public sealed class OciModuleSourceTests
     {
         // Arrange
         var fetcher = new FakeOciArtifactFetcher();
-        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", BuildModuleZip("test.module"), "sha256:abc123");
+        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", TestModuleFiles.BuildZip(), "sha256:abc123");
         var sut = CreateSut(fetcher, new OciModuleSourceOptions
         {
             Enabled = true,
@@ -41,7 +39,7 @@ public sealed class OciModuleSourceTests
         // Assert
         var module = Assert.Single(discovered);
         Assert.Equal("test.module", module.ModuleDirectoryName);
-        Assert.True(File.Exists(module.EntryAssemblyPath));
+        Assert.True(File.Exists(Path.Combine(module.ModuleDirectory, ModuleManifest.FileName)));
         Assert.Equal("oci:ghcr.io/myorg/test.module:1.0.0", module.SourceLabel);
     }
 
@@ -86,7 +84,7 @@ public sealed class OciModuleSourceTests
         // Arrange
         var fetcher = new FakeOciArtifactFetcher();
         fetcher.SetFailure("ghcr.io", "myorg/broken", "1.0.0");
-        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", BuildModuleZip("test.module"), "sha256:def456");
+        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", TestModuleFiles.BuildZip(), "sha256:def456");
         var sut = CreateSut(fetcher, new OciModuleSourceOptions
         {
             Enabled = true,
@@ -122,7 +120,7 @@ public sealed class OciModuleSourceTests
     {
         // Arrange
         var fetcher = new FakeOciArtifactFetcher();
-        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", BuildModuleZip("test.module"), "sha256:feed01");
+        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", TestModuleFiles.BuildZip(), "sha256:feed01");
         var sut = CreateSut(fetcher, new OciModuleSourceOptions
         {
             Enabled = true,
@@ -151,7 +149,7 @@ public sealed class OciModuleSourceTests
     {
         // Arrange
         var fetcher = new FakeOciArtifactFetcher();
-        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", BuildModuleZip("test.module"), "sha256:cache01");
+        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", TestModuleFiles.BuildZip(), "sha256:cache01");
         var cacheRoot = CreateTempDirectory();
         var options = new OciModuleSourceOptions
         {
@@ -173,7 +171,7 @@ public sealed class OciModuleSourceTests
         Assert.Single(second);
         Assert.Equal(2, fetcher.ResolveCount);
         Assert.Equal(1, fetcher.FetchCount);
-        Assert.Equal(first[0].EntryAssemblyPath, second[0].EntryAssemblyPath);
+        Assert.Equal(first[0].ModuleDirectory, second[0].ModuleDirectory);
     }
 
     /// <summary>digest 参照でキャッシュ済みなら Resolve / Fetch とも呼ばず再利用する。</summary>
@@ -183,7 +181,7 @@ public sealed class OciModuleSourceTests
         // Arrange
         const string digest = "sha256:direct01";
         var fetcher = new FakeOciArtifactFetcher();
-        fetcher.SetModule("ghcr.io", "myorg/test.module", digest, BuildModuleZip("test.module"), digest);
+        fetcher.SetModule("ghcr.io", "myorg/test.module", digest, TestModuleFiles.BuildZip(), digest);
         var cacheRoot = CreateTempDirectory();
         var options = new OciModuleSourceOptions
         {
@@ -207,6 +205,70 @@ public sealed class OciModuleSourceTests
         Assert.Equal(0, fetcher.FetchCount);
     }
 
+    /// <summary>直下にファイルを置いた zip は、何度取得しても、リポジトリ名の同じディレクトリに展開する。</summary>
+    [Fact]
+    public async Task DiscoverAsync_WhenFlatZipRefetched_UsesSameDirectory()
+    {
+        // Arrange
+        var fetcher = new FakeOciArtifactFetcher();
+        fetcher.SetModule(
+            "ghcr.io", "myorg/test.module", "1.0.0", TestModuleFiles.BuildZip(includeManifest: false, flat: true), "sha256:flat01");
+        var sut = CreateSut(fetcher, new OciModuleSourceOptions
+        {
+            Enabled = true,
+            Artifacts =
+            [
+                new OciModuleArtifactOptions
+                {
+                    Registry = "ghcr.io",
+                    Repository = "myorg/test.module",
+                    Reference = "1.0.0",
+                },
+            ],
+        });
+
+        // Act
+        var first = Assert.Single(await sut.DiscoverAsync(CancellationToken.None));
+        var second = Assert.Single(await sut.DiscoverAsync(CancellationToken.None));
+
+        // Assert
+        Assert.Equal("test.module", first.ModuleDirectoryName);
+        Assert.Equal(first.ModuleDirectory, second.ModuleDirectory);
+    }
+
+    /// <summary><c>module.yaml</c> の無い Module も渡し、ModuleHost がロード記録に理由を残す。</summary>
+    [Fact]
+    public async Task DiscoverAsync_WhenManifestMissing_LetsModuleHostRecordReason()
+    {
+        // Arrange
+        var fetcher = new FakeOciArtifactFetcher();
+        fetcher.SetModule("ghcr.io", "myorg/test.module", "1.0.0", TestModuleFiles.BuildZip(includeManifest: false), "sha256:nomanifest01");
+        var sut = CreateSut(fetcher, new OciModuleSourceOptions
+        {
+            Enabled = true,
+            Artifacts =
+            [
+                new OciModuleArtifactOptions
+                {
+                    Registry = "ghcr.io",
+                    Repository = "myorg/test.module",
+                    Reference = "1.0.0",
+                },
+            ],
+        });
+        var loadCatalog = new ModuleLoadCatalog();
+        var host = CreateModuleHost(new InMemoryActionCatalog(), loadCatalog);
+
+        // Act
+        var module = Assert.Single(await sut.DiscoverAsync(CancellationToken.None));
+        host.LoadDiscoveredModule(module, OwnerTenantId);
+
+        // Assert
+        var record = Assert.Single(loadCatalog.GetRecords());
+        Assert.Equal(ModuleLoadStatus.Skipped, record.Status);
+        Assert.Equal("module.yaml was rejected (ManifestMissing)", record.Message);
+    }
+
     private static OciModuleSource CreateSut(IOciArtifactFetcher fetcher, OciModuleSourceOptions options)
     {
         options.CacheRoot ??= CreateTempDirectory();
@@ -217,34 +279,18 @@ public sealed class OciModuleSourceTests
             NullLogger<OciModuleSource>.Instance);
     }
 
-    private static ModuleHost CreateModuleHost(InMemoryActionCatalog catalog)
+    private static ModuleHost CreateModuleHost(InMemoryActionCatalog catalog, ModuleLoadCatalog? loadCatalog = null)
     {
         var verifier = new ModuleSignatureVerifier(
             Options.Create(new ModuleSigningOptions()),
             NullLogger<ModuleSignatureVerifier>.Instance);
-        var provider = new ServiceCollection().BuildServiceProvider();
         return new ModuleHost(
             new EmptyModuleSource(),
             catalog,
-            new ModuleLoadCatalog(),
+            loadCatalog ?? new ModuleLoadCatalog(),
             verifier,
-            provider,
             Options.Create(new ModuleHostOptions()),
             NullLogger<ModuleHost>.Instance);
-    }
-
-    private static byte[] BuildModuleZip(string moduleDirectoryName)
-    {
-        var staging = CreateTempDirectory();
-        var moduleDirectory = Path.Combine(staging, moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        File.Copy(builtAssemblyPath, Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll"), overwrite: true);
-
-        var zipPath = Path.Combine(CreateTempDirectory(), $"{moduleDirectoryName}.zip");
-        ZipFile.CreateFromDirectory(staging, zipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
-        return File.ReadAllBytes(zipPath);
     }
 
     private static string CreateTempDirectory()

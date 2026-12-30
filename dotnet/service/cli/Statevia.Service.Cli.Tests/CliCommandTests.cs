@@ -81,7 +81,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -108,7 +108,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -134,7 +134,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -157,7 +157,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -225,7 +225,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -249,7 +249,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -275,7 +275,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var port = GetFreeTcpPort();
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -317,7 +317,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var port = GetFreeTcpPort();
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -356,7 +356,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -384,7 +384,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var previousOut = Console.Out;
         var previousError = Console.Error;
         using var outWriter = new StringWriter();
@@ -428,7 +428,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var port = GetFreeTcpPort();
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -473,7 +473,7 @@ public sealed class CliCommandTests : IDisposable
         Environment.SetEnvironmentVariable("STATEVIA_API_KEY", "env-api-key");
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var port = GetFreeTcpPort();
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -516,7 +516,7 @@ public sealed class CliCommandTests : IDisposable
             ApiBase: null));
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var port = GetFreeTcpPort();
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -560,7 +560,7 @@ public sealed class CliCommandTests : IDisposable
             ApiBase: null));
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var previousError = Console.Error;
         using var errorWriter = new StringWriter();
         Console.SetError(errorWriter);
@@ -1061,7 +1061,7 @@ public sealed class CliCommandTests : IDisposable
         var modulesPathFile = Path.Combine(CreateTempDirectory(), "modules-file");
         await File.WriteAllTextAsync(modulesPathFile, "blocked");
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
 
         // Act
         var exitCode = await Program.Main([
@@ -1545,7 +1545,7 @@ public sealed class CliCommandTests : IDisposable
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         new CliConfigStore().Save(new CliConfigFile(Tenant: "acme-corp"));
 
         // Act
@@ -1572,7 +1572,7 @@ public sealed class CliCommandTests : IDisposable
         new CliSecretsStore().SaveApiKey(apiKey);
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
-        CreateZip(zipPath, ("test.module/test.module.dll", "MZ"u8.ToArray()));
+        CreateModuleZip(zipPath);
         var port = GetFreeTcpPort();
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -1616,6 +1616,22 @@ public sealed class CliCommandTests : IDisposable
     {
         using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
     }
+
+    /// <summary>違反の無い <c>module.yaml</c> を持つ <c>test.module</c> の zip を作る。</summary>
+    private static void CreateModuleZip(string zipPath) =>
+        CreateZip(
+            zipPath,
+            ("test.module/test.module.dll", "MZ"u8.ToArray()),
+            ("test.module/module.yaml", """
+                moduleId: test.module
+                name: Test
+                version: "1.0.0"
+                execution: { runtime: dotnet }
+                actions:
+                  - actionId: test.module.echo
+                    execution: { entrypoint: { assembly: test.module.dll, type: Test.EchoState } }
+                    publication: { displayName: Echo, inputSchema: { type: object }, outputSchema: { type: object } }
+                """u8.ToArray()));
 
     private static void CreateZip(string zipPath, params (string EntryName, byte[] Content)[] entries)
     {

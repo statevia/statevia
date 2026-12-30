@@ -135,7 +135,7 @@ export type KnownAdminModuleStatus = "Loaded" | "Failed" | "Skipped" | "Duplicat
 
 /**
  * `GET /v1/admin/modules` の 1 件。プロセスがロードを試みた Module の結果で、テナントは呼び出し元に限る。
- * 画面用に項目を削らず、契約の全項目を持つ。契約はサーバーのファイル配置（entry DLL のパス）を返さない。
+ * 画面用に項目を削らず、契約の全項目を持つ。契約はサーバーのファイル配置（Module ディレクトリのパス）を返さない。
  */
 export type AdminModule = {
   /** Module ID。 */
@@ -146,7 +146,7 @@ export type AdminModule = {
   version: string;
   /** ロード結果。既知の値は `KnownAdminModuleStatus`。それ以外もそのまま持つ。 */
   status: string;
-  /** entry DLL の SHA256（16 進）。 */
+  /** Module の全ファイルから計算した SHA256（16 進）。計算できなければ空文字。 */
   sha256: string;
   /** 取得元のラベル（filesystem 由来は `filesystem`、OCI 由来は `oci:…`）。Source がラベルを付けないときは null。 */
   sourceLabel?: string | null;

@@ -16,7 +16,7 @@ internal sealed class ModuleLoadCatalog
         }
     }
 
-    /// <summary>load 結果を追記する（同一 entry パスは上書き更新）。</summary>
+    /// <summary>load 結果を追記する（同じ Module ディレクトリは上書き更新）。</summary>
     /// <param name="record">追記するレコード。</param>
     public void Upsert(ModuleLoadRecord record)
     {
@@ -25,7 +25,7 @@ internal sealed class ModuleLoadCatalog
         lock (_sync)
         {
             var index = _records.FindIndex(
-                existing => EntryAssemblyPathEquals(existing.EntryAssemblyPath, record.EntryAssemblyPath));
+                existing => ModuleDirectoryEquals(existing.ModuleDirectory, record.ModuleDirectory));
             if (index >= 0)
             {
                 _records[index] = record;
@@ -36,21 +36,21 @@ internal sealed class ModuleLoadCatalog
         }
     }
 
-    /// <summary>entry パスが Loaded のレコードとして存在するか。</summary>
-    /// <param name="entryAssemblyPath">entry DLL 絶対パス。大文字小文字を区別せずに比べる。</param>
-    /// <returns>同じ entry パスのレコードがあり、状態が <see cref="ModuleLoadStatus.Loaded"/> なら <see langword="true"/>。</returns>
-    public bool IsLoaded(string entryAssemblyPath)
+    /// <summary>Module ディレクトリが Loaded のレコードとして存在するか。</summary>
+    /// <param name="moduleDirectory">Module ディレクトリの絶対パス。大文字小文字を区別せずに比べる。</param>
+    /// <returns>同じ Module ディレクトリのレコードがあり、状態が <see cref="ModuleLoadStatus.Loaded"/> なら <see langword="true"/>。</returns>
+    public bool IsLoaded(string moduleDirectory)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(entryAssemblyPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
 
         lock (_sync)
         {
             return _records.Any(
-                record => EntryAssemblyPathEquals(record.EntryAssemblyPath, entryAssemblyPath)
+                record => ModuleDirectoryEquals(record.ModuleDirectory, moduleDirectory)
                     && record.Status == ModuleLoadStatus.Loaded);
         }
     }
 
-    private static bool EntryAssemblyPathEquals(string left, string right) =>
+    private static bool ModuleDirectoryEquals(string left, string right) =>
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 }

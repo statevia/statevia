@@ -24,7 +24,7 @@ public sealed class ModuleHostTests
     public async Task LoadAsync_WhenValidModule_RegistersActions()
     {
         // Arrange
-        var modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
+        var modulesRoot = CreateModulesRootWithTestModule();
         var host = CreateHost(modulesRoot);
 
         // Act
@@ -53,7 +53,7 @@ public sealed class ModuleHostTests
     public async Task LoadAsync_WhenDuplicateActionId_SkipsAndKeepsExisting()
     {
         // Arrange
-        var modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
+        var modulesRoot = CreateModulesRootWithTestModule();
         var host = CreateHost(modulesRoot);
         host.Catalog.Register(
             new ActionDescriptor
@@ -82,11 +82,10 @@ public sealed class ModuleHostTests
     {
         // Arrange
         var modulesRoot = CreateTempDirectory();
-        var brokenDirectory = Path.Combine(modulesRoot, "default", "broken-module");
-        Directory.CreateDirectory(brokenDirectory);
-        await File.WriteAllTextAsync(Path.Combine(brokenDirectory, "broken-module.dll"), "not-a-dll");
+        var brokenDirectory = TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"), "broken-module");
+        await File.WriteAllTextAsync(Path.Combine(brokenDirectory, TestModuleFiles.AssemblyFileName), "not-a-dll");
 
-        CreateModuleLayoutFromBuiltAssembly("test.module", modulesRoot);
+        TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"));
 
         var host = CreateHost(modulesRoot);
 
@@ -105,9 +104,8 @@ public sealed class ModuleHostTests
     {
         // Arrange
         var modulesRoot = CreateTempDirectory();
-        var brokenDirectory = Path.Combine(modulesRoot, "default", "broken-module");
-        Directory.CreateDirectory(brokenDirectory);
-        await File.WriteAllTextAsync(Path.Combine(brokenDirectory, "broken-module.dll"), "not-a-dll");
+        var brokenDirectory = TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"), "broken-module");
+        await File.WriteAllTextAsync(Path.Combine(brokenDirectory, TestModuleFiles.AssemblyFileName), "not-a-dll");
         var host = CreateHost(modulesRoot);
 
         // Act
@@ -124,7 +122,7 @@ public sealed class ModuleHostTests
     public async Task LoadAsync_WhenDefinitionUsesPluginAction_CompilesForOwnerTenant()
     {
         // Arrange
-        var modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
+        var modulesRoot = CreateModulesRootWithTestModule();
         var host = CreateHost(modulesRoot);
         await host.Host.LoadAsync(OwnerTenantId, CancellationToken.None, filesystemTenantKey: "default");
         DefinitionCompilerService.RegisterBuiltinActions(host.Catalog);
@@ -165,10 +163,10 @@ public sealed class ModuleHostTests
     public async Task LoadAsync_WhenValidSignatureTrusted_RegistersAsVerified()
     {
         // Arrange
-        var modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
-        var entryPath = Path.Combine(modulesRoot, "default", "test.module", "test.module.dll");
+        var modulesRoot = CreateModulesRootWithTestModule();
+        var moduleDirectory = Path.Combine(modulesRoot, "default", "test.module");
         using var rsa = ModuleSignatureTestHelper.CreateSigningKey();
-        ModuleSignatureTestHelper.WriteSignatureFile(entryPath, rsa, signerName: "Statevia Official");
+        ModuleSignatureTestHelper.WriteSignatureFile(moduleDirectory, rsa, signerName: "Statevia Official");
         var host = CreateHost(modulesRoot, new ModuleSigningOptions
         {
             TrustedSignerFingerprints = [ModuleSignatureTestHelper.ComputeFingerprint(rsa)],
@@ -189,10 +187,10 @@ public sealed class ModuleHostTests
     public async Task LoadAsync_WhenValidSignatureUntrusted_RegistersAsSigned()
     {
         // Arrange
-        var modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
-        var entryPath = Path.Combine(modulesRoot, "default", "test.module", "test.module.dll");
+        var modulesRoot = CreateModulesRootWithTestModule();
+        var moduleDirectory = Path.Combine(modulesRoot, "default", "test.module");
         using var rsa = ModuleSignatureTestHelper.CreateSigningKey();
-        ModuleSignatureTestHelper.WriteSignatureFile(entryPath, rsa);
+        ModuleSignatureTestHelper.WriteSignatureFile(moduleDirectory, rsa);
         var host = CreateHost(modulesRoot, new ModuleSigningOptions
         {
             TrustedSignerFingerprints = ["00DEADBEEF"],
@@ -212,7 +210,7 @@ public sealed class ModuleHostTests
     public async Task LoadAsync_WhenSignatureRequiredAndMissing_SkipsModule()
     {
         // Arrange
-        var modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
+        var modulesRoot = CreateModulesRootWithTestModule();
         var host = CreateHost(modulesRoot, new ModuleSigningOptions { RequireSignature = true });
 
         // Act
@@ -221,6 +219,107 @@ public sealed class ModuleHostTests
         // Assert
         Assert.False(host.Catalog.Exists("test.module.echo"));
         Assert.Equal(ModuleLoadStatus.Skipped, host.LoadCatalog.GetRecords().Single().Status);
+    }
+
+    /// <summary><c>module.yaml</c> が無い、または Module の違反があれば <c>Skipped</c> にし、理由の種類だけを残す。</summary>
+    [Theory]
+    [InlineData(null, "module.yaml was rejected (ManifestMissing)")]
+    [InlineData("secretKey: secret-value", "module.yaml was rejected (UnknownKey, MissingValue)")]
+    public async Task LoadAsync_WhenManifestRejected_RecordsSkippedWithReasonOnly(string? manifest, string expectedMessage)
+    {
+        // Arrange
+        var modulesRoot = CreateModulesRootWithTestModule();
+        var manifestPath = Path.Combine(modulesRoot, "default", "test.module", ModuleManifest.FileName);
+        File.Delete(manifestPath);
+        if (manifest is not null)
+        {
+            await File.WriteAllTextAsync(manifestPath, manifest);
+        }
+
+        var host = CreateHost(modulesRoot);
+
+        // Act
+        await host.Host.LoadAsync(OwnerTenantId, CancellationToken.None, filesystemTenantKey: "default");
+
+        // Assert
+        Assert.False(host.Catalog.Exists("test.module.echo"));
+        var record = Assert.Single(host.LoadCatalog.GetRecords());
+        Assert.Equal((ModuleLoadStatus.Skipped, expectedMessage), (record.Status, record.Message));
+    }
+
+    /// <summary>一部の Action だけの違反では、違反の無い Action を登録し、登録しなかった件数を残す。</summary>
+    [Fact]
+    public async Task LoadAsync_WhenSomeActionsAreInvalid_RegistersOnlyValidActions()
+    {
+        // Arrange
+        var modulesRoot = CreateModulesRootWithTestModule();
+        await File.AppendAllTextAsync(
+            Path.Combine(modulesRoot, "default", "test.module", ModuleManifest.FileName),
+            """
+
+              - actionId: wrong.prefix.action
+                execution:
+                  entrypoint: { assembly: test.module.dll, type: Some.Type }
+                publication:
+                  displayName: Wrong prefix
+                  inputSchema: { type: object }
+                  outputSchema: { type: object }
+              - actionId: test.module.missingtype
+                execution:
+                  entrypoint: { assembly: test.module.dll, type: Some.Missing.Type }
+                publication:
+                  displayName: Missing type
+                  inputSchema: { type: object }
+                  outputSchema: { type: object }
+            """);
+        var host = CreateHost(modulesRoot);
+
+        // Act
+        await host.Host.LoadAsync(OwnerTenantId, CancellationToken.None, filesystemTenantKey: "default");
+
+        // Assert
+        var record = Assert.Single(host.LoadCatalog.GetRecords());
+        Assert.Equal(
+            (ModuleLoadStatus.Loaded, "Registered 1 action(s), 2 skipped, 0 duplicate"),
+            (record.Status, record.Message));
+        Assert.Equal(["test.module.echo"], record.ModuleDescriptor!.ActionIds);
+        Assert.False(host.Catalog.Exists("test.module.missingtype"));
+    }
+
+    /// <summary>CLI の検査を通った zip は、展開した後の scan で登録される。</summary>
+    [Fact]
+    public async Task LoadAsync_WhenInstalledFromZip_RegistersActions()
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
+        await File.WriteAllBytesAsync(zipPath, TestModuleFiles.BuildZip());
+        ModuleZipInstaller.Install(zipPath, Path.Combine(modulesRoot, "default"));
+        var host = CreateHost(modulesRoot);
+
+        // Act
+        await host.Host.LoadAsync(OwnerTenantId, CancellationToken.None, filesystemTenantKey: "default");
+
+        // Assert
+        Assert.True(host.Catalog.Exists("test.module.echo"));
+    }
+
+    /// <summary>ロード記録の SHA-256 は、起動口の DLL 以外のファイルが変わっても変わる。</summary>
+    [Fact]
+    public async Task LoadAsync_WhenOtherFileDiffers_RecordsDifferentSha256()
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"), "a");
+        var changed = TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"), "b");
+        await File.AppendAllTextAsync(Path.Combine(changed, ModuleManifest.FileName), "\n# changed\n");
+        var host = CreateHost(modulesRoot);
+
+        // Act
+        await host.Host.LoadAsync(OwnerTenantId, CancellationToken.None, filesystemTenantKey: "default");
+
+        // Assert
+        Assert.Equal(2, host.LoadCatalog.GetRecords().Select(record => record.Sha256).Distinct().Count());
     }
 
     private static TestModuleHost CreateHost(string modulesRoot, ModuleSigningOptions? signingOptions = null)
@@ -233,42 +332,20 @@ public sealed class ModuleHostTests
         var verifier = new ModuleSignatureVerifier(
             Options.Create(signingOptions ?? new ModuleSigningOptions()),
             NullLogger<ModuleSignatureVerifier>.Instance);
-        using var provider = new ServiceCollection().BuildServiceProvider();
         var host = new ModuleHost(
             source,
             catalog,
             loadCatalog,
             verifier,
-            provider,
             Options.Create(new ModuleHostOptions()),
             NullLogger<ModuleHost>.Instance);
         return new TestModuleHost(host, catalog, loadCatalog);
     }
 
-    private static string CreateModuleLayoutFromBuiltAssembly(
-        string moduleDirectoryName,
-        string? modulesRoot = null)
+    private static string CreateModulesRootWithTestModule()
     {
-        modulesRoot ??= CreateTempDirectory();
-        var moduleDirectory = Path.Combine(modulesRoot, "default", moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        var targetPath = Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll");
-        File.Copy(builtAssemblyPath, targetPath, overwrite: true);
-
-        var builtDeps = Directory.GetFiles(Path.GetDirectoryName(builtAssemblyPath)!, "*.dll");
-        foreach (var dependency in builtDeps)
-        {
-            var dependencyName = Path.GetFileName(dependency);
-            if (string.Equals(dependencyName, Path.GetFileName(targetPath), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            File.Copy(dependency, Path.Combine(moduleDirectory, dependencyName), overwrite: true);
-        }
-
+        var modulesRoot = CreateTempDirectory();
+        TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"));
         return modulesRoot;
     }
 

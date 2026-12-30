@@ -3,9 +3,11 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 2.8 |
-| 更新日 | 2026-11-01 |
+| Version | 2.9 |
+| 更新日 | 2026-12-30 |
 | 関連 | [ui-studio-structure.md](ui-studio-structure.md), [overview.md](overview.md) |
+
+**Version 2.9（2026-12-30）**: リファレンス Module のビルドが `module.yaml` もコピーする。
 
 **Version 2.8（2026-11-01）**: ツリーを `git ls-files` の実際の構成に合わせた（存在しない docs のファイルを消し、エージェント設定・`dotnet/service/runtime/`・シナリオテスト・`dotnet/tools/capacity/` 等を足した）。ルート直下に置いてよいファイルとフォルダの役割、ツールチェーンの境界、C# の依存方向と既知の負債、Studio のテスト配置の参照先を書いた。
 
@@ -232,7 +234,7 @@ statevia/
 ### 2.5 実行時の modules ルート
 
 - 実行時の modules ルートは、リポジトリルートの `modules/` である（git 管理外）。compose がコンテナの `/app/modules` にマウントし、Service API・Worker・Action Host が `modules/<テナントキー>/<Module>/` を読む。
-- 書き込むのは、ホストでのリファレンス Module のビルド（`modules/default/<ModuleId>/` へ DLL を copy。基点は `dotnet/Directory.Build.props` の `StateviaModulesOutputRoot`）と、CLI の `statevia module install`（既定の書き込み先は `./modules/<テナントキー>/`）である。
+- 書き込むのは、ホストでのリファレンス Module のビルド（`modules/default/<ModuleId>/` へ DLL と `module.yaml` を copy。基点は `dotnet/Directory.Build.props` の `StateviaModulesOutputRoot`）と、CLI の `statevia module install`（既定の書き込み先は `./modules/<テナントキー>/`）である。
 - Module のソースは `dotnet/modules/` に置き、`modules/` には置かない（`modules/` 直下のディレクトリはテナントとして読まれる）。
 - 手順は [operations-docker.md](../guides/operations-docker.md) の「Action Module（plugins）」、展開後の形は [module-zip-layout.md](../specifications/actions/module-zip-layout.md)。
 
@@ -251,7 +253,7 @@ Studio（`nodejs/studio/`）の内部構成（`app` / `features` / `shared`）�
 ## 4. フォルダごとの補足
 
 - **dotnet/core/**: ドメインと契約。Engine は HTTP/DB に非依存。Application がユースケースを実装し、Contracts が DDD ポートを定義。
-- **dotnet/modules/reference/**: ユーザー Module と同じ SPI の first-party 実装のソース。ビルドが DLL をリポジトリルートの `modules/default/` へ copy する。
+- **dotnet/modules/reference/**: ユーザー Module と同じ形（`module.yaml` と `IState<,>` の実装）の first-party 実装のソース。ビルドが DLL と `module.yaml` をリポジトリルートの `modules/default/` へ copy する。
 - **dotnet/infrastructure/**: core の契約の技術実装。DB、認証、通知、Module ホスト等。
 - **dotnet/service/**: HTTP / gRPC / CLI のアダプタ。Composition Root として DI を組み立てる。
 - **dotnet/tests/**: ソリューション横断のアーキテクチャテストと、複数のテストプロジェクトが使うフィクスチャ。テスト用 Module は `Fixtures/ActionModules/` に置く。

@@ -244,25 +244,25 @@ public sealed class ActionHostExecutorTests
     }
 
     private static LoadedActionRegistration CreateEchoRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new EchoState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new EchoState()), "test.module");
 
     private static LoadedActionRegistration CreateSlowRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new SlowState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new SlowState()), "test.module");
 
     private static LoadedActionRegistration CreateFailingRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new FailingState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new FailingState()), "test.module");
 
     private static LoadedActionRegistration CreateObjectOutputRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new ObjectOutputState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new ObjectOutputState()), "test.module");
 
     private static LoadedActionRegistration CreateNullOutputRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new NullOutputState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new NullOutputState()), "test.module");
 
     private static LoadedActionRegistration CreateJsonElementOutputRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new JsonElementOutputState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new JsonElementOutputState()), "test.module");
 
     private static LoadedActionRegistration CreateNotSupportedRegistration(string actionId) =>
-        new(actionId, DefaultStateExecutor.Create(new NotSupportedState()), "test.module");
+        new(actionId, () => DefaultStateExecutor.Create(new NotSupportedState()), "test.module");
 
     private sealed class EchoState : IState<object?, object?>
     {

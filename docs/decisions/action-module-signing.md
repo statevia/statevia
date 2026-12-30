@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Decision |
-| Version | 1.0 |
-| 更新日 | 2026-07-07 |
+| Version | 1.1 |
+| 更新日 | 2026-12-30 |
 | ステータス | 採用 |
 
 ## Context
@@ -14,6 +14,7 @@
 ## Decision
 
 - Module zip は **任意署名**。検証結果で **TrustLevel**（Community / Signed / Verified / Untrusted）を決定する
+- 署名の対象は、Module ディレクトリの全ファイルの SHA-256 を並べた**ファイル一覧**とする。`module.yaml` が起動口と配送ポリシーを決めるので、DLL 1 つへの署名では改ざんを見つけられないため（2026-12-30 に、entry DLL への署名から変えた）
 - **信頼フィンガープリント**は設定 `Statevia:Modules:Signing:TrustedSignerFingerprints` で明示列挙する
 - **Execution Policy** は TrustLevel × Environment × テナント下限から実行モードを決め、**base より緩和しない**
 - `RequireSignature=true` のとき署名なし Module は登録を skip する

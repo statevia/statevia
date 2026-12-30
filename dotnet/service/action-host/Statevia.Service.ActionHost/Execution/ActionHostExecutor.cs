@@ -169,7 +169,7 @@ internal sealed class ActionHostExecutor
             using (ActionBindingScope.Begin(request.Bindings))
             using (NotificationSmtpDispatch.BeginScopeForAction(request))
             {
-                var runtimeOutput = await registration.Executor
+                var runtimeOutput = await registration.CreateExecutor()
                     .ExecuteAsync(stateContext, request.Input, linkedCts.Token)
                     .ConfigureAwait(false);
 

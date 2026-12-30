@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.14 |
-| 更新日 | 2026-11-14 |
+| Version | 1.15 |
+| 更新日 | 2026-12-30 |
 | 関連 | [../../dotnet/service/cli/Statevia.Service.Cli/](../../dotnet/service/cli/Statevia.Service.Cli/) |
 
 ---
@@ -191,6 +191,8 @@ statevia auth logout
 ## `module install`
 
 Action Module zip を **テナント別** modules ディレクトリへ安全に展開します。展開先は `{modulesRoot}/{tenantKey}/` です。
+
+展開の前に zip の `module.yaml` を検査します。無い、または違反があれば、理由を出して失敗し、既存の Module はそのまま残します。起動口の型は、Service API が読み込むときに確かめます。すでに読み込まれている Module を置き換えたときは、reload では反映されず、再起動が必要です（[module-zip-layout.md §6](../specifications/actions/module-zip-layout.md#6-上書きと-reload)）。
 
 reload する場合は、先に `auth login` するか、スコープ `modules.reload` の API キーを使います。API キーは `--api-key` / `STATEVIA_API_KEY` のほか、ホーム `secrets` からも読みます。
 

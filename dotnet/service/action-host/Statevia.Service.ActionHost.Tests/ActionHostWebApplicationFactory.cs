@@ -15,7 +15,7 @@ public class ActionHostWebApplicationFactory : WebApplicationFactory<Program>
     /// <summary>既定の test.module を load するファクトリを作成する。</summary>
     public ActionHostWebApplicationFactory()
     {
-        _modulesPath = TestModuleLayout.CopyBuiltAssembly("test.module");
+        _modulesPath = TestModuleLayout.CopyBuiltModule("test.module");
         _configureModulesPath = true;
     }
 
@@ -56,7 +56,7 @@ public class ActionHostWebApplicationFactory : WebApplicationFactory<Program>
     {
         var modulesRoot = Path.Combine(contentRoot, relativeModulesDirectory);
         Directory.CreateDirectory(modulesRoot);
-        TestModuleLayout.CopyBuiltAssembly("test.module", modulesRoot);
+        TestModuleLayout.CopyBuiltModule("test.module", modulesRoot);
         return new(relativeModulesDirectory, contentRoot, configureModulesPath: true, customFactory: true);
     }
 

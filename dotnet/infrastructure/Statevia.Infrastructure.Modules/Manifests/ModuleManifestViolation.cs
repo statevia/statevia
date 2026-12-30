@@ -49,6 +49,9 @@ public enum ModuleManifestViolationReason
     /// <summary>actionId が <c>{moduleId}.{actionName}</c> の形でない。</summary>
     NamespaceMismatch,
 
+    /// <summary>moduleId か actionId が、Module の使えない名前空間（Builtin）にある。</summary>
+    ReservedNamespace,
+
     /// <summary>使えない runtime が書かれている。</summary>
     UnsupportedRuntime,
 

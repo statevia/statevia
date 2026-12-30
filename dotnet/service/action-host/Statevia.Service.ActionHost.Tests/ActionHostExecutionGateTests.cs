@@ -179,7 +179,7 @@ public sealed class ActionHostExecutionGateTests
         var registry = new ActionHostActionRegistry();
         Assert.True(registry.TryRegister(new LoadedActionRegistration(
             actionId,
-            DefaultStateExecutor.Create(state),
+            () => DefaultStateExecutor.Create(state),
             "test.module")));
         return new ActionHostExecutor(
             registry,

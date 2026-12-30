@@ -243,6 +243,39 @@ public sealed class ModuleManifestReaderTests : IDisposable
         Assert.Contains(result.Violations, violation => (violation.Reason, violation.Location) == (expectedReason, expectedLocation));
     }
 
+    /// <summary>Builtin の名前空間の moduleId は、Module ごと拒否する。</summary>
+    [Theory]
+    [InlineData("statevia.action.builtin")]
+    [InlineData("statevia.action.builtin.extra")]
+    [InlineData("Statevia.Action.Builtin")]
+    public void Read_WhenModuleIdIsBuiltinNamespace_RejectsModule(string moduleId)
+    {
+        // Act
+        var result = ReadManifest(Replace("moduleId: acme.order", $"moduleId: {moduleId}"));
+
+        // Assert
+        Assert.Contains(
+            result.Violations,
+            violation => (violation.Reason, violation.Location) == (ModuleManifestViolationReason.ReservedNamespace, "moduleId"));
+    }
+
+    /// <summary>短い moduleId の下に置いても、Builtin の名前空間の actionId は登録しない。</summary>
+    [Fact]
+    public void Read_WhenActionIdIsBuiltinNamespace_RejectsAction()
+    {
+        // Arrange
+        var manifest = Replace("moduleId: acme.order", "moduleId: statevia.action")
+            .Replace("actionId: acme.order.create", "actionId: statevia.action.builtin.execution.noop", StringComparison.Ordinal);
+
+        // Act
+        var result = ReadManifest(manifest);
+
+        // Assert
+        Assert.Contains(
+            result.RejectedActions.SelectMany(action => action.Violations),
+            violation => violation.Reason == ModuleManifestViolationReason.ReservedNamespace);
+    }
+
     /// <summary>1 つの Action の中で閉じる違反は、その Action だけを拒否し、actionId と理由を返す。</summary>
     [Theory]
     [InlineData("actionId: acme.order.create", "actionId: acme.other.create", ModuleManifestViolationReason.NamespaceMismatch, "actions[0].actionId")]

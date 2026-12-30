@@ -10,42 +10,40 @@ public sealed class HttpReferenceManifestTests
 {
     private static string ManifestDirectory => Path.Combine(AppContext.BaseDirectory, "ReferenceModule");
 
-    /// <summary>識別は C# の Module と同じで、Action は 1 つ、標準の配送ポリシーを宣言し、リソースは宣言しない。</summary>
+    /// <summary>違反が無く、Action は 1 つで、標準の配送ポリシーを宣言し、リソースは宣言しない。</summary>
     [Fact]
-    public void Manifest_DeclaresSameIdentityAsModule()
+    public void Manifest_IsValidAndDeclaresIdentity()
     {
-        // Arrange
-        var module = new HttpReferenceModule();
-
-        // Act
+        // Arrange / Act
         var result = ModuleManifestReader.Read(ManifestDirectory);
 
         // Assert
         Assert.True(result.IsValid, string.Join('\n', result.Violations));
         Assert.Empty(result.RejectedActions);
         Assert.Equal(
-            (module.ModuleId, module.Name, module.Version),
+            ("statevia.action.reference.http", "Statevia Reference HTTP", "1.0.0"),
             (result.Manifest.ModuleId, result.Manifest.Name, result.Manifest.Version));
         var action = Assert.Single(result.Manifest.Actions);
-        Assert.Equal(HttpReferenceActionIds.Request, action.ActionId);
+        Assert.Equal("statevia.action.reference.http.request", action.ActionId);
         Assert.Equal(ActionDeliveryPolicy.Redeliver, action.Execution.DeliveryPolicy);
         Assert.Null(action.Execution.Resources);
     }
 
-    /// <summary>Publication は、C# で書いたものと JSON として等しい。</summary>
+    /// <summary>Publication は、期待する JSON と等しい。</summary>
+    /// <remarks>期待値は、<c>module.yaml</c> へ移す前に C# で書いていた Publication の出力。</remarks>
     [Fact]
-    public void Manifest_PublicationEqualsCodePublication()
+    public void Manifest_PublicationEqualsExpectedJson()
     {
         // Arrange
-        var expected = HttpRequestPublication.Create(HttpReferenceActionIds.Request);
+        using var expected = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "HttpRequestPublication.expected.json")));
 
         // Act
         var actual = ReadAction().Publication;
 
         // Assert
-        var expectedJson = JsonSerializer.SerializeToElement(expected);
         var actualJson = JsonSerializer.SerializeToElement(actual);
-        Assert.True(JsonElement.DeepEquals(expectedJson, actualJson), actualJson.GetRawText());
+        Assert.True(JsonElement.DeepEquals(expected.RootElement, actualJson), actualJson.GetRawText());
     }
 
     /// <summary>配置後の名前の DLL から、起動口の型を解決できる。</summary>
@@ -55,7 +53,7 @@ public sealed class HttpReferenceManifestTests
         // Arrange
         // load した DLL は解放できないので、一時ディレクトリは消さない。
         var moduleDirectory = Directory.CreateTempSubdirectory("statevia-reference-test-").FullName;
-        File.Copy(typeof(HttpReferenceModule).Assembly.Location, Path.Combine(moduleDirectory, $"{HttpReferenceActionIds.ModuleId}.dll"));
+        File.Copy(typeof(HttpRequestActionState).Assembly.Location, Path.Combine(moduleDirectory, "statevia.action.reference.http.dll"));
 
         // Act
         var resolution = new ActionEntrypointResolver(moduleDirectory).Resolve(ReadAction().Execution.Entrypoint);

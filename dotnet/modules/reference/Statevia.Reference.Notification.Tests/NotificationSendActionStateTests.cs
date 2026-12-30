@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Engine.Abstractions;
 using System.Net.Mail;
@@ -193,25 +192,6 @@ public sealed class NotificationSendActionStateTests
         // Assert
         Assert.Equal("SMTP send failed.", exception.Message);
         Assert.DoesNotContain(password, exception.ToString(), StringComparison.Ordinal);
-    }
-
-    /// <summary>Module が send Action を公開する。</summary>
-    [Fact]
-    public void Module_ExposesSendAction()
-    {
-        // Arrange
-        var module = new NotificationReferenceModule();
-        var services = new ServiceCollection().BuildServiceProvider();
-
-        // Act
-        var actions = module.GetActions(services).ToArray();
-        var registration = Assert.Single(actions);
-        _ = registration.ExecutorFactory(services);
-
-        // Assert
-        Assert.Equal(NotificationReferenceActionIds.ModuleId, module.ModuleId);
-        Assert.Equal(NotificationReferenceActionIds.Send, registration.ActionId);
-        Assert.NotNull(registration.Publication);
     }
 
     /// <summary>csproj は Infrastructure.Notification を参照しない。</summary>

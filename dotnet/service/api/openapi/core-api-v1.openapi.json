@@ -6988,7 +6988,7 @@
           },
           "sha256": {
             "type": "string",
-            "description": "entry DLL の SHA256（hex）。",
+            "description": "Module の全ファイルのパスと SHA-256 から計算した SHA-256（hex）。計算できなければ空文字。",
             "nullable": true
           },
           "sourceLabel": {

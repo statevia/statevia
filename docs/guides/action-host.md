@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.3 |
-| 更新日 | 2026-10-14 |
+| Version | 1.4 |
+| 更新日 | 2026-12-30 |
 | 関連 | [../concepts/actions.md](../concepts/actions.md), [operations-docker.md](operations-docker.md) |
 
 ---
+
+**Version 1.4（2026-12-30）**: 常駐の Action Host も `module.yaml` を読んで登録する。
 
 **Version 1.3（2026-10-14）**: 既定の compose は Action Host を 2 台にし、`Endpoints` でそれぞれの URI を渡す。
 
@@ -81,11 +83,11 @@ Container が短命 Action Host を起動するとき渡す環境変数は `ASPN
 
 ## Module の配置
 
-常駐の Action Host は、起動時に `{modulesRoot}/{tenantKey}/{moduleId}/` の入口 DLL を読む。modules ルートの直下はテナントのディレクトリであり、Module 本体とはみなさない。入口 DLL が無い子と、`bin` や `obj` の中は読まない。Container がマウントする範囲は、実行テナントのディレクトリだけのままである。
+常駐の Action Host は、起動時に `{modulesRoot}/{tenantKey}/{moduleDirectoryName}/` の `module.yaml` を読み、書かれた Action を登録する。規則は Service API と同じで（[module-zip-layout.md §1.1](../specifications/actions/module-zip-layout.md#11-登録の順)）、`module.yaml` が無い Module と違反のある Action は、理由をログに残して登録しない。modules ルートの直下はテナントのディレクトリであり、Module 本体とはみなさない。署名は検査しない。Container がマウントする範囲は、実行テナントのディレクトリだけのままである。
 
 ## Module の reload
 
-Module zip を配置したあと、Service API が新 DLL を読み込むには再起動または `POST /internal/modules/reload` が必要です（[operations-docker.md](operations-docker.md)、[cli-reference.md](cli-reference.md)）。
+新しい Module を Service API が読み込むには、再起動または `POST /internal/modules/reload` が必要です。読み込み済みの Module の置き換えは、再起動でだけ反映します。常駐の Action Host は起動時にだけ読むので、どちらの場合も再起動します（[operations-docker.md](operations-docker.md)、[cli-reference.md](cli-reference.md)）。
 
 ## 次に読むもの
 

@@ -233,12 +233,13 @@ public sealed class DependencyDirectionTests
     }
 
     private static Assembly ReferenceHttpAssembly =>
-        typeof(Reference.Http.HttpReferenceModule).Assembly;
+        typeof(Reference.Http.HttpUrlValidator).Assembly;
 
+    /// <summary>公開の型が無いので、名前で load する。</summary>
     private static Assembly ReferenceNotificationAssembly =>
-        typeof(Reference.Notification.NotificationReferenceModule).Assembly;
+        Assembly.Load("Statevia.Reference.Notification");
 
-    /// <summary>Module が使ってよい Engine の名前空間（このほかに <c>DefaultStateExecutor</c> だけを使ってよい）。</summary>
+    /// <summary>Module が使ってよい Engine の名前空間。</summary>
     private const string ModuleEngineSurfaceNamespace = "Statevia.Core.Engine.Abstractions";
 
     /// <summary>
@@ -254,8 +255,7 @@ public sealed class DependencyDirectionTests
         .Where(type => !type.IsNested
             && type.Namespace is { } typeNamespace
             && typeNamespace.StartsWith("Statevia.Core.Engine", StringComparison.Ordinal)
-            && typeNamespace != ModuleEngineSurfaceNamespace
-            && type != typeof(Core.Engine.Execution.DefaultStateExecutor))
+            && typeNamespace != ModuleEngineSurfaceNamespace)
         .Select(type => type.FullName!)
         .Order(StringComparer.Ordinal)
         .ToArray();
@@ -265,7 +265,6 @@ public sealed class DependencyDirectionTests
     public void EngineTypesOutsideModuleSurface_ExcludesOnlyModuleSurface()
     {
         Assert.Contains(typeof(Core.Engine.Engine.ExecutionEngine).FullName, EngineTypesOutsideModuleSurface);
-        Assert.DoesNotContain(typeof(Core.Engine.Execution.DefaultStateExecutor).FullName, EngineTypesOutsideModuleSurface);
         Assert.DoesNotContain(EngineTypesOutsideModuleSurface, name => name.StartsWith(ModuleEngineSurfaceNamespace + ".", StringComparison.Ordinal));
     }
 

@@ -25,7 +25,7 @@ public sealed class ActionHostActionRegistryTests
     }
 
     private static LoadedActionRegistration CreateRegistration(string actionId) =>
-        new(actionId, new StubExecutor(), "test.module");
+        new(actionId, () => new StubExecutor(), "test.module");
 
     private sealed class StubExecutor : Statevia.Core.Engine.Abstractions.IStateExecutor
     {

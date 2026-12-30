@@ -51,9 +51,13 @@
     <ProjectReference Include="..\Statevia.Service.Api\Statevia.Service.Api.csproj" />
     <ProjectReference Include="..\Statevia.Service.Api.Bootstrap\Statevia.Service.Api.Bootstrap.csproj" />
     <ProjectReference Include="..\..\action-host\Statevia.Service.ActionHost\Statevia.Service.ActionHost.csproj" Aliases="ActionHost" />
-    <ProjectReference Include="..\..\..\modules\reference\Statevia.Reference.Http\Statevia.Reference.Http.csproj" Aliases="HttpReference" />
     <ProjectReference Include="..\..\..\tests\Fixtures\ActionModules\TestActionModule\TestActionModule.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="Grpc.Net.Client" />
+  </ItemGroup>
+
+  <!-- 定義のコンパイルのテストが、リファレンス Module の Publication を読む。 -->
+  <ItemGroup>
+    <None Include="..\..\..\modules\reference\Statevia.Reference.Http\module.yaml" Link="HttpReferenceModule\module.yaml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="CopyTestActionModuleFixture" AfterTargets="Build">

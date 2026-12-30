@@ -6,8 +6,8 @@ namespace Statevia.Infrastructure.Modules;
 /// <remarks>
 /// <para>
 /// <see cref="MaterializingModuleSourceBase"/> 派生として、取得（<see cref="IS3ArtifactFetcher"/>）→ 展開
-/// （<see cref="ModuleZipInstaller"/>）→ entry DLL 解決を行い、ローカル正本 <see cref="MaterializedModule"/>
-/// を生成する。最終 load・署名検証は ModuleHost が行う。
+/// （<see cref="ModuleZipInstaller"/>）を行い、ローカル正本 <see cref="MaterializedModule"/>
+/// を生成する。署名・<c>module.yaml</c> の検証と load は ModuleHost が行う。
 /// </para>
 /// <para>
 /// materialize 先は filesystem / OCI と分離した S3 専用キャッシュ（<see cref="S3ModuleSourceOptions.CacheRoot"/>）。
@@ -86,20 +86,12 @@ internal sealed class S3ModuleSource(
 
             var fetched = await fetcher.FetchModuleAsync(reference, cancellationToken).ConfigureAwait(false);
             artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(fetched.ContentIdentity));
-            var moduleDirectory = MaterializeZip(fetched.ZipBytes, artifactCacheDir);
-            var moduleDirectoryName = Path.GetFileName(moduleDirectory);
-
-            if (!TryResolveEntryAssemblyPath(moduleDirectory, moduleDirectoryName, out var entryAssemblyPath, out var reason))
-            {
-                S3ModuleSourceLog.EntryUnresolved(logger, reference.Label, reason);
-                return null;
-            }
+            var moduleDirectory = ModuleZipInstaller.Extract(
+                fetched.ZipBytes, Path.GetFileNameWithoutExtension(reference.Key), artifactCacheDir);
 
             return new MaterializedModule
             {
                 ModuleDirectory = moduleDirectory,
-                EntryAssemblyPath = entryAssemblyPath,
-                SignaturePath = ResolveSignaturePath(moduleDirectory, moduleDirectoryName),
                 SourceType = SourceType,
                 SourceLabel = reference.Label,
                 ContentDigest = fetched.ContentIdentity,
@@ -121,20 +113,7 @@ internal sealed class S3ModuleSource(
         out MaterializedModule? cached)
     {
         cached = null;
-        if (!Directory.Exists(artifactCacheDir))
-        {
-            return false;
-        }
-
-        var moduleDirectories = Directory.GetDirectories(artifactCacheDir);
-        if (moduleDirectories.Length != 1)
-        {
-            return false;
-        }
-
-        var moduleDirectory = moduleDirectories[0];
-        var moduleDirectoryName = Path.GetFileName(moduleDirectory);
-        if (!TryResolveEntryAssemblyPath(moduleDirectory, moduleDirectoryName, out var entryAssemblyPath, out _))
+        if (FindCachedModuleDirectory(artifactCacheDir) is not { } moduleDirectory)
         {
             return false;
         }
@@ -143,8 +122,6 @@ internal sealed class S3ModuleSource(
         cached = new MaterializedModule
         {
             ModuleDirectory = moduleDirectory,
-            EntryAssemblyPath = entryAssemblyPath,
-            SignaturePath = ResolveSignaturePath(moduleDirectory, moduleDirectoryName),
             SourceType = SourceType,
             SourceLabel = reference.Label,
             ContentDigest = identity,
@@ -153,35 +130,10 @@ internal sealed class S3ModuleSource(
         return true;
     }
 
-    private static string MaterializeZip(byte[] zipBytes, string artifactCacheDir)
-    {
-        Directory.CreateDirectory(artifactCacheDir);
-
-        var tempZipPath = Path.Combine(Path.GetTempPath(), $"statevia-s3-{Path.GetRandomFileName()}.zip");
-        try
-        {
-            File.WriteAllBytes(tempZipPath, zipBytes);
-            return ModuleZipInstaller.Install(tempZipPath, artifactCacheDir);
-        }
-        finally
-        {
-            if (File.Exists(tempZipPath))
-            {
-                File.Delete(tempZipPath);
-            }
-        }
-    }
-
     private string ResolveCacheRoot() =>
         string.IsNullOrWhiteSpace(_options.CacheRoot)
             ? Path.Combine(hostEnvironment.ContentRootPath, "s3-modules-cache")
             : Path.GetFullPath(_options.CacheRoot);
-
-    private static string? ResolveSignaturePath(string moduleDirectory, string moduleDirectoryName)
-    {
-        var signaturePath = Path.Combine(moduleDirectory, $"{moduleDirectoryName}.signature.json");
-        return File.Exists(signaturePath) ? signaturePath : null;
-    }
 
     /// <summary>content identity を安全なディレクトリ名へ変換する。</summary>
     private static string SanitizeIdentity(string identity)
@@ -204,12 +156,6 @@ internal static partial class S3ModuleSourceLog
         Level = LogLevel.Warning,
         Message = "Skipping S3 artifact with incomplete configuration: bucket='{Bucket}', key='{Key}'")]
     public static partial void InvalidArtifactConfig(ILogger logger, string bucket, string key);
-
-    [LoggerMessage(
-        EventId = 60302,
-        Level = LogLevel.Warning,
-        Message = "Skipping S3 module '{Reference}': entry assembly unresolved ({Reason})")]
-    public static partial void EntryUnresolved(ILogger logger, string reference, string reason);
 
     [LoggerMessage(
         EventId = 60303,

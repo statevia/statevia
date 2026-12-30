@@ -7,6 +7,7 @@ using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Tests.Infrastructure;
 using ActionHostOptions = ActionHost::Statevia.Service.ActionHost.ActionHostOptions;
+using Statevia.Service.Api.Tests.Application.Actions.Modules;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 
@@ -14,7 +15,7 @@ namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 [Collection(ProcessEnvironmentCollectionDefinition.Name)]
 public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
 {
-    private readonly string _modulesRoot = CreateModuleLayoutFromBuiltAssembly("test.module");
+    private readonly string _modulesRoot = CreateModulesRoot();
     private WebApplicationFactory<ActionHost::Program> _actionHostFactory = null!;
     private HttpClient _httpClient = null!;
     private string _baseUrl = null!;
@@ -86,28 +87,11 @@ public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
             sut.ExecuteAsync("  ", request, CancellationToken.None));
     }
 
-    private static string CreateModuleLayoutFromBuiltAssembly(string moduleDirectoryName)
+    private static string CreateModulesRoot()
     {
         var modulesRoot = Path.Combine(Path.GetTempPath(), "statevia-ephemeral-test", Guid.NewGuid().ToString("N"));
         // 常駐 Host は {modulesRoot}/{tenantKey}/{moduleId}/ だけを Module として読む。
-        var moduleDirectory = Path.Combine(modulesRoot, "default", moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        var targetPath = Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll");
-        File.Copy(builtAssemblyPath, targetPath, overwrite: true);
-
-        foreach (var dependency in Directory.GetFiles(Path.GetDirectoryName(builtAssemblyPath)!, "*.dll"))
-        {
-            var dependencyName = Path.GetFileName(dependency);
-            if (string.Equals(dependencyName, Path.GetFileName(targetPath), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            File.Copy(dependency, Path.Combine(moduleDirectory, dependencyName), overwrite: true);
-        }
-
+        TestModuleFiles.WriteModule(Path.Combine(modulesRoot, "default"));
         return modulesRoot;
     }
 }

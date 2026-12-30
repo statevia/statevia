@@ -6,8 +6,8 @@ namespace Statevia.Infrastructure.Modules;
 /// <summary>Git ホストから Module artifact を取得して materialize する <see cref="IModuleSource"/>。</summary>
 /// <remarks>
 /// <para>
-/// HTTP archive（GitHub / GitLab）で commit 解決 → archive 取得 → ModulePath 抽出 →
-/// entry 解決までを担う。最終 load・署名検証は ModuleHost が行う。
+/// HTTP archive（GitHub / GitLab）で commit 解決 → archive 取得 → ModulePath 抽出
+/// までを担う。署名・<c>module.yaml</c> の検証と load は ModuleHost が行う。
 /// </para>
 /// <para>
 /// キャッシュキーは commit SHA + ModulePath。同一キーの展開済みディレクトリがあれば archive 再取得をスキップする。
@@ -110,19 +110,10 @@ internal sealed class GitModuleSource(
                 archiveBytes,
                 reference.ModulePath,
                 artifactCacheDir);
-            var moduleDirectoryName = Path.GetFileName(moduleDirectory);
-
-            if (!TryResolveEntryAssemblyPath(moduleDirectory, moduleDirectoryName, out var entryAssemblyPath, out var reason))
-            {
-                GitModuleSourceLog.EntryUnresolved(logger, reference.Label, reason);
-                return null;
-            }
 
             return new MaterializedModule
             {
                 ModuleDirectory = moduleDirectory,
-                EntryAssemblyPath = entryAssemblyPath,
-                SignaturePath = ResolveSignaturePath(moduleDirectory, moduleDirectoryName),
                 SourceType = SourceType,
                 SourceLabel = reference.Label,
                 ContentDigest = identity,
@@ -144,20 +135,7 @@ internal sealed class GitModuleSource(
         out MaterializedModule? cached)
     {
         cached = null;
-        if (!Directory.Exists(artifactCacheDir))
-        {
-            return false;
-        }
-
-        var moduleDirectories = Directory.GetDirectories(artifactCacheDir);
-        if (moduleDirectories.Length != 1)
-        {
-            return false;
-        }
-
-        var moduleDirectory = moduleDirectories[0];
-        var moduleDirectoryName = Path.GetFileName(moduleDirectory);
-        if (!TryResolveEntryAssemblyPath(moduleDirectory, moduleDirectoryName, out var entryAssemblyPath, out _))
+        if (FindCachedModuleDirectory(artifactCacheDir) is not { } moduleDirectory)
         {
             return false;
         }
@@ -166,8 +144,6 @@ internal sealed class GitModuleSource(
         cached = new MaterializedModule
         {
             ModuleDirectory = moduleDirectory,
-            EntryAssemblyPath = entryAssemblyPath,
-            SignaturePath = ResolveSignaturePath(moduleDirectory, moduleDirectoryName),
             SourceType = SourceType,
             SourceLabel = reference.Label,
             ContentDigest = identity,
@@ -180,12 +156,6 @@ internal sealed class GitModuleSource(
         string.IsNullOrWhiteSpace(_options.CacheRoot)
             ? Path.Combine(hostEnvironment.ContentRootPath, "git-modules-cache")
             : Path.GetFullPath(_options.CacheRoot);
-
-    private static string? ResolveSignaturePath(string moduleDirectory, string moduleDirectoryName)
-    {
-        var signaturePath = Path.Combine(moduleDirectory, $"{moduleDirectoryName}.signature.json");
-        return File.Exists(signaturePath) ? signaturePath : null;
-    }
 
     /// <summary>キャッシュキー用 content identity（commit SHA + ModulePath）。</summary>
     /// <param name="commitSha">解決済みの commit SHA。</param>
@@ -275,7 +245,8 @@ internal static class GitArchiveMaterializer
         try
         {
             ExtractEntryToFile(entry, tempZipPath);
-            return ModuleZipInstaller.Install(tempZipPath, artifactCacheDir);
+            return ModuleZipInstaller.Extract(
+                File.ReadAllBytes(tempZipPath), Path.GetFileNameWithoutExtension(archiveRelative), artifactCacheDir);
         }
         finally
         {
@@ -316,6 +287,9 @@ internal static class GitArchiveMaterializer
                 return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                     && !string.IsNullOrEmpty(entry.Name);
             })
+            // module.yaml を最後に書く。途中で止まった展開を、次の取得で使い回さないため。
+            .OrderBy(entry => string.Equals(
+                NormalizeEntryPath(entry.FullName)[prefix.Length..], ModuleManifest.FileName, StringComparison.Ordinal))
             .ToList();
 
         if (matched.Count == 0)
@@ -466,12 +440,6 @@ internal static partial class GitModuleSourceLog
         Level = LogLevel.Warning,
         Message = "Skipping Git artifact with unsupported provider '{Provider}': {Reason}")]
     public static partial void InvalidProvider(ILogger logger, string provider, string reason);
-
-    [LoggerMessage(
-        EventId = 60403,
-        Level = LogLevel.Warning,
-        Message = "Skipping Git module '{Reference}': entry assembly unresolved ({Reason})")]
-    public static partial void EntryUnresolved(ILogger logger, string reference, string reason);
 
     [LoggerMessage(
         EventId = 60404,

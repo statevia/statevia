@@ -31,8 +31,8 @@ public sealed class ActionHostModuleLoaderTests
     public void LoadAll_WhenDuplicateActionExists_KeepsFirstRegistration()
     {
         // Arrange
-        var modulesRoot = TestModuleLayout.CopyBuiltAssembly("test.module");
-        TestModuleLayout.CopyBuiltAssembly("test.module.copy", modulesRoot);
+        var modulesRoot = TestModuleLayout.CopyBuiltModule("test.module");
+        TestModuleLayout.CopyBuiltModule("test.module.copy", modulesRoot);
         using var factory = ActionHostWebApplicationFactory.ForModulesRoot(modulesRoot);
         var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
 
@@ -44,16 +44,13 @@ public sealed class ActionHostModuleLoaderTests
         Assert.True(registry.TryGet("test.module.echo", out _));
     }
 
-    /// <summary>IActionModule を含まない DLL はスキップされる。</summary>
+    /// <summary><c>module.yaml</c> の無い Module は登録しない。</summary>
     [Fact]
-    public void LoadAll_WhenAssemblyHasNoActionModule_SkipsModule()
+    public void LoadAll_WhenManifestMissing_SkipsModule()
     {
         // Arrange
-        var modulesRoot = CreateTempDirectory();
-        var moduleDirectory = Path.Combine(modulesRoot, "default", "broken.module");
-        Directory.CreateDirectory(moduleDirectory);
-        var hostDll = typeof(ActionHostModuleLoader).Assembly.Location;
-        File.Copy(hostDll, Path.Combine(moduleDirectory, "broken.module.dll"), overwrite: true);
+        var modulesRoot = TestModuleLayout.CopyBuiltModule();
+        File.Delete(Path.Combine(modulesRoot, "default", "test.module", "module.yaml"));
         using var factory = ActionHostWebApplicationFactory.ForModulesRoot(modulesRoot);
         var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
 
@@ -64,14 +61,32 @@ public sealed class ActionHostModuleLoaderTests
         Assert.Equal(0, count);
     }
 
+    /// <summary>実行器は、実行のたびに新しく作る。</summary>
+    [Fact]
+    public void LoadAll_RegistersFactoryThatCreatesNewExecutorEachTime()
+    {
+        // Arrange
+        using var factory = new ActionHostWebApplicationFactory();
+        var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
+        Assert.True(registry.TryGet("test.module.echo", out var registration));
+
+        // Act
+        var first = registration!.CreateExecutor();
+        var second = registration.CreateExecutor();
+
+        // Assert
+        Assert.NotSame(first, second);
+    }
+
     /// <summary>不正な Action 登録はスキップされ、有効な Action のみ登録される。</summary>
     [Fact]
     public void LoadAll_WhenMalformedModulePresent_RegistersOnlyValidActions()
     {
         // Arrange
-        var modulesRoot = TestModuleLayout.CopyBuiltAssembly(
+        var modulesRoot = TestModuleLayout.CopyBuiltModule(
             "malformed.module",
-            assemblyFileName: "MalformedActionModule.dll");
+            fixtureName: "MalformedActionModule",
+            assemblyFileName: "malformed.module.dll");
         using var factory = ActionHostWebApplicationFactory.ForModulesRoot(modulesRoot);
         var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
 
@@ -84,14 +99,15 @@ public sealed class ActionHostModuleLoaderTests
         Assert.False(registry.TryGet("wrong.prefix.action", out _));
     }
 
-    /// <summary>公開コンストラクタが無い Module はスキップされる。</summary>
+    /// <summary>起動口の型に公開コンストラクタが無い Action は登録しない。</summary>
     [Fact]
-    public void LoadAll_WhenModuleCannotBeInstantiated_SkipsModule()
+    public void LoadAll_WhenEntrypointHasNoPublicConstructor_SkipsAction()
     {
         // Arrange
-        var modulesRoot = TestModuleLayout.CopyBuiltAssembly(
+        var modulesRoot = TestModuleLayout.CopyBuiltModule(
             "private.ctor",
-            assemblyFileName: "PrivateCtorActionModule.dll");
+            fixtureName: "PrivateCtorActionModule",
+            assemblyFileName: "private.ctor.dll");
         using var factory = ActionHostWebApplicationFactory.ForModulesRoot(modulesRoot);
         var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
 
@@ -107,10 +123,8 @@ public sealed class ActionHostModuleLoaderTests
     public void LoadAll_WhenCorruptDllPresent_SkipsModule()
     {
         // Arrange
-        var modulesRoot = CreateTempDirectory();
-        var moduleDirectory = Path.Combine(modulesRoot, "default", "corrupt.module");
-        Directory.CreateDirectory(moduleDirectory);
-        File.WriteAllText(Path.Combine(moduleDirectory, "corrupt.module.dll"), "not-a-valid-assembly");
+        var modulesRoot = TestModuleLayout.CopyBuiltModule();
+        File.WriteAllText(Path.Combine(modulesRoot, "default", "test.module", "test.module.dll"), "not-a-valid-assembly");
         using var factory = ActionHostWebApplicationFactory.ForModulesRoot(modulesRoot);
         var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
 
@@ -126,7 +140,7 @@ public sealed class ActionHostModuleLoaderTests
     public void LoadAll_WhenModulesPathUnset_UsesEnvironmentVariable()
     {
         // Arrange
-        var modulesRoot = TestModuleLayout.CopyBuiltAssembly("test.module");
+        var modulesRoot = TestModuleLayout.CopyBuiltModule("test.module");
         var previous = Environment.GetEnvironmentVariable(ModulePathResolver.EnvironmentVariable);
         try
         {
