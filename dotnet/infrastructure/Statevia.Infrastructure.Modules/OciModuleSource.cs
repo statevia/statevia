@@ -85,33 +85,44 @@ internal sealed class OciModuleSource(
 
         try
         {
-            var digest = await ResolveDigestAsync(reference, cancellationToken).ConfigureAwait(false);
-            var artifactCacheDir = Path.Combine(cacheRoot, SanitizeDigest(digest));
-            if (TryReuseCachedModule(artifactCacheDir, reference, digest, out var cached))
-            {
-                return cached;
-            }
-
-            var fetched = await fetcher.FetchModuleAsync(reference, cancellationToken).ConfigureAwait(false);
-            // tag 解決と pull の間に digest が変わった場合は pull 結果を正とする
-            artifactCacheDir = Path.Combine(cacheRoot, SanitizeDigest(fetched.ManifestDigest));
-            var moduleDirectory = ModuleZipInstaller.Extract(
-                fetched.LayerZip, reference.Repository.Split('/')[^1], artifactCacheDir);
-
-            return new MaterializedModule
-            {
-                ModuleDirectory = moduleDirectory,
-                SourceType = SourceType,
-                SourceLabel = reference.Label,
-                ContentDigest = fetched.ManifestDigest,
-                MaterializedAt = DateTimeOffset.UtcNow,
-            };
+            return await RunWithArtifactDeadlineAsync(
+                deadlineToken => MaterializeAsync(reference, cacheRoot, deadlineToken),
+                cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             OciModuleSourceLog.MaterializeFailed(logger, ex, reference.Label);
             return null;
         }
+    }
+
+    /// <summary>1 件の artifact を取得して展開する。展開済みのキャッシュがあれば本体を取得しない。</summary>
+    private async Task<MaterializedModule?> MaterializeAsync(
+        OciModuleReference reference,
+        string cacheRoot,
+        CancellationToken cancellationToken)
+    {
+        var digest = await ResolveDigestAsync(reference, cancellationToken).ConfigureAwait(false);
+        var artifactCacheDir = Path.Combine(cacheRoot, SanitizeDigest(digest));
+        if (TryReuseCachedModule(artifactCacheDir, reference, digest, out var cached))
+        {
+            return cached;
+        }
+
+        var fetched = await fetcher.FetchModuleAsync(reference, cancellationToken).ConfigureAwait(false);
+        // tag 解決と pull の間に digest が変わった場合は pull 結果を正とする
+        artifactCacheDir = Path.Combine(cacheRoot, SanitizeDigest(fetched.ManifestDigest));
+        var moduleDirectory = ModuleZipInstaller.Extract(
+            fetched.LayerZip, reference.Repository.Split('/')[^1], artifactCacheDir);
+
+        return new MaterializedModule
+        {
+            ModuleDirectory = moduleDirectory,
+            SourceType = SourceType,
+            SourceLabel = reference.Label,
+            ContentDigest = fetched.ManifestDigest,
+            MaterializedAt = DateTimeOffset.UtcNow,
+        };
     }
 
     /// <summary>

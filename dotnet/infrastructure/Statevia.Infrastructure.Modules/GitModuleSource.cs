@@ -96,35 +96,46 @@ internal sealed class GitModuleSource(
 
         try
         {
-            var commitSha = await fetcher.ResolveCommitShaAsync(reference, cancellationToken).ConfigureAwait(false);
-            var identity = BuildContentIdentity(commitSha, reference.ModulePath);
-            var artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(identity));
-            if (TryReuseCachedModule(artifactCacheDir, reference, identity, out var cached))
-            {
-                return cached;
-            }
-
-            var archiveBytes = await fetcher.FetchArchiveAsync(reference, commitSha, cancellationToken)
-                .ConfigureAwait(false);
-            var moduleDirectory = GitArchiveMaterializer.Materialize(
-                archiveBytes,
-                reference.ModulePath,
-                artifactCacheDir);
-
-            return new MaterializedModule
-            {
-                ModuleDirectory = moduleDirectory,
-                SourceType = SourceType,
-                SourceLabel = reference.Label,
-                ContentDigest = identity,
-                MaterializedAt = DateTimeOffset.UtcNow,
-            };
+            return await RunWithArtifactDeadlineAsync(
+                deadlineToken => MaterializeAsync(reference, cacheRoot, deadlineToken),
+                cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             GitModuleSourceLog.MaterializeFailed(logger, ex, reference.Label);
             return null;
         }
+    }
+
+    /// <summary>1 件の artifact を取得して展開する。展開済みのキャッシュがあれば本体を取得しない。</summary>
+    private async Task<MaterializedModule?> MaterializeAsync(
+        GitModuleReference reference,
+        string cacheRoot,
+        CancellationToken cancellationToken)
+    {
+        var commitSha = await fetcher.ResolveCommitShaAsync(reference, cancellationToken).ConfigureAwait(false);
+        var identity = BuildContentIdentity(commitSha, reference.ModulePath);
+        var artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(identity));
+        if (TryReuseCachedModule(artifactCacheDir, reference, identity, out var cached))
+        {
+            return cached;
+        }
+
+        var archiveBytes = await fetcher.FetchArchiveAsync(reference, commitSha, cancellationToken)
+            .ConfigureAwait(false);
+        var moduleDirectory = GitArchiveMaterializer.Materialize(
+            archiveBytes,
+            reference.ModulePath,
+            artifactCacheDir);
+
+        return new MaterializedModule
+        {
+            ModuleDirectory = moduleDirectory,
+            SourceType = SourceType,
+            SourceLabel = reference.Label,
+            ContentDigest = identity,
+            MaterializedAt = DateTimeOffset.UtcNow,
+        };
     }
 
     /// <summary>同一 content identity の展開済みキャッシュがあれば再利用する。</summary>

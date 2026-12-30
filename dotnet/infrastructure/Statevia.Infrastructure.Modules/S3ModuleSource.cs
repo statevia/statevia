@@ -77,32 +77,43 @@ internal sealed class S3ModuleSource(
 
         try
         {
-            var identity = await fetcher.ResolveContentIdentityAsync(reference, cancellationToken).ConfigureAwait(false);
-            var artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(identity));
-            if (TryReuseCachedModule(artifactCacheDir, reference, identity, out var cached))
-            {
-                return cached;
-            }
-
-            var fetched = await fetcher.FetchModuleAsync(reference, cancellationToken).ConfigureAwait(false);
-            artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(fetched.ContentIdentity));
-            var moduleDirectory = ModuleZipInstaller.Extract(
-                fetched.ZipBytes, Path.GetFileNameWithoutExtension(reference.Key), artifactCacheDir);
-
-            return new MaterializedModule
-            {
-                ModuleDirectory = moduleDirectory,
-                SourceType = SourceType,
-                SourceLabel = reference.Label,
-                ContentDigest = fetched.ContentIdentity,
-                MaterializedAt = DateTimeOffset.UtcNow,
-            };
+            return await RunWithArtifactDeadlineAsync(
+                deadlineToken => MaterializeAsync(reference, cacheRoot, deadlineToken),
+                cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             S3ModuleSourceLog.MaterializeFailed(logger, ex, reference.Label);
             return null;
         }
+    }
+
+    /// <summary>1 件の artifact を取得して展開する。展開済みのキャッシュがあれば本体を取得しない。</summary>
+    private async Task<MaterializedModule?> MaterializeAsync(
+        S3ModuleReference reference,
+        string cacheRoot,
+        CancellationToken cancellationToken)
+    {
+        var identity = await fetcher.ResolveContentIdentityAsync(reference, cancellationToken).ConfigureAwait(false);
+        var artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(identity));
+        if (TryReuseCachedModule(artifactCacheDir, reference, identity, out var cached))
+        {
+            return cached;
+        }
+
+        var fetched = await fetcher.FetchModuleAsync(reference, cancellationToken).ConfigureAwait(false);
+        artifactCacheDir = Path.Combine(cacheRoot, SanitizeIdentity(fetched.ContentIdentity));
+        var moduleDirectory = ModuleZipInstaller.Extract(
+            fetched.ZipBytes, Path.GetFileNameWithoutExtension(reference.Key), artifactCacheDir);
+
+        return new MaterializedModule
+        {
+            ModuleDirectory = moduleDirectory,
+            SourceType = SourceType,
+            SourceLabel = reference.Label,
+            ContentDigest = fetched.ContentIdentity,
+            MaterializedAt = DateTimeOffset.UtcNow,
+        };
     }
 
     /// <summary>同一 content identity の展開済みキャッシュがあれば再利用する。</summary>
