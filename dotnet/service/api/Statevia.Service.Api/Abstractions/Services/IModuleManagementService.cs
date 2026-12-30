@@ -6,6 +6,10 @@ namespace Statevia.Service.Api.Abstractions.Services;
 public interface IModuleManagementService
 {
     /// <summary>ModuleHost へ discover / load を再実行する。</summary>
+    /// <remarks>
+    /// 対象は呼び出し元テナントのディレクトリにある Module。全体で共有するリモートの取得元（OCI / S3 / Git）は、
+    /// 起動時と同じく、default テナントが呼んだときだけ対象に含める。
+    /// </remarks>
     /// <param name="cancellationToken">キャンセル。</param>
     /// <returns>discover と load が終わると完了するタスク。</returns>
     Task ReloadAsync(CancellationToken cancellationToken);

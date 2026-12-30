@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.64 |
+| Version | 1.65 |
 | 更新日 | 2026-12-30 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.65（2026-12-30）**: 不具合の修正。default 以外のテナントが `POST /internal/modules/reload` を呼ぶと、全体で共有するリモートの取得元（OCI・S3・Git）の Module が、そのテナントの所有として記録・登録されることがあったのを直す。リモートを読むのは default テナントが呼んだときだけにする（§4.1.4）。
 
 **Version 1.64（2026-12-30）**: `GET /v1/admin/modules` の `sha256` を、起動口の DLL の SHA-256 から、Module の全ファイルのパスと SHA-256 から計算した値に変えた。応答の形は変わらない。
 
@@ -856,6 +858,8 @@ JWT クレーム: `tenant_id`（内部 UUID）、`tenant_key`、`principal_id` /
 | メソッド | パス | 概要 |
 | --- | --- | --- |
 | POST | `/internal/modules/reload` | `ModuleHost` へ discover / load を再実行（204） |
+
+reload が読むのは、呼び出し元テナントのディレクトリ（`{modulesRoot}/{tenantKey}/`）にある Module である。全体で共有するリモートの取得元（OCI・S3・Git）は、起動時と同じく default テナントのものとして扱い、default テナントが呼んだときだけ読む。ほかのテナントが呼んでも 204 を返すが、リモートの Module の所有テナントとロードの記録は変わらない。`Statevia:Modules:OwnerTenantId` を設定した構成でも、リモートを読むのは default テナントが呼んだときだけである。
 
 Response（`GET /v1/admin/modules` の 1 件。呼び出し元テナントの Module に限る）: `moduleId`, `name`, `version`, `status`, `sha256`, `sourceLabel?`, `loadedAtUtc`, `message?`。`sha256` は Module の全ファイル（署名ファイルとファイル一覧を除く）のパスと SHA-256 から計算した値で、どのファイルが変わっても変わる。ファイルを読めなかったときは空文字。サーバーのファイル配置（modules ルートや Module ディレクトリの絶対パス）は返さない。`message` はロード結果ごとの固定の文で、例外の本文やパスを含まない（失敗は `Failed to load module assembly ({例外の型名})`、`module.yaml` の違反は `module.yaml was rejected ({理由の種類})` など）。絶対パスと例外は Service API のログに残る。`sourceLabel` は取得元 Source を示し、filesystem 由来は `filesystem`、OCI・S3・Git 由来は各 Source の参照のラベル（OCI は `oci:{registry}/{repository}:{reference}`）。`CompositeModuleSource` が複数 Source を集約する。省略は Source がラベルを付けなかったときだけ。
 
