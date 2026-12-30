@@ -82,9 +82,9 @@ public sealed class ModuleLoadHostedServiceTests
         Assert.Equal("acme-corp", key);
     }
 
-    /// <summary>tenantKey 未満の浅いパスは無視する。</summary>
+    /// <summary>テナントのディレクトリ自体のパスからも tenant_key を推定する。中身の作成が通知されないことがあるため。</summary>
     [Fact]
-    public void TryResolveTenantKeyFromPath_WhenShallowerThanTenantModule_ReturnsNull()
+    public void TryResolveTenantKeyFromPath_WhenTenantDirectory_ReturnsTenantKey()
     {
         // Arrange
         var modulesRoot = CreateTempDirectory();
@@ -93,6 +93,25 @@ public sealed class ModuleLoadHostedServiceTests
 
         // Act
         var key = ModuleLoadHostedService.TryResolveTenantKeyFromPath(modulesRoot, tenantDir);
+
+        // Assert
+        Assert.Equal("acme-corp", key);
+    }
+
+    /// <summary>modules ルート自体と、modules ルート直下のファイルは無視する。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("stray.dll")]
+    public async Task TryResolveTenantKeyFromPath_WhenNotInTenantDirectory_ReturnsNull(string relativePath)
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        await File.WriteAllTextAsync(Path.Combine(modulesRoot, "stray.dll"), "placeholder");
+
+        // Act
+        var key = ModuleLoadHostedService.TryResolveTenantKeyFromPath(
+            modulesRoot,
+            Path.Combine(modulesRoot, relativePath));
 
         // Assert
         Assert.Null(key);
