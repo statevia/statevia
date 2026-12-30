@@ -18,6 +18,7 @@ public sealed class AlwaysInProcessPolicyTests
             ActionId = "statevia.action.builtin.execution.noop",
             ModuleId = "statevia.builtin",
             Version = "1.0.0",
+            Source = ActionSourceKind.Builtin,
             TrustLevel = ActionTrustLevel.Untrusted,
             Visibility = ActionVisibility.Builtin,
         };

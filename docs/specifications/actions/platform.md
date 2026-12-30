@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.13 |
+| Version | 1.14 |
 | 更新日 | 2026-12-31 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
@@ -11,6 +11,8 @@
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.14（2026-12-31）**: 組み込み Action を実行モードの下限の対象外にした（§4）。
 
 **Version 1.13（2026-12-31）**: Container のマウント元が Docker ホストに無いときは、ディレクトリを作らずに `SandboxTenantModulesUnavailable` で失敗させる（§4）。
 
@@ -98,6 +100,8 @@ Policy が返しうるモード（実装状況はバージョンにより異な�
 | Remote | 未登録時は UnsupportedExecutionMode |
 
 テナントスコープの下限は `Statevia:ExecutionPolicy:Tenants:{tenantId}:MinimumMode` で設定可能。base より緩い指定は無視する。
+
+下限は Module の Action だけに掛かる。組み込み Action（`statevia.action.builtin.*`）はプラットフォーム自身のコードで、Action Host には登録されないので、テナントスコープの下限に関わらず常に InProcess で動く。`action` を省略した状態に割り当てられる `execution.noop` も同じである。Module の Action は、TrustLevel が何であっても下限の対象になる。
 
 リファレンス Action `http.request` の URL は **HTTPS 絶対 URL** のみ。リテラルの loopback / プライベート IP / `localhost` 等に加え、ホスト名は都度 DNS 解決し、返った A/AAAA に拒否対象が 1 つでもあれば失敗する。解決失敗・タイムアウト（2 秒）も拒否する。結果はキャッシュしない。
 

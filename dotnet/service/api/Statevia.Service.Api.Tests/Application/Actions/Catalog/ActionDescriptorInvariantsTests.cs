@@ -12,6 +12,7 @@ public sealed class ActionDescriptorInvariantsTests
             ActionId = "test.action",
             ModuleId = "test.module",
             Version = "1.0.0",
+            Source = ActionSourceKind.Filesystem,
             Visibility = visibility,
             OwnerTenantId = ownerTenantId,
         };

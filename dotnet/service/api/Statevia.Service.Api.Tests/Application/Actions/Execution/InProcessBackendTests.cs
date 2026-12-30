@@ -23,6 +23,7 @@ public sealed class InProcessBackendTests
             ActionId = "test.action",
             ModuleId = "test.module",
             Version = "1.0.0",
+            Source = ActionSourceKind.Builtin,
             Visibility = ActionVisibility.Builtin,
         };
         var entry = withFactory

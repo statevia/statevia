@@ -16,7 +16,11 @@ public sealed record ActionDescriptor
     public ActionTrustLevel TrustLevel { get; init; }
 
     /// <summary>導入元。</summary>
-    public ActionSourceKind Source { get; init; }
+    /// <remarks>
+    /// 組み込み Action を隔離の下限の対象外にする判定に使う。
+    /// 書き忘れると列挙型の既定値（<see cref="ActionSourceKind.Builtin"/>）になり、隔離なしで動くので必須にする。
+    /// </remarks>
+    public required ActionSourceKind Source { get; init; }
 
     /// <summary>
     /// 所有者テナント（<c>tenants.tenant_id</c> UUID 文字列）。

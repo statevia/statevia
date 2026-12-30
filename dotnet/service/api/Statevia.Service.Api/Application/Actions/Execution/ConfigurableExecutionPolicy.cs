@@ -8,6 +8,14 @@ namespace Statevia.Service.Api.Application.Actions.Execution;
 /// TrustLevel × Environment × DeploymentProfile（base）と階層 Policy、ExecutionHints から最終実行モードを決定する。
 /// base 下限・各階層の下限はいずれも緩和できない（最厳優先）。
 /// </summary>
+/// <remarks>
+/// <para>下限は、Module のコードをプラットフォームのプロセスから隔離するための規則であり、組み込み Action には掛けない。</para>
+/// <para>
+/// 組み込み Action（<see cref="ActionSourceKind.Builtin"/>）はプラットフォーム自身のコードで、Action Host には登録されない。
+/// 下限を掛けると <c>UnknownAction</c> で必ず失敗するので、常に InProcess で実行する。
+/// </para>
+/// <para>判定は TrustLevel ではなく導入元で行う。TrustLevel が Trusted でも、Module の Action には下限を掛ける。</para>
+/// </remarks>
 /// <param name="options">Policy 設定。</param>
 /// <param name="policyProviders">階層別ポリシー provider 群（base へ最厳優先で重ねる）。</param>
 internal sealed class ConfigurableExecutionPolicy(
@@ -22,6 +30,11 @@ internal sealed class ConfigurableExecutionPolicy(
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(descriptor);
+
+        if (descriptor.Source is ActionSourceKind.Builtin)
+        {
+            return ActionExecutionMode.InProcess;
+        }
 
         var deploymentProfile = context.DeploymentProfile ?? _options.DeploymentProfile;
         var trustMinimum = ResolveTrustEnvironmentMode(

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.4 |
-| 更新日 | 2026-12-30 |
+| Version | 1.5 |
+| 更新日 | 2026-12-31 |
 | 関連 | [../specifications/actions/](../specifications/actions/), [durability.md](durability.md) |
 
 ---
+
+**Version 1.5（2026-12-31）**: 実行モードの下限が組み込み Action に掛からないことを書いた。
 
 **Version 1.4（2026-12-30）**: Module の公開契約が `module.yaml` に移ったことを書いた。
 
@@ -31,7 +33,7 @@ Engine は `IStateExecutor` のみを知り、Catalog や ModuleHost には依�
 
 ## 信頼と実行モード
 
-署名の有無・検証結果により Module の TrustLevel が決まります。Policy は base 下限とテナント等の階層下限を合成し、**緩和はできません**。Community Module を本番で OutOfProcess にするなど、運用意図を設定で表現します。
+署名の有無・検証結果により Module の TrustLevel が決まります。Policy は base 下限とテナント等の階層下限を合成し、**緩和はできません**。Community Module を本番で OutOfProcess にするなど、運用意図を設定で表現します。下限が掛かるのは Module の Action です。組み込み Action は常に InProcess で動きます。
 
 OutOfProcess 実行には **Action Host**（gRPC）が必要です。未設定時は安全側に失敗します。
 

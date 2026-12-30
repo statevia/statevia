@@ -103,6 +103,7 @@ public sealed class DispatchingActionExecutorTests
                 ActionId = "tenant.only.action",
                 ModuleId = "test.module",
                 Version = "1.0.0",
+                Source = ActionSourceKind.Filesystem,
                 Visibility = ActionVisibility.Tenant,
                 OwnerTenantId = "22222222-2222-2222-2222-222222222222",
             },
@@ -191,6 +192,54 @@ public sealed class DispatchingActionExecutorTests
         // Assert
         Assert.True(result.Success);
         Assert.NotNull(result.Output);
+    }
+
+    /// <summary>テナントの下限が OutOfProcess や Container でも、組み込み Action は Action Host へ回らず実行できる。</summary>
+    [Theory]
+    [InlineData(ActionExecutionMode.OutOfProcess)]
+    [InlineData(ActionExecutionMode.Container)]
+    public async Task ExecuteAsync_WhenTenantFloorIsSet_RunsBuiltinInProcess(ActionExecutionMode minimumMode)
+    {
+        // Arrange
+        var tenantId = ActionExecutionTestSupport.DefaultTenantId.ToString("D");
+        var policyOptions = new ExecutionPolicyOptions
+        {
+            Tenants = { [tenantId] = new() { MinimumMode = minimumMode } },
+        };
+        var services = new ServiceCollection();
+        services.AddSingleton(ActionExecutionTestSupport.CreateCatalogWithBuiltins());
+        services.AddSingleton<IActionVisibilityResolver, DefaultActionVisibilityResolver>();
+        services.AddSingleton<IExecutionPolicyProvider, TenantExecutionPolicyProvider>();
+        services.AddSingleton<IActionExecutionPolicy, ConfigurableExecutionPolicy>();
+        services.AddSingleton(Options.Create(policyOptions));
+        services.AddSingleton<IActionHostExecutionClient, ActionExecutionTestSupport.UnconfiguredActionHostExecutionClient>();
+        services.AddSingleton<IActionExecutionBackend, InProcessBackend>();
+        services.AddSingleton<IActionExecutionBackend, OutOfProcessBackend>();
+        services.AddSingleton<IActionExecutionBackendSelector, ActionExecutionBackendSelector>();
+        services.AddSingleton<IHostEnvironment, ActionExecutionTestSupport.TestHostEnvironment>();
+        services.AddSingleton<IActionExecutor, DispatchingActionExecutor>();
+        await using var provider = services.BuildServiceProvider();
+        var sut = provider.GetRequiredService<IActionExecutor>();
+        var ctx = new StateContext
+        {
+            Events = null!,
+            Store = null!,
+            ExecutionId = "exec-1",
+            StateName = "A",
+        };
+        var request = new ActionExecutionRequest
+        {
+            ExecutionId = "exec-1",
+            StateName = "A",
+            ActionId = "statevia.action.builtin.execution.noop",
+            TenantId = tenantId,
+        };
+
+        // Act
+        var result = await sut.ExecuteAsync(request, ctx, runtimeInput: null, CancellationToken.None);
+
+        // Assert
+        Assert.True(result.Success);
     }
 
     /// <summary>Backend 未登録の Mode を Policy が返した場合は UnsupportedExecutionMode を返す。</summary>
