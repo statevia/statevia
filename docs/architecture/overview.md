@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 2.7 |
-| 更新日 | 2026-11-01 |
+| Version | 2.8 |
+| 更新日 | 2026-12-30 |
 | 関連 | [domain-model-boundaries.md](domain-model-boundaries.md), [repository-layout.md](repository-layout.md) |
 
 Project: Statevia — Definition Driven Execution Platform
+
+**Version 2.8（2026-12-30）**: リファレンス Module が使ってよい Engine の型を `Statevia.Core.Engine.Abstractions` だけにした（§3）。
 
 **Version 2.7（2026-11-01）**: 依存方向テストに `Statevia.Infrastructure.Actions.Grpc` → `service/*` を足し、禁止する `service/*` に `Statevia.Runtime` を含めた（§3）。
 
@@ -177,7 +179,7 @@ ui                                       → service/api（HTTP のみ）
 - `core/*` → `infrastructure/*`
 - `core/*` → `service/*`
 - `infrastructure/*` → `service/*`（Infrastructure の 6 プロジェクトすべて。`service/*` には `service/runtime` の `Statevia.Runtime` を含む）
-- `modules/reference/*` → Module が使ってよい範囲の外の Engine の型（使ってよいのは `Statevia.Core.Engine.Abstractions` と `DefaultStateExecutor` だけ。[module-zip-layout.md](../specifications/actions/module-zip-layout.md) §3）
+- `modules/reference/*` → Module が使ってよい範囲の外の Engine の型（使ってよいのは `Statevia.Core.Engine.Abstractions` だけ。[module-zip-layout.md](../specifications/actions/module-zip-layout.md) §3）
 
 テストは CI の Architecture tests（`dotnet test dotnet/tests/Statevia.Architecture.Tests`）で毎回実行する。
 

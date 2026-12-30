@@ -2,34 +2,42 @@ using Microsoft.Extensions.Options;
 using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Infrastructure.Modules.Catalog;
-using Statevia.Infrastructure.Modules.Publication;
-using System.Reflection;
-using System.Security.Cryptography;
-
+using Statevia.Infrastructure.Modules.Manifests;
 
 namespace Statevia.Infrastructure.Modules;
 
 /// <summary>discover 結果の Action Module を load し Catalog へ登録する Service API 固定ホスト。</summary>
+/// <remarks>
+/// <para>
+/// 登録の順は、署名の検査 → <c>module.yaml</c> の読み取り → 起動口の型の検証 → Catalog への登録。
+/// 登録のときに Module のコードは動かさず、ホストの DI も渡さない。
+/// </para>
+/// <para>
+/// Descriptor（TrustLevel・導入元・所有テナント・Visibility）は、署名の検証結果からホストが作る。Module からは指定できない。
+/// </para>
+/// <para>
+/// <c>module.yaml</c> が無い、または Module の違反があれば <see cref="ModuleLoadStatus.Skipped"/> にする。
+/// 1 つの Action の違反はその Action だけを登録せず、ほかの Action は登録する。
+/// 登録した Module の中身を変えても、再起動まで反映しない（load した assembly を回収できないため）。
+/// </para>
+/// </remarks>
 internal sealed class ModuleHost
 {
-    /// <summary>module メタデータが取得できないときに記録するバージョン表記。</summary>
+    /// <summary><c>module.yaml</c> から版を読めないときに記録するバージョン表記。</summary>
     private const string UnknownVersion = "unknown";
 
     private readonly IModuleSource _moduleSource;
     private readonly IActionCatalog _catalog;
     private readonly ModuleLoadCatalog _loadCatalog;
     private readonly IModuleSignatureVerifier _signatureVerifier;
-    private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<ModuleHost> _logger;
     private readonly object _sync = new();
-    private readonly Dictionary<string, ModuleAssemblyLoadContext> _loadContexts = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>新しいインスタンスを初期化する。</summary>
     /// <param name="moduleSource">Module を discover する Source（filesystem とリモートの集約）。</param>
     /// <param name="catalog">load した Module の Action を登録するカタログ。</param>
     /// <param name="loadCatalog">Module ごとの load 結果を記録するカタログ。</param>
     /// <param name="signatureVerifier">Module の署名を検証し信頼レベルを決める検証器。</param>
-    /// <param name="serviceProvider">Module の初期化に渡すサービスプロバイダー。</param>
     /// <param name="options">Module ホストの設定。現在の実装では値を読まない。</param>
     /// <param name="logger">ロガー。</param>
     public ModuleHost(
@@ -37,7 +45,6 @@ internal sealed class ModuleHost
         IActionCatalog catalog,
         ModuleLoadCatalog loadCatalog,
         IModuleSignatureVerifier signatureVerifier,
-        IServiceProvider serviceProvider,
         IOptions<ModuleHostOptions> options,
         ILogger<ModuleHost> logger)
     {
@@ -46,7 +53,6 @@ internal sealed class ModuleHost
         _catalog = catalog;
         _loadCatalog = loadCatalog;
         _signatureVerifier = signatureVerifier;
-        _serviceProvider = serviceProvider;
         _logger = logger;
     }
 
@@ -117,7 +123,7 @@ internal sealed class ModuleHost
 
         lock (_sync)
         {
-            if (_loadCatalog.IsLoaded(discoveredModule.EntryAssemblyPath))
+            if (_loadCatalog.IsLoaded(discoveredModule.ModuleDirectory))
             {
                 return;
             }
@@ -128,216 +134,171 @@ internal sealed class ModuleHost
 
     private void LoadDiscoveredModuleCore(DiscoveredModule discoveredModule, string ownerTenantId)
     {
-        var sha256 = ComputeSha256Hex(discoveredModule.EntryAssemblyPath);
-        var loadedAt = DateTimeOffset.UtcNow;
-
-        var signatureResult = _signatureVerifier.Verify(discoveredModule.EntryAssemblyPath);
-        if (signatureResult.RejectRegistration)
+        var record = new ModuleLoadRecord
         {
-            RecordSignatureRejected(discoveredModule, sha256, loadedAt, ownerTenantId);
-            return;
-        }
+            ModuleId = discoveredModule.ModuleDirectoryName,
+            Name = discoveredModule.ModuleDirectoryName,
+            Version = UnknownVersion,
+            Status = ModuleLoadStatus.Failed,
+            Sha256 = string.Empty,
+            SourceLabel = discoveredModule.SourceLabel,
+            LoadedAtUtc = DateTimeOffset.UtcNow,
+            ModuleDirectory = discoveredModule.ModuleDirectory,
+            OwnerTenantId = ownerTenantId,
+        };
 
         try
         {
-            var loadContext = new ModuleAssemblyLoadContext(discoveredModule.EntryAssemblyPath);
-            var assembly = loadContext.LoadFromAssemblyPath(discoveredModule.EntryAssemblyPath);
-            var moduleType = FindActionModuleType(assembly);
-            if (moduleType is null)
-            {
-                RecordFailure(
-                    discoveredModule,
-                    sha256,
-                    loadedAt,
-                    ownerTenantId,
-                    message: "IActionModule implementation not found");
-                return;
-            }
-
-            if (Activator.CreateInstance(moduleType) is not IActionModule actionModule)
-            {
-                RecordFailure(
-                    discoveredModule,
-                    sha256,
-                    loadedAt,
-                    ownerTenantId,
-                    message: $"Failed to instantiate IActionModule type '{moduleType.FullName}'");
-                return;
-            }
-
-            _loadContexts[discoveredModule.EntryAssemblyPath] = loadContext;
-            RegisterLoadedModule(discoveredModule, actionModule, signatureResult, ownerTenantId, sha256, loadedAt);
+            var files = ModuleFileList.FromDirectory(discoveredModule.ModuleDirectory);
+            record = record with { Sha256 = files.ComputeSha256() };
+            _loadCatalog.Upsert(LoadModule(discoveredModule, files, record));
         }
         catch (Exception ex) when (ex is InvalidOperationException
             or ArgumentException
             or IOException
             or UnauthorizedAccessException
             or BadImageFormatException
-            or FileNotFoundException
-            or FileLoadException
-            or DirectoryNotFoundException
-            or ReflectionTypeLoadException
-            or TypeLoadException
-            or MissingMethodException
-            or TargetInvocationException)
+            or TypeLoadException)
         {
-            ModuleHostLog.ModuleLoadFailed(_logger, ex, discoveredModule.EntryAssemblyPath);
-
-            RecordFailure(
-                discoveredModule,
-                sha256,
-                loadedAt,
-                ownerTenantId,
-                message: $"Failed to load module assembly ({ex.GetType().Name})");
+            ModuleHostLog.ModuleLoadFailed(_logger, ex, discoveredModule.ModuleDirectory);
+            _loadCatalog.Upsert(record with { Message = $"Failed to load module ({ex.GetType().Name})" });
         }
     }
 
-    /// <summary>load 済み module の action 群を Catalog へ登録し、load 結果を記録する。</summary>
-    private void RegisterLoadedModule(
-        DiscoveredModule discoveredModule,
-        IActionModule actionModule,
-        ModuleSignatureVerificationResult signatureResult,
-        string ownerTenantId,
-        string sha256,
-        DateTimeOffset loadedAt)
+    /// <summary>1 つの Module を検査して登録し、ロード記録を返す。</summary>
+    /// <param name="discoveredModule">発見済み Module。</param>
+    /// <param name="files">Module ディレクトリの中身から作ったファイル一覧。</param>
+    /// <param name="record">結果を書き足すロード記録。</param>
+    /// <returns>状態と理由の入ったロード記録。</returns>
+    private ModuleLoadRecord LoadModule(DiscoveredModule discoveredModule, ModuleFileList files, ModuleLoadRecord record)
     {
-        var registrations = actionModule.GetActions(_serviceProvider).ToList();
-        var moduleDescriptor = BuildModuleDescriptor(actionModule, registrations, signatureResult);
+        var signatureResult = _signatureVerifier.Verify(discoveredModule.ModuleDirectory, files);
         ModuleHostLog.ModuleSignatureResolved(
             _logger,
-            actionModule.ModuleId,
+            discoveredModule.ModuleDirectory,
             signatureResult.TrustLevel,
             signatureResult.ReasonCategory);
-
-        var registeredCount = 0;
-        var duplicateCount = 0;
-        var skippedCount = 0;
-        foreach (var registration in registrations)
+        if (signatureResult.RejectRegistration)
         {
-            switch (TryRegisterModuleAction(moduleDescriptor, registration, ownerTenantId))
+            ModuleHostLog.ModuleSkippedUnsigned(_logger, discoveredModule.ModuleDirectory);
+            return record with { Status = ModuleLoadStatus.Skipped, Message = "Signature required but missing" };
+        }
+
+        var manifestResult = ModuleManifestReader.Read(discoveredModule.ModuleDirectory);
+        if (!manifestResult.IsValid)
+        {
+            foreach (var violation in manifestResult.Violations)
             {
-                case ModuleActionRegisterOutcome.Registered:
-                    registeredCount++;
-                    break;
-                case ModuleActionRegisterOutcome.Duplicate:
-                    duplicateCount++;
-                    break;
-                case ModuleActionRegisterOutcome.Skipped:
-                    skippedCount++;
-                    break;
+                ModuleHostLog.ManifestRejected(
+                    _logger,
+                    discoveredModule.ModuleDirectory,
+                    violation.Reason,
+                    violation.Location,
+                    violation.Detail);
             }
+
+            var reasons = manifestResult.Violations.Select(violation => violation.Reason).Distinct();
+            return record with
+            {
+                Status = ModuleLoadStatus.Skipped,
+                Message = $"module.yaml was rejected ({string.Join(", ", reasons)})",
+            };
         }
 
-        var status = registeredCount switch
+        LogRejectedActions(manifestResult.Manifest.ModuleId, manifestResult.RejectedActions);
+        return RegisterActions(
+            discoveredModule,
+            manifestResult.Manifest,
+            manifestResult.RejectedActions.Count,
+            signatureResult,
+            record);
+    }
+
+    /// <summary>Manifest の Action を Catalog へ登録し、結果をロード記録に書く。</summary>
+    private ModuleLoadRecord RegisterActions(
+        DiscoveredModule discoveredModule,
+        ModuleManifest manifest,
+        int rejectedActionCount,
+        ModuleSignatureVerificationResult signatureResult,
+        ModuleLoadRecord record)
+    {
+        var moduleDescriptor = BuildModuleDescriptor(manifest, signatureResult);
+        var entrypointResolver = new ActionEntrypointResolver(discoveredModule.ModuleDirectory);
+        var results = manifest.Actions
+            .Select(action => RegisterAction(moduleDescriptor, action, entrypointResolver, record.OwnerTenantId))
+            .ToList();
+
+        var registeredActionIds = manifest.Actions
+            .Zip(results)
+            .Where(pair => pair.Second.Outcome == ActionRegisterOutcome.Registered)
+            .Select(pair => pair.First.ActionId)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        var duplicateCount = results.Count(result => result.Outcome == ActionRegisterOutcome.Duplicate);
+        var skippedCount = rejectedActionCount + results.Count(result => result.Outcome == ActionRegisterOutcome.Skipped);
+        var loadException = results.Select(result => result.LoadException).FirstOrDefault(exception => exception is not null);
+
+        var (status, message) = registeredActionIds.Count switch
         {
-            > 0 => ModuleLoadStatus.Loaded,
-            0 when duplicateCount > 0 && skippedCount == 0 => ModuleLoadStatus.Duplicate,
-            _ => ModuleLoadStatus.Skipped,
+            > 0 when skippedCount + duplicateCount > 0 =>
+                (ModuleLoadStatus.Loaded, $"Registered {registeredActionIds.Count} action(s), {skippedCount} skipped, {duplicateCount} duplicate"),
+            > 0 => (ModuleLoadStatus.Loaded, $"Registered {registeredActionIds.Count} action(s)"),
+            _ when loadException is not null =>
+                (ModuleLoadStatus.Failed, $"Failed to load module assembly ({loadException.GetType().Name})"),
+            _ when duplicateCount > 0 && skippedCount == 0 => (ModuleLoadStatus.Duplicate, "All actions were duplicates"),
+            _ => (ModuleLoadStatus.Skipped, "No actions were registered from module"),
         };
 
-        var message = registeredCount switch
-        {
-            > 0 => $"Registered {registeredCount} action(s)",
-            0 when duplicateCount > 0 => "All actions were duplicates",
-            _ => "No actions were registered from module",
-        };
-
-        if (status is ModuleLoadStatus.Skipped or ModuleLoadStatus.Duplicate)
-        {
-            ModuleHostLog.ModuleLoadedWithStatus(_logger, actionModule.ModuleId, status, message);
-        }
-
-        _loadCatalog.Upsert(new ModuleLoadRecord
-        {
-            ModuleId = actionModule.ModuleId,
-            Name = actionModule.Name,
-            Version = actionModule.Version,
-            Status = status,
-            Sha256 = sha256,
-            SourceLabel = discoveredModule.SourceLabel,
-            LoadedAtUtc = loadedAt,
-            Message = message,
-            EntryAssemblyPath = discoveredModule.EntryAssemblyPath,
-            OwnerTenantId = ownerTenantId,
-            ModuleDescriptor = registeredCount > 0 ? moduleDescriptor : null,
-        });
-
-        if (registeredCount > 0)
+        if (status == ModuleLoadStatus.Loaded)
         {
             ModuleHostLog.ModuleLoaded(
-                _logger,
-                actionModule.ModuleId,
-                actionModule.Version,
-                discoveredModule.EntryAssemblyPath,
-                sha256);
+                _logger, manifest.ModuleId, manifest.Version, discoveredModule.ModuleDirectory, record.Sha256);
         }
-    }
-
-    /// <summary>署名が必須だが存在しないため登録を skip した結果を記録する。</summary>
-    private void RecordSignatureRejected(
-        DiscoveredModule discoveredModule,
-        string sha256,
-        DateTimeOffset loadedAt,
-        string ownerTenantId)
-    {
-        ModuleHostLog.ModuleSkippedUnsigned(_logger, discoveredModule.ModuleDirectoryName);
-        _loadCatalog.Upsert(new ModuleLoadRecord
+        else
         {
-            ModuleId = discoveredModule.ModuleDirectoryName,
-            Name = discoveredModule.ModuleDirectoryName,
-            Version = UnknownVersion,
-            Status = ModuleLoadStatus.Skipped,
-            Sha256 = sha256,
-            SourceLabel = discoveredModule.SourceLabel,
-            LoadedAtUtc = loadedAt,
-            Message = "Signature required but missing",
-            EntryAssemblyPath = discoveredModule.EntryAssemblyPath,
-            OwnerTenantId = ownerTenantId,
-        });
+            ModuleHostLog.ModuleLoadedWithStatus(_logger, manifest.ModuleId, status, message);
+        }
+
+        return record with
+        {
+            ModuleId = manifest.ModuleId,
+            Name = manifest.Name,
+            Version = manifest.Version,
+            Status = status,
+            Message = message,
+            ModuleDescriptor = registeredActionIds.Count > 0
+                ? moduleDescriptor with { ActionIds = registeredActionIds }
+                : null,
+        };
     }
 
-    private enum ModuleActionRegisterOutcome
+    private enum ActionRegisterOutcome
     {
         Registered,
         Duplicate,
         Skipped,
     }
 
-    private ModuleActionRegisterOutcome TryRegisterModuleAction(
+    /// <summary>1 つの Action の登録の結果。</summary>
+    /// <param name="Outcome">結果。</param>
+    /// <param name="LoadException">assembly か型を load できなかったときの例外。</param>
+    private readonly record struct ActionRegisterResult(ActionRegisterOutcome Outcome, Exception? LoadException = null);
+
+    private ActionRegisterResult RegisterAction(
         ModuleDescriptor moduleDescriptor,
-        ModuleActionRegistration registration,
+        ModuleManifestAction action,
+        ActionEntrypointResolver entrypointResolver,
         string ownerTenantId)
     {
-        if (string.IsNullOrWhiteSpace(registration.ActionId))
-        {
-            ModuleHostLog.ActionIdRequired(_logger, moduleDescriptor.ModuleId);
-            return ModuleActionRegisterOutcome.Skipped;
-        }
-
-        var actionId = registration.ActionId.Trim();
-        if (!actionId.StartsWith($"{moduleDescriptor.ModuleId}.", StringComparison.Ordinal))
-        {
-            ModuleHostLog.NamespaceConventionViolation(_logger, actionId, moduleDescriptor.ModuleId);
-            return ModuleActionRegisterOutcome.Skipped;
-        }
-
-        if (registration.ExecutorFactory is null)
-        {
-            ModuleHostLog.ExecutorFactoryRequired(_logger, actionId, moduleDescriptor.ModuleId);
-            return ModuleActionRegisterOutcome.Skipped;
-        }
-
-        var descriptor = registration.Descriptor
-            ?? CreateDefaultActionDescriptor(actionId, moduleDescriptor, ownerTenantId);
-
+        var descriptor = CreateActionDescriptor(action.ActionId, moduleDescriptor, ownerTenantId);
         try
         {
             ActionDescriptorInvariants.Validate(descriptor);
         }
         catch (ArgumentException ex)
         {
-            ModuleHostLog.InvalidDescriptorSkipped(_logger, ex, actionId, moduleDescriptor.ModuleId);
-            return ModuleActionRegisterOutcome.Skipped;
+            ModuleHostLog.InvalidDescriptorSkipped(_logger, ex, action.ActionId, moduleDescriptor.ModuleId);
+            return new ActionRegisterResult(ActionRegisterOutcome.Skipped);
         }
 
         var versionedKey = VersionedActionKey.FromDescriptor(descriptor);
@@ -347,85 +308,52 @@ internal sealed class ModuleHost
                 versionedKey.ActionName,
                 out _))
         {
-            ModuleHostLog.DuplicateActionSkipped(_logger, actionId, moduleDescriptor.ModuleId);
-            return ModuleActionRegisterOutcome.Duplicate;
+            ModuleHostLog.DuplicateActionSkipped(_logger, action.ActionId, moduleDescriptor.ModuleId);
+            return new ActionRegisterResult(ActionRegisterOutcome.Duplicate);
         }
 
-        if (registration.Publication is not null)
+        var resolution = entrypointResolver.Resolve(action.Execution.Entrypoint);
+        if (!resolution.IsResolved)
         {
-            try
-            {
-                ActionUiMetadataValidator.Validate(actionId, registration.Publication);
-            }
-            catch (ArgumentException ex)
-            {
-                ModuleHostLog.InvalidPublicationSkipped(_logger, ex, actionId, moduleDescriptor.ModuleId);
-                return ModuleActionRegisterOutcome.Skipped;
-            }
+            ModuleHostLog.EntrypointRejected(
+                _logger, resolution.Exception, action.ActionId, moduleDescriptor.ModuleId, resolution.Rejection.Value);
+            return new ActionRegisterResult(ActionRegisterOutcome.Skipped, resolution.Exception);
         }
 
-        var entry = new ActionCatalogEntry(InProcessFactory: registration.ExecutorFactory);
-        if (registration.Publication is not null)
-        {
-            _catalog.Register(descriptor, entry, registration.Publication);
-        }
-        else
-        {
-            _catalog.Register(descriptor, entry);
-            if (descriptor.Visibility != ActionVisibility.Builtin)
-            {
-                ModuleHostLog.PublicationMissing(_logger, actionId, moduleDescriptor.ModuleId);
-            }
-        }
-
-        return ModuleActionRegisterOutcome.Registered;
+        _catalog.Register(
+            descriptor,
+            new ActionCatalogEntry(
+                InProcessFactory: resolution.ExecutorFactory,
+                ExecutionContract: action.Execution),
+            action.Publication);
+        return new ActionRegisterResult(ActionRegisterOutcome.Registered);
     }
 
-    private void RecordFailure(
-        DiscoveredModule discoveredModule,
-        string sha256,
-        DateTimeOffset loadedAt,
-        string ownerTenantId,
-        string message)
+    private void LogRejectedActions(string moduleId, IReadOnlyList<RejectedManifestAction> rejectedActions)
     {
-        _loadCatalog.Upsert(new ModuleLoadRecord
+        var violations = rejectedActions.SelectMany(
+            action => action.Violations,
+            (action, violation) => (action.ActionId, Violation: violation));
+        foreach (var (actionId, violation) in violations)
         {
-            ModuleId = discoveredModule.ModuleDirectoryName,
-            Name = discoveredModule.ModuleDirectoryName,
-            Version = UnknownVersion,
-            Status = ModuleLoadStatus.Failed,
-            Sha256 = sha256,
-            SourceLabel = discoveredModule.SourceLabel,
-            LoadedAtUtc = loadedAt,
-            Message = message,
-            EntryAssemblyPath = discoveredModule.EntryAssemblyPath,
-            OwnerTenantId = ownerTenantId,
-        });
+            ModuleHostLog.ManifestActionRejected(
+                _logger, actionId, moduleId, violation.Reason, violation.Location, violation.Detail);
+        }
     }
 
     private static ModuleDescriptor BuildModuleDescriptor(
-        IActionModule actionModule,
-        IReadOnlyList<ModuleActionRegistration> registrations,
-        ModuleSignatureVerificationResult signatureResult)
-    {
-        var actionIds = registrations
-            .Select(registration => registration.ActionId.Trim())
-            .Where(actionId => !string.IsNullOrWhiteSpace(actionId))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(actionId => actionId, StringComparer.Ordinal)
-            .ToList();
-
-        return new ModuleDescriptor(
-            actionModule.ModuleId,
-            actionModule.Version,
-            new ActionPublisher(actionModule.ModuleId, actionModule.Name),
+        ModuleManifest manifest,
+        ModuleSignatureVerificationResult signatureResult) =>
+        new(
+            manifest.ModuleId,
+            manifest.Version,
+            new ActionPublisher(manifest.ModuleId, manifest.Name),
             signatureResult.TrustLevel,
             ActionSourceKind.Filesystem,
             signatureResult.Signature,
-            actionIds);
-    }
+            ActionIds: []);
 
-    private static ActionDescriptor CreateDefaultActionDescriptor(
+    private static ActionDescriptor CreateActionDescriptor(
         string actionId,
         ModuleDescriptor moduleDescriptor,
         string ownerTenantId) =>
@@ -445,19 +373,6 @@ internal sealed class ModuleHost
                 PreferredMode = ActionExecutionMode.InProcess,
             },
         };
-
-    private static Type? FindActionModuleType(Assembly assembly) =>
-        assembly.GetTypes()
-            .FirstOrDefault(type =>
-                typeof(IActionModule).IsAssignableFrom(type)
-                && type is { IsAbstract: false, IsInterface: false });
-
-    private static string ComputeSha256Hex(string filePath)
-    {
-        using var stream = File.OpenRead(filePath);
-        var hash = SHA256.HashData(stream);
-        return Convert.ToHexString(hash);
-    }
 }
 
 /// <summary><see cref="ModuleHost"/> 用のログ（<see cref="LoggerMessageAttribute"/>）。</summary>
@@ -469,36 +384,33 @@ internal static partial class ModuleHostLog
     [LoggerMessage(EventId = 60002, Level = LogLevel.Warning, Message = "Module {ModuleId} loaded with status {Status}: {Message}")]
     public static partial void ModuleLoadedWithStatus(ILogger logger, string moduleId, ModuleLoadStatus status, string message);
 
-    [LoggerMessage(EventId = 60003, Level = LogLevel.Information, Message = "Loaded module {ModuleId} v{Version} from {EntryAssemblyPath} (SHA256={Sha256})")]
-    public static partial void ModuleLoaded(ILogger logger, string moduleId, string version, string entryAssemblyPath, string sha256);
+    [LoggerMessage(EventId = 60003, Level = LogLevel.Information, Message = "Loaded module {ModuleId} v{Version} from {ModuleDirectory} (SHA256={Sha256})")]
+    public static partial void ModuleLoaded(ILogger logger, string moduleId, string version, string moduleDirectory, string sha256);
 
-    [LoggerMessage(EventId = 60004, Level = LogLevel.Error, Message = "Failed to load module from {EntryAssemblyPath}")]
-    public static partial void ModuleLoadFailed(ILogger logger, Exception exception, string entryAssemblyPath);
-
-    [LoggerMessage(EventId = 60005, Level = LogLevel.Warning, Message = "Skipping action from module {ModuleId}: ActionId is required")]
-    public static partial void ActionIdRequired(ILogger logger, string moduleId);
-
-    [LoggerMessage(EventId = 60006, Level = LogLevel.Warning, Message = "Skipping action '{ActionId}' from module {ModuleId}: namespace convention violation")]
-    public static partial void NamespaceConventionViolation(ILogger logger, string actionId, string moduleId);
+    [LoggerMessage(EventId = 60004, Level = LogLevel.Error, Message = "Failed to load module from {ModuleDirectory}")]
+    public static partial void ModuleLoadFailed(ILogger logger, Exception exception, string moduleDirectory);
 
     [LoggerMessage(EventId = 60007, Level = LogLevel.Warning, Message = "Skipping duplicate action '{ActionId}' from module {ModuleId}")]
     public static partial void DuplicateActionSkipped(ILogger logger, string actionId, string moduleId);
 
-    [LoggerMessage(EventId = 60008, Level = LogLevel.Warning, Message = "Skipping action '{ActionId}' from module {ModuleId}: ExecutorFactory is required")]
-    public static partial void ExecutorFactoryRequired(ILogger logger, string actionId, string moduleId);
-
     [LoggerMessage(EventId = 60009, Level = LogLevel.Warning, Message = "Skipping action '{ActionId}' from module {ModuleId}: invalid descriptor")]
     public static partial void InvalidDescriptorSkipped(ILogger logger, Exception exception, string actionId, string moduleId);
-
-    [LoggerMessage(EventId = 60010, Level = LogLevel.Warning, Message = "Skipping action '{ActionId}' from module {ModuleId}: invalid publication")]
-    public static partial void InvalidPublicationSkipped(ILogger logger, Exception exception, string actionId, string moduleId);
-
-    [LoggerMessage(EventId = 60011, Level = LogLevel.Warning, Message = "Registered action '{ActionId}' from module {ModuleId} without ActionPublication; compile will require schema")]
-    public static partial void PublicationMissing(ILogger logger, string actionId, string moduleId);
 
     [LoggerMessage(EventId = 60012, Level = LogLevel.Warning, Message = "Skipping unsigned module '{ModuleDirectory}': signature required")]
     public static partial void ModuleSkippedUnsigned(ILogger logger, string moduleDirectory);
 
-    [LoggerMessage(EventId = 60013, Level = LogLevel.Information, Message = "Module {ModuleId} signature resolved: TrustLevel={TrustLevel} ({ReasonCategory})")]
-    public static partial void ModuleSignatureResolved(ILogger logger, string moduleId, ActionTrustLevel trustLevel, string reasonCategory);
+    [LoggerMessage(EventId = 60013, Level = LogLevel.Information, Message = "Module '{ModuleDirectory}' signature resolved: TrustLevel={TrustLevel} ({ReasonCategory})")]
+    public static partial void ModuleSignatureResolved(ILogger logger, string moduleDirectory, ActionTrustLevel trustLevel, string reasonCategory);
+
+    [LoggerMessage(EventId = 60014, Level = LogLevel.Warning, Message = "Skipping module '{ModuleDirectory}': module.yaml violation {Reason} at '{Location}': {Detail}")]
+    public static partial void ManifestRejected(
+        ILogger logger, string moduleDirectory, ModuleManifestViolationReason reason, string location, string detail);
+
+    [LoggerMessage(EventId = 60015, Level = LogLevel.Warning, Message = "Skipping action '{ActionId}' from module {ModuleId}: module.yaml violation {Reason} at '{Location}': {Detail}")]
+    public static partial void ManifestActionRejected(
+        ILogger logger, string? actionId, string moduleId, ModuleManifestViolationReason reason, string location, string detail);
+
+    [LoggerMessage(EventId = 60016, Level = LogLevel.Warning, Message = "Skipping action '{ActionId}' from module {ModuleId}: entrypoint rejected ({Reason})")]
+    public static partial void EntrypointRejected(
+        ILogger logger, Exception? exception, string actionId, string moduleId, ActionEntrypointRejection reason);
 }

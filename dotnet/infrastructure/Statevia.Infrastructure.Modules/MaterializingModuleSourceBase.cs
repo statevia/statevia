@@ -11,15 +11,15 @@ namespace Statevia.Infrastructure.Modules;
 /// <para>
 /// 派生 Source（例: OCI）は <see cref="MaterializeModulesAsync"/> に
 /// 「acquire → cache(digest) → verify → extract → materialize」の取得パイプラインを実装する。
-/// 取得経路ごとに異なる具体手順は派生側へ、共通の射影と entry DLL 解決は本基底へ寄せる。
+/// 取得経路ごとに異なる具体手順は派生側へ、共通の射影とキャッシュの判定は本基底へ寄せる。
 /// </para>
 /// <para>
-/// entry DLL 解決は <see cref="FilesystemModuleSource.TryResolveEntryAssemblyPath"/> を共有し、
-/// 取得経路に依らず同一の規約（<c>{name}.dll</c> 優先・単一 DLL 許容）を適用する。
+/// <c>module.yaml</c> の無い Module も、取得できたものはそのまま渡す。取得元に依らず、ModuleHost が
+/// ロード記録に理由を残すため。
 /// </para>
 /// <para>
 /// 本基底は materialize 済みの正本を前提とし、署名検証（<c>ModuleSignatureVerifier</c>）は
-/// ModuleHost の load 時に <see cref="DiscoveredModule.EntryAssemblyPath"/> へ適用される。
+/// ModuleHost の load 時に <see cref="DiscoveredModule.ModuleDirectory"/> へ適用される。
 /// </para>
 /// </remarks>
 internal abstract class MaterializingModuleSourceBase : IModuleSource
@@ -55,29 +55,24 @@ internal abstract class MaterializingModuleSourceBase : IModuleSource
     {
         ArgumentNullException.ThrowIfNull(materialized);
 
-        var directoryName = Path.GetFileName(
-            materialized.ModuleDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-
+        var moduleDirectory = Path.TrimEndingDirectorySeparator(materialized.ModuleDirectory);
         return new DiscoveredModule(
-            directoryName,
-            materialized.EntryAssemblyPath,
+            Path.GetFileName(moduleDirectory),
+            moduleDirectory,
             materialized.SourceLabel ?? SourceType);
     }
 
-    /// <summary>entry DLL 解決を <see cref="FilesystemModuleSource"/> と共有する。</summary>
-    /// <param name="moduleDirectory">Module ディレクトリ。</param>
-    /// <param name="moduleDirectoryName">Module ディレクトリ名。</param>
-    /// <param name="entryAssemblyPath">解決された entry DLL の絶対パス。</param>
-    /// <param name="reason">解決失敗理由（成功時は空）。</param>
-    /// <returns>解決に成功した場合 <see langword="true"/>。</returns>
-    protected static bool TryResolveEntryAssemblyPath(
-        string moduleDirectory,
-        string moduleDirectoryName,
-        out string entryAssemblyPath,
-        out string reason) =>
-        FilesystemModuleSource.TryResolveEntryAssemblyPath(
-            moduleDirectory,
-            moduleDirectoryName,
-            out entryAssemblyPath,
-            out reason);
+    /// <summary>キャッシュのディレクトリから、展開済みの Module ディレクトリを探す。</summary>
+    /// <remarks>
+    /// <c>module.yaml</c> は展開の最後に書くので、あれば展開が終わっている。
+    /// 無いキャッシュ（途中で止まった展開、古い形の Module）は使わず、取得し直す。
+    /// </remarks>
+    /// <param name="artifactCacheDir">1 つの成果物のキャッシュのディレクトリ。</param>
+    /// <returns>Module ディレクトリの絶対パス。使えるものが無ければ <see langword="null"/>。</returns>
+    protected static string? FindCachedModuleDirectory(string artifactCacheDir) =>
+        Directory.Exists(artifactCacheDir)
+        && Directory.GetDirectories(artifactCacheDir) is [var moduleDirectory]
+        && File.Exists(Path.Combine(moduleDirectory, ModuleManifest.FileName))
+            ? moduleDirectory
+            : null;
 }

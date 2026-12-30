@@ -1,11 +1,9 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Infrastructure.Modules;
 using Statevia.Service.Api.Application.Actions.Catalog;
-using System.IO.Compression;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Modules;
 
@@ -20,7 +18,7 @@ public sealed class S3ModuleSourceTests
     {
         // Arrange
         var fetcher = new FakeS3ArtifactFetcher();
-        fetcher.SetModule("my-bucket", "modules/test.module.zip", BuildModuleZip("test.module"), "etag:abc123");
+        fetcher.SetModule("my-bucket", "modules/test.module.zip", TestModuleFiles.BuildZip(), "etag:abc123");
         var sut = CreateSut(fetcher, new S3ModuleSourceOptions
         {
             Enabled = true,
@@ -41,7 +39,7 @@ public sealed class S3ModuleSourceTests
         // Assert
         var module = Assert.Single(discovered);
         Assert.Equal("test.module", module.ModuleDirectoryName);
-        Assert.True(File.Exists(module.EntryAssemblyPath));
+        Assert.True(File.Exists(Path.Combine(module.ModuleDirectory, ModuleManifest.FileName)));
         Assert.Equal("s3:my-bucket/modules/test.module.zip", module.SourceLabel);
     }
 
@@ -87,7 +85,7 @@ public sealed class S3ModuleSourceTests
         // Arrange
         var fetcher = new FakeS3ArtifactFetcher();
         fetcher.SetFailure("my-bucket", "modules/broken.zip");
-        fetcher.SetModule("my-bucket", "modules/test.module.zip", BuildModuleZip("test.module"), "etag:def456");
+        fetcher.SetModule("my-bucket", "modules/test.module.zip", TestModuleFiles.BuildZip(), "etag:def456");
         var sut = CreateSut(fetcher, new S3ModuleSourceOptions
         {
             Enabled = true,
@@ -123,7 +121,7 @@ public sealed class S3ModuleSourceTests
     {
         // Arrange
         var fetcher = new FakeS3ArtifactFetcher();
-        fetcher.SetModule("my-bucket", "modules/test.module.zip", BuildModuleZip("test.module"), "etag:feed01");
+        fetcher.SetModule("my-bucket", "modules/test.module.zip", TestModuleFiles.BuildZip(), "etag:feed01");
         var sut = CreateSut(fetcher, new S3ModuleSourceOptions
         {
             Enabled = true,
@@ -152,7 +150,7 @@ public sealed class S3ModuleSourceTests
     {
         // Arrange
         var fetcher = new FakeS3ArtifactFetcher();
-        fetcher.SetModule("my-bucket", "modules/test.module.zip", BuildModuleZip("test.module"), "etag:cache01");
+        fetcher.SetModule("my-bucket", "modules/test.module.zip", TestModuleFiles.BuildZip(), "etag:cache01");
         var cacheRoot = CreateTempDirectory();
         var options = new S3ModuleSourceOptions
         {
@@ -174,7 +172,7 @@ public sealed class S3ModuleSourceTests
         Assert.Single(second);
         Assert.Equal(2, fetcher.ResolveCount);
         Assert.Equal(1, fetcher.FetchCount);
-        Assert.Equal(first[0].EntryAssemblyPath, second[0].EntryAssemblyPath);
+        Assert.Equal(first[0].ModuleDirectory, second[0].ModuleDirectory);
     }
 
     /// <summary>ETag と VersionId から content identity を組み立てる。</summary>
@@ -202,29 +200,13 @@ public sealed class S3ModuleSourceTests
         var verifier = new ModuleSignatureVerifier(
             Options.Create(new ModuleSigningOptions()),
             NullLogger<ModuleSignatureVerifier>.Instance);
-        var provider = new ServiceCollection().BuildServiceProvider();
         return new ModuleHost(
             new EmptyModuleSource(),
             catalog,
             new ModuleLoadCatalog(),
             verifier,
-            provider,
             Options.Create(new ModuleHostOptions()),
             NullLogger<ModuleHost>.Instance);
-    }
-
-    private static byte[] BuildModuleZip(string moduleDirectoryName)
-    {
-        var staging = CreateTempDirectory();
-        var moduleDirectory = Path.Combine(staging, moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        File.Copy(builtAssemblyPath, Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll"), overwrite: true);
-
-        var zipPath = Path.Combine(CreateTempDirectory(), $"{moduleDirectoryName}.zip");
-        ZipFile.CreateFromDirectory(staging, zipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
-        return File.ReadAllBytes(zipPath);
     }
 
     private static string CreateTempDirectory()

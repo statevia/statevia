@@ -4,9 +4,9 @@ namespace Statevia.Service.ActionHost.Modules;
 
 /// <summary>Action Host に load 済みの 1 Action。</summary>
 /// <param name="ActionId">canonical actionId。</param>
-/// <param name="Executor">実行器。</param>
+/// <param name="CreateExecutor">実行器を作る。実行のたびに呼ぶ。Action のフィールドの状態を、実行をまたいで残さないため。</param>
 /// <param name="ModuleId">所属 Module ID。</param>
-internal sealed record LoadedActionRegistration(string ActionId, IStateExecutor Executor, string ModuleId);
+internal sealed record LoadedActionRegistration(string ActionId, Func<IStateExecutor> CreateExecutor, string ModuleId);
 
 /// <summary>load 済み Action の actionId 解決レジストリ。</summary>
 internal sealed class ActionHostActionRegistry

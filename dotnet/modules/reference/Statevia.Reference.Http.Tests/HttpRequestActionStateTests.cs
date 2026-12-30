@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Engine.Abstractions;
 using System.Net;
@@ -260,25 +259,6 @@ public sealed class HttpRequestActionStateTests
         var dict = Assert.IsType<Dictionary<string, object?>>(result);
         var body = Assert.IsType<string>(dict["body"]);
         Assert.Equal(1_048_576, body.Length);
-    }
-
-    /// <summary>Module が request Action を公開する。</summary>
-    [Fact]
-    public void Module_ExposesRequestAction()
-    {
-        // Arrange
-        var module = new HttpReferenceModule();
-        var services = new ServiceCollection().BuildServiceProvider();
-
-        // Act
-        var actions = module.GetActions(services).ToArray();
-        var registration = Assert.Single(actions);
-        _ = registration.ExecutorFactory(services);
-
-        // Assert
-        Assert.Equal(HttpReferenceActionIds.ModuleId, module.ModuleId);
-        Assert.Equal(HttpReferenceActionIds.Request, registration.ActionId);
-        Assert.NotNull(registration.Publication);
     }
 
     private static StateContext CreateContext() =>

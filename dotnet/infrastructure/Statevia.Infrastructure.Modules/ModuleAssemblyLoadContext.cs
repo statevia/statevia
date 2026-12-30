@@ -7,14 +7,13 @@ namespace Statevia.Infrastructure.Modules;
 /// <remarks>
 /// <para>
 /// Service API（<c>ModuleHost</c>）と Action Host（<c>ActionHostModuleLoader</c>）の両方から利用する
-/// ALC 隔離契約の単一正本。Module の entry DLL とその依存は隔離 ALC に load する一方、
+/// ALC 隔離契約の単一正本。Module の assembly とその依存は隔離 ALC に load する一方、
 /// プラットフォーム契約アセンブリ（<see cref="SharedAssemblyNames"/>）は Default コンテキストの
 /// 同一型を共有し、ホスト側と Module 側で型が一致するようにする。
 /// </para>
 /// <para>
-/// 共通化の範囲は ALC・プラットフォーム契約の共有 load のみとする。
-/// <c>IActionModule</c> 実装型の探索や entry DLL パス解決は、ホストごとに登録先
-/// （Catalog / 実行レジストリ）やテナント文脈が異なるため各ローダー側に残す。
+/// 起動口の型の検証と実行器の生成は <c>ActionEntrypointResolver</c> が行い、両方のホストが同じ実装を使う。
+/// 登録先（Catalog / 実行レジストリ）とテナント文脈はホストごとに違うので、登録は各ローダー側に残す。
 /// </para>
 /// </remarks>
 public sealed class ModuleAssemblyLoadContext : AssemblyLoadContext
@@ -33,8 +32,8 @@ public sealed class ModuleAssemblyLoadContext : AssemblyLoadContext
 
     private readonly AssemblyDependencyResolver _resolver;
 
-    /// <summary>entry assembly パスから ALC を構築する。</summary>
-    /// <param name="assemblyPath">entry DLL の絶対パス。</param>
+    /// <summary>起動口の assembly のパスから ALC を構築する。</summary>
+    /// <param name="assemblyPath">起動口の assembly の絶対パス。</param>
     public ModuleAssemblyLoadContext(string assemblyPath)
         : base(isCollectible: false)
     {

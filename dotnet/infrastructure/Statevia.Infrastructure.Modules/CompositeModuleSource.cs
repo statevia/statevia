@@ -13,6 +13,9 @@ namespace Statevia.Infrastructure.Modules;
 /// DI 登録順に依存しない安定した結果を返す。
 /// </para>
 /// <para>
+/// <c>module.yaml</c> の無いディレクトリは、優先度に関わらず最後に回す。同じ名前の、登録できる Module を隠さないため。
+/// </para>
+/// <para>
 /// ModuleHost が consume する単一 Source として DI で注入される。自身は子 Source として集約対象には
 /// 含めない（<see cref="Priority"/> は未使用）。万一の自己参照登録に備え、構築時に自身を除外する。
 /// </para>
@@ -55,7 +58,8 @@ internal sealed class CompositeModuleSource : IModuleSource
         }
 
         var ordered = discoveredBySource
-            .OrderBy(entry => entry.Priority)
+            .OrderBy(entry => !File.Exists(Path.Combine(entry.Module.ModuleDirectory, ModuleManifest.FileName)))
+            .ThenBy(entry => entry.Priority)
             .ThenBy(entry => entry.Module.SourceLabel, StringComparer.OrdinalIgnoreCase)
             .ThenBy(entry => entry.Module.ModuleDirectoryName, StringComparer.OrdinalIgnoreCase);
 

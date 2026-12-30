@@ -3,14 +3,16 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.7 |
-| 更新日 | 2026-12-08 |
+| Version | 1.8 |
+| 更新日 | 2026-12-30 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
 
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.8（2026-12-30）**: ModuleHost は `module.yaml` から Action を登録し、`module.yaml` の無い Module を登録しない（§2）。署名の対象をファイル一覧に変えた（§3）。
 
 **Version 1.7（2026-12-08）**: テナント上限に、テナント内の作成件数の 3 キー（`tenant.projects`、`tenant.definitions`、`tenant.schedules`）を足した（§4.3）。上書きの無いテナントにも既定（200、2000、500）が効くので、既にそれより多く持つテナントは、上書きで上げるまで新しく作れない。拒否は Service API の Warning のログに残る。
 
@@ -47,7 +49,13 @@ Engine は **IStateExecutor** のみを呼び出す。Catalog / Policy / ModuleH
 
 - 複数 **IModuleSource** を **CompositeModuleSource** が `Priority` 昇順で集約する
 - 同名 Module は高優先 Source が勝つ（同 Priority は `SourceLabel` で tie-break）
+- `module.yaml` の無い Module は、優先度に関わらず同名の `module.yaml` のある Module に負ける
+- ローカルの Module は、ディレクトリ名の昇順（序数比較）に読む。別のディレクトリの Module と Action が重複するときは、先に登録したものが残る。重複は、Service API では Module ID・版・Action の名前で、Action Host では `actionId` だけで判定する
 - リモート Source（OCI 等）は acquire → cache → verify → extract → materialize の後、ローカル正本として discover する
+
+ModuleHost は、署名の検証 → `module.yaml` の検証 → 起動口の型の検証 → Catalog への登録、の順に進める。登録のときに Module のコードは動かさない。`module.yaml` が無い、または Module の違反があれば登録せず、1 つの Action の違反ならその Action だけを登録しない。Service API・Worker・Action Host・CLI は同じ読み取りの実装を使う。形式と規則は [module-zip-layout.md §1](module-zip-layout.md) にある。
+
+`TrustLevel`・所有テナント・Visibility は `module.yaml` に書けない。署名の検証結果と配置場所から、ホストが決める。
 
 設定例は `AGENTS.md` の `Statevia:Modules:*` を参照。
 
@@ -58,7 +66,9 @@ Engine は **IStateExecutor** のみを呼び出す。Catalog / Policy / ModuleH
 | 署名なし | Community |
 | 署名有効・信頼フィンガープリント一致 | Verified |
 | 署名有効・未信頼 | Signed |
-| 検証失敗 | Untrusted |
+| 検証失敗（ファイル一覧と中身の違いを含む） | Untrusted |
+
+署名の対象は、Module ディレクトリの全ファイルの SHA-256 を並べたファイル一覧である（[module-zip-layout.md §3.1](module-zip-layout.md)）。
 
 `Statevia:Modules:Signing:RequireSignature=true` のとき、署名なし Module の登録は skip する。
 

@@ -2,7 +2,7 @@ using Statevia.Infrastructure.Modules;
 
 namespace Statevia.Service.Api.Tests.Application.Actions.Modules;
 
-/// <summary><see cref="MaterializingModuleSourceBase"/> の射影・entry 解決共有の単体テスト。</summary>
+/// <summary><see cref="MaterializingModuleSourceBase"/> の射影とキャッシュの判定の単体テスト。</summary>
 public sealed class MaterializingModuleSourceBaseTests
 {
     /// <summary>materialize 済み正本を DiscoveredModule DTO へ射影し、SourceLabel を優先して引き継ぐ。</summary>
@@ -16,7 +16,6 @@ public sealed class MaterializingModuleSourceBaseTests
             new MaterializedModule
             {
                 ModuleDirectory = "/modules/sample",
-                EntryAssemblyPath = "/modules/sample/sample.dll",
                 SourceLabel = "oci:registry/sample:1.0.0",
             });
 
@@ -26,7 +25,7 @@ public sealed class MaterializingModuleSourceBaseTests
         // Assert
         var module = Assert.Single(discovered);
         Assert.Equal("sample", module.ModuleDirectoryName);
-        Assert.Equal("/modules/sample/sample.dll", module.EntryAssemblyPath);
+        Assert.Equal("/modules/sample", module.ModuleDirectory);
         Assert.Equal("oci:registry/sample:1.0.0", module.SourceLabel);
     }
 
@@ -41,7 +40,6 @@ public sealed class MaterializingModuleSourceBaseTests
             new MaterializedModule
             {
                 ModuleDirectory = "/modules/sample",
-                EntryAssemblyPath = "/modules/sample/sample.dll",
             });
 
         // Act
@@ -60,7 +58,6 @@ public sealed class MaterializingModuleSourceBaseTests
         var materialized = new MaterializedModule
         {
             ModuleDirectory = $"/modules/sample{Path.DirectorySeparatorChar}",
-            EntryAssemblyPath = "/modules/sample/sample.dll",
         };
 
         // Act
@@ -81,23 +78,34 @@ public sealed class MaterializingModuleSourceBaseTests
         Assert.Throws<ArgumentNullException>(() => sut.Project(null!));
     }
 
-    /// <summary>entry DLL 解決は FilesystemModuleSource と同一規約を共有する。</summary>
+    /// <summary>展開の終わったキャッシュは使い回す。</summary>
     [Fact]
-    public void TryResolveEntryAssemblyPath_WhenSingleDll_DelegatesToFilesystemResolution()
+    public void FindCachedModuleDirectory_WhenManifestExists_ReturnsModuleDirectory()
     {
         // Arrange
-        var moduleDirectory = Path.Combine(Path.GetTempPath(), "statevia-modules-test", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(moduleDirectory);
-        var dllPath = Path.Combine(moduleDirectory, "only.dll");
-        File.WriteAllText(dllPath, "placeholder");
+        var cacheDirectory = Directory.CreateTempSubdirectory("statevia-cache-test-").FullName;
+        var moduleDirectory = TestModuleFiles.WriteModule(cacheDirectory);
 
         // Act
-        var ok = TestMaterializingSource.Resolve(moduleDirectory, "other-name", out var resolved, out var reason);
+        var cached = TestMaterializingSource.FindCached(cacheDirectory);
 
         // Assert
-        Assert.True(ok);
-        Assert.Equal(Path.GetFullPath(dllPath), resolved);
-        Assert.Empty(reason);
+        Assert.Equal(moduleDirectory, cached);
+    }
+
+    /// <summary><c>module.yaml</c> の無いキャッシュは、途中で止まった展開かもしれないので使わない。</summary>
+    [Fact]
+    public void FindCachedModuleDirectory_WhenManifestMissing_ReturnsNull()
+    {
+        // Arrange
+        var cacheDirectory = Directory.CreateTempSubdirectory("statevia-cache-test-").FullName;
+        File.Delete(Path.Combine(TestModuleFiles.WriteModule(cacheDirectory), ModuleManifest.FileName));
+
+        // Act
+        var cached = TestMaterializingSource.FindCached(cacheDirectory);
+
+        // Assert
+        Assert.Null(cached);
     }
 
     private sealed class TestMaterializingSource(
@@ -111,8 +119,7 @@ public sealed class MaterializingModuleSourceBaseTests
 
         public DiscoveredModule Project(MaterializedModule module) => ToDiscoveredModule(module);
 
-        public static bool Resolve(string directory, string name, out string entry, out string reason) =>
-            TryResolveEntryAssemblyPath(directory, name, out entry, out reason);
+        public static string? FindCached(string cacheDirectory) => FindCachedModuleDirectory(cacheDirectory);
 
         protected override Task<IReadOnlyList<MaterializedModule>> MaterializeModulesAsync(
             CancellationToken cancellationToken) =>

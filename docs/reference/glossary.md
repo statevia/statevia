@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.23 |
-| 更新日 | 2026-12-28 |
+| Version | 1.24 |
+| 更新日 | 2026-12-30 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -102,8 +102,9 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | --- | --- | --- | --- | --- |
 | Action | アクション | State に紐づく実行可能な単位 | 定義 YAML の `action`、`actionId`、`IActionExecutor` | Task / Activity は使わない（`Task` は C# の型と `nodeType` の値 `Task` にだけ使う）。エンジンの副作用の総称（`fsm.md` の Effect）を Action と呼ばない |
 | actionId | アクションの ID | Action の論理 ID。`{moduleId}.{actionName}` の形で、版を含まない | `actionId` | — |
-| Module | アクションモジュール（Action module） | Action を束ねた配布単位。zip にまとめ、署名・信頼レベル付与の対象になる | `module.json`、`ModuleHost`、`IModuleSource` | Plugin / Package は使わない |
-| Manifest | — | Module の公開契約を書いたファイル。Module の識別、Action の一覧、Publication、Execution Contract を持つ。読み取りと検証まで実装済みで、登録にはまだ使わない | `module.yaml`、`ModuleManifest`、`ModuleManifestReader` | 署名ファイル（`signature.json`）とは別 |
+| Module | アクションモジュール（Action module） | Action を束ねた配布単位。zip にまとめ、署名・信頼レベル付与の対象になる | `module.yaml` の `moduleId`、`ModuleHost`、`IModuleSource` | Plugin / Package は使わない |
+| Manifest | — | Module の公開契約を書いたファイル。Module の識別、Action の一覧、Publication、Execution Contract を持つ。無い Module は登録しない | `module.yaml`、`ModuleManifest`、`ModuleManifestReader` | 署名ファイル（`signature.json`）とは別 |
+| ファイル一覧 | — | Module の全ファイルの相対パスと SHA-256 を並べたもの。署名の対象 | `{moduleDirectoryName}.files.sha256`、`ModuleFileList` | Manifest とは別。Action の一覧ではない |
 | Execution Contract | — | 作者が Action ごとに宣言する、起動口・リソースの推奨・配送ポリシー | `module.yaml` の `execution`、`ActionExecutionContract` | Execution Mode（隔離レベル。Policy が決める）とは別。宣言値であり、実行に使う実効値ではない |
 | 起動口（entrypoint） | — | Action を動かすときに呼ぶ、Module の中のコードの位置。`runtime: dotnet` では `IState<,>` を実装した型 | `module.yaml` の `execution.entrypoint`、`ActionEntrypoint` | — |
 | 配送ポリシー | — | 停止の後に、結果の分からない Action をもう一度呼んでよいかの宣言。Service API では、まだ停止後の再実行に効かない | `module.yaml` の `execution.deliveryPolicy`（`redeliver` / `no-redeliver`）、`ActionDeliveryPolicy` | Action の再試行（`retry`）、work item の再配送とは別。`redeliver` は 2 回以上届くことがある |

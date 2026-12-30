@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 
 namespace Statevia.Infrastructure.Modules.Tests;
 
@@ -15,7 +16,7 @@ public sealed class ModuleZipInstallerTests
         CreateZip(
             zipPath,
             ("test.module/test.module.dll", "MZ"u8.ToArray()),
-            ("test.module/helper.dll", "MZ"u8.ToArray()));
+            ("test.module/helper.dll", "MZ"u8.ToArray()), ("test.module/module.yaml", ValidManifest));
 
         // Act
         var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
@@ -26,7 +27,7 @@ public sealed class ModuleZipInstallerTests
         Assert.Equal("MZ"u8.ToArray(), File.ReadAllBytes(Path.Combine(installed, "helper.dll")));
     }
 
-    /// <summary>ルート直下に複数ファイルがある zip は zip ベース名のディレクトリへ展開する。</summary>
+    /// <summary>ルート直下にファイルがある zip は zip ベース名のディレクトリへ展開する。</summary>
     [Fact]
     public void Install_WhenZipHasFlatFiles_UsesZipBaseNameAsModuleDirectory()
     {
@@ -36,7 +37,7 @@ public sealed class ModuleZipInstallerTests
         CreateZip(
             zipPath,
             ("alpha.dll", "A"u8.ToArray()),
-            ("beta.dll", "B"u8.ToArray()));
+            ("beta.dll", "B"u8.ToArray()), ("module.yaml", ValidManifest));
 
         // Act
         var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
@@ -54,7 +55,7 @@ public sealed class ModuleZipInstallerTests
         // Arrange
         var modulesRoot = CreateTempDirectory();
         var zipPath = Path.Combine(CreateTempDirectory(), "backslash.module.zip");
-        CreateZip(zipPath, ("backslash.module\\nested\\entry.dll", "N"u8.ToArray()));
+        CreateZip(zipPath, ("backslash.module\\nested\\entry.dll", "N"u8.ToArray()), ("backslash.module\\module.yaml", ValidManifest));
 
         // Act
         var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
@@ -70,7 +71,7 @@ public sealed class ModuleZipInstallerTests
         // Arrange
         var modulesRoot = Path.Combine(CreateTempDirectory(), "new-modules-root");
         var zipPath = Path.Combine(CreateTempDirectory(), "create-root.zip");
-        CreateZip(zipPath, ("create.module/create.module.dll", "C"u8.ToArray()));
+        CreateZip(zipPath, ("create.module/create.module.dll", "C"u8.ToArray()), ("create.module/module.yaml", ValidManifest));
 
         // Act
         ModuleZipInstaller.Install(zipPath, modulesRoot);
@@ -90,7 +91,7 @@ public sealed class ModuleZipInstallerTests
         Directory.CreateDirectory(existing);
         File.WriteAllText(Path.Combine(existing, "stale.dll"), "old");
         var zipPath = Path.Combine(CreateTempDirectory(), "replace.module.zip");
-        CreateZip(zipPath, ("replace.module/replace.module.dll", "new"u8.ToArray()));
+        CreateZip(zipPath, ("replace.module/replace.module.dll", "new"u8.ToArray()), ("replace.module/module.yaml", ValidManifest));
 
         // Act
         var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
@@ -194,7 +195,7 @@ public sealed class ModuleZipInstallerTests
 
     /// <summary>32 MiB ちょうどの entry は展開できる。</summary>
     [Fact]
-    public void Install_WhenZipEntryIsAtMaxEntrySize_ExtractsSuccessfully()
+    public void Extract_WhenZipEntryIsAtMaxEntrySize_ExtractsSuccessfully()
     {
         // Arrange
         var modulesRoot = CreateTempDirectory();
@@ -202,7 +203,8 @@ public sealed class ModuleZipInstallerTests
         CreateZipWithSizedEntry(zipPath, "max-entry.module/max-entry.module.dll", MaxEntryUncompressedBytes);
 
         // Act
-        var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
+        var installed = ModuleZipInstaller.Extract(
+            File.ReadAllBytes(zipPath), Path.GetFileNameWithoutExtension(zipPath), modulesRoot);
 
         // Assert
         Assert.Equal(MaxEntryUncompressedBytes, new FileInfo(Path.Combine(installed, "max-entry.module.dll")).Length);
@@ -224,7 +226,7 @@ public sealed class ModuleZipInstallerTests
 
     /// <summary>展開後合計 64 MiB ちょうどの zip は展開できる。</summary>
     [Fact]
-    public void Install_WhenZipArchiveIsAtMaxUncompressedSize_ExtractsSuccessfully()
+    public void Extract_WhenZipArchiveIsAtMaxUncompressedSize_ExtractsSuccessfully()
     {
         // Arrange
         var modulesRoot = CreateTempDirectory();
@@ -235,7 +237,8 @@ public sealed class ModuleZipInstallerTests
             ("max-archive.module/helper.dll", MaxArchiveUncompressedBytes / 2));
 
         // Act
-        var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
+        var installed = ModuleZipInstaller.Extract(
+            File.ReadAllBytes(zipPath), Path.GetFileNameWithoutExtension(zipPath), modulesRoot);
 
         // Assert
         var totalExtractedBytes =
@@ -273,7 +276,8 @@ public sealed class ModuleZipInstallerTests
         CreateZip(
             zipPath,
             ("alpha/alpha.dll", "A"u8.ToArray()),
-            ("beta/beta.dll", "B"u8.ToArray()));
+            ("beta/beta.dll", "B"u8.ToArray()),
+            ("module.yaml", ValidManifest));
 
         // Act
         var installed = ModuleZipInstaller.Install(zipPath, modulesRoot);
@@ -283,6 +287,95 @@ public sealed class ModuleZipInstallerTests
         Assert.Equal("A"u8.ToArray(), File.ReadAllBytes(Path.Combine(installed, "alpha", "alpha.dll")));
         Assert.Equal("B"u8.ToArray(), File.ReadAllBytes(Path.Combine(installed, "beta", "beta.dll")));
     }
+
+    /// <summary>トップレベルの名前がドットか空白で終わる zip は、modules ルートそのものを指しうるので拒否する。</summary>
+    [Theory]
+    [InlineData(".")]
+    [InlineData("...")]
+    [InlineData(". .")]
+    [InlineData("order.module.")]
+    [InlineData("order.module ")]
+    public void Install_WhenTopLevelEndsWithDotOrSpace_ThrowsAndKeepsOtherModules(string topLevel)
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        var otherFile = Path.Combine(Directory.CreateDirectory(Path.Combine(modulesRoot, "other.module")).FullName, "other.module.dll");
+        File.WriteAllText(otherFile, "other");
+        var zipPath = Path.Combine(CreateTempDirectory(), "dot.zip");
+        CreateZip(zipPath, ($"{topLevel}/module.yaml", ValidManifest));
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(() => ModuleZipInstaller.Install(zipPath, modulesRoot));
+
+        // Assert
+        Assert.Contains("escapes modules root", exception.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(otherFile));
+    }
+
+    /// <summary><c>module.yaml</c> が無い・違反がある・一部の Action だけ違反がある zip は拒否し、既存の Module を残す。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("moduleId: replace.module")]
+    [InlineData("""
+        moduleId: replace.module
+        name: Replace
+        version: "1.0.0"
+        execution: { runtime: dotnet }
+        actions:
+          - actionId: replace.module.good
+            execution: { entrypoint: { assembly: replace.module.dll, type: Replace.GoodState } }
+            publication: { displayName: Good, inputSchema: { type: object }, outputSchema: { type: object } }
+          - actionId: wrong.prefix.action
+            execution: { entrypoint: { assembly: replace.module.dll, type: Replace.GoodState } }
+            publication: { displayName: Wrong, inputSchema: { type: object }, outputSchema: { type: object } }
+        """)]
+    public void Install_WhenManifestInvalid_ThrowsAndKeepsExistingModule(string? manifest)
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        var existingFile = Path.Combine(Directory.CreateDirectory(Path.Combine(modulesRoot, "replace.module")).FullName, "replace.module.dll");
+        File.WriteAllText(existingFile, "old");
+        var zipPath = Path.Combine(CreateTempDirectory(), "replace.module.zip");
+        (string, byte[])[] manifestEntries =
+            manifest is null ? [] : [("replace.module/module.yaml", Encoding.UTF8.GetBytes(manifest))];
+        CreateZip(zipPath, [("replace.module/replace.module.dll", "new"u8.ToArray()), .. manifestEntries]);
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(() => ModuleZipInstaller.Install(zipPath, modulesRoot));
+
+        // Assert
+        Assert.StartsWith("module.yaml is not valid.", exception.Message, StringComparison.Ordinal);
+        Assert.Equal("old", File.ReadAllText(existingFile));
+    }
+
+    /// <summary>取得元が使う展開は、<c>module.yaml</c> が無くても拒否しない。</summary>
+    [Fact]
+    public void Extract_WhenManifestMissing_ExtractsModule()
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        var zipPath = Path.Combine(CreateTempDirectory(), "remote.module.zip");
+        CreateZip(zipPath, ("remote.module/remote.module.dll", "R"u8.ToArray()));
+
+        // Act
+        var extracted = ModuleZipInstaller.Extract(
+            File.ReadAllBytes(zipPath), Path.GetFileNameWithoutExtension(zipPath), modulesRoot);
+
+        // Assert
+        Assert.True(File.Exists(Path.Combine(extracted, "remote.module.dll")));
+    }
+
+    /// <summary>違反の無い <c>module.yaml</c>。</summary>
+    private static readonly byte[] ValidManifest = """
+        moduleId: test.module
+        name: Test
+        version: "1.0.0"
+        execution: { runtime: dotnet }
+        actions:
+          - actionId: test.module.echo
+            execution: { entrypoint: { assembly: test.module.dll, type: Test.EchoState } }
+            publication: { displayName: Echo, inputSchema: { type: object }, outputSchema: { type: object } }
+        """u8.ToArray();
 
     private const long MaxEntryUncompressedBytes = 32L * 1024 * 1024;
     private const long MaxArchiveUncompressedBytes = 64L * 1024 * 1024;

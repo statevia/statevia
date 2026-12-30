@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.23 |
-| 更新日 | 2026-12-27 |
+| Version | 1.24 |
+| 更新日 | 2026-12-30 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.24（2026-12-30）**: Module に `module.yaml` が必須になった。置き換えた Module は再起動で反映する。
 
 **Version 1.23（2026-12-27）**: Checkpoint の形式が変わる版へ更新する手順と、Action の並列枠の変え方を書いた。
 
@@ -253,11 +255,11 @@ Worker をホストで動かすときは、いつもの重ね合わせに `--sca
 
 ## Action Module（plugins）
 
-Service API は起動時に **modules ルート**（`STATEVIA_MODULES_PATH` または `Statevia:Modules:Path`、未設定時は `{ContentRoot}/modules`）を **テナント別**（`{modulesRoot}/{tenantKey}/{module}/`）に scan して Action Module を load する。更新・削除の反映は **再起動**または **明示 reload** が必要（add-only watcher は新規追加のみ）。
+Service API は起動時に **modules ルート**（`STATEVIA_MODULES_PATH` または `Statevia:Modules:Path`、未設定時は `{ContentRoot}/modules`）を **テナント別**（`{modulesRoot}/{tenantKey}/{module}/`）に scan して Action Module を load する。Module ディレクトリの直下に `module.yaml` が要る（[module-zip-layout.md](../specifications/actions/module-zip-layout.md)）。新しい Module は add-only watcher か明示 reload で読み込む。読み込み済みの Module の更新・削除の反映には、Service API・Worker・Action Host の**再起動**が必要。
 
 compose は、リポジトリルートの `modules/` を実行時の modules ルートとして `/app/modules` にマウントする。このディレクトリは git 管理外で、置かれるのはテナントごとのディレクトリ（`modules/<テナントキー>/<Module>/`）だけである。書き込むのは次の 2 つで、Service API が Module を書き込む HTTP エンドポイントは無い。
 
-- **ホストでのビルド**: リファレンス Module（ソースは `dotnet/modules/reference/`）をビルドすると、DLL を `modules/default/<ModuleId>/` へコピーする。コピー先の基点は `dotnet/Directory.Build.props` の `StateviaModulesOutputRoot`。
+- **ホストでのビルド**: リファレンス Module（ソースは `dotnet/modules/reference/`）をビルドすると、DLL と `module.yaml` を `modules/default/<ModuleId>/` へコピーする。コピー先の基点は `dotnet/Directory.Build.props` の `StateviaModulesOutputRoot`。
 - **CLI の `statevia module install`**: 後述の手順で `modules/<テナントキー>/` に展開する。
 
 Module のソースは `dotnet/modules/` に置き、`modules/` には置かない（`modules/` 直下のディレクトリはテナントとして読まれる）。手元実験用の Module のソースは `dotnet/modules/local/`（git 管理外）に置く。
@@ -282,6 +284,7 @@ CI ではスコープ `modules.reload` の API キーを `--api-key` または `
 
 - 展開先は **`{modulesRoot}/{tenantKey}/`**（`--tenant` 必須。例: `./modules/default/...`）。
 - `--skip-reload` で filesystem 配置のみ。
+- CLI を使わずに手で置くときは、別の場所でファイルをそろえてからディレクトリごと移すか、`module.yaml` を最後に置く。監視は、そろう前の Module も読み込み、読み込んだ状態は再起動まで変わらない。
 - reload の `X-Tenant-Id` は install の `--tenant` と一致する。認証は `statevia auth login` の資格情報、またはスコープ `modules.reload` の API キー。
 - **セキュリティ**: modules ルートへの書き込みは運用者・デプロイの信頼境界とする（テナントが HTTP から任意配置できない）。
 

@@ -1,5 +1,3 @@
-extern alias HttpReference;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Statevia.Core.Actions.Abstractions.Catalog;
@@ -20,6 +18,7 @@ using Statevia.Service.Api.Application.Definition;
 using Statevia.Service.Api.Hosting;
 using System.Text.Json;
 using ActionExecutionTestSupport = Statevia.Service.Api.Tests.Application.Actions.Execution.ActionExecutionTestSupport;
+using Statevia.Infrastructure.Modules.Manifests;
 
 namespace Statevia.Service.Api.Tests.Hosting;
 
@@ -75,27 +74,21 @@ public sealed class DefinitionCompilerServiceTests
     /// <param name="catalog">Builtin 登録済みの Catalog。</param>
     private static void RegisterHttpRequestReferenceAction(IActionCatalog catalog)
     {
-        using var provider = new ServiceCollection().BuildServiceProvider();
-        var registration = new HttpReference::Statevia.Reference.Http.HttpReferenceModule()
-            .GetActions(provider)
-            .Single(action => action.ActionId == HttpReference::Statevia.Reference.Http.HttpReferenceActionIds.Request);
-        if (registration.Publication is null)
-        {
-            throw new InvalidOperationException("http.request publication is required.");
-        }
+        var manifest = ModuleManifestReader.Read(Path.Combine(AppContext.BaseDirectory, "HttpReferenceModule")).Manifest!;
+        var action = Assert.Single(manifest.Actions);
 
         catalog.Register(
             new ActionDescriptor
             {
-                ActionId = registration.ActionId,
-                ModuleId = HttpReference::Statevia.Reference.Http.HttpReferenceActionIds.ModuleId,
-                Version = "1.0.0",
+                ActionId = action.ActionId,
+                ModuleId = manifest.ModuleId,
+                Version = manifest.Version,
                 TrustLevel = ActionTrustLevel.Trusted,
                 Source = ActionSourceKind.Filesystem,
                 Visibility = ActionVisibility.Builtin,
             },
-            new ActionCatalogEntry(InProcessFactory: registration.ExecutorFactory),
-            registration.Publication);
+            new ActionCatalogEntry(InProcessFactory: _ => throw new NotSupportedException("コンパイルだけのテストでは実行しない。")),
+            action.Publication);
     }
 
     private static DefinitionCompilerService CreateSutWithCatalog(out IActionCatalog catalog)

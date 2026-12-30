@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,7 +26,7 @@ public sealed class GitModuleSourceTests
             "modules",
             "main",
             CommitSha,
-            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip", "test.module"));
+            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip"));
         var sut = CreateSut(fetcher, CreateOptions("dist/test.module.zip"));
 
         // Act
@@ -36,7 +35,7 @@ public sealed class GitModuleSourceTests
         // Assert
         var module = Assert.Single(discovered);
         Assert.Equal("test.module", module.ModuleDirectoryName);
-        Assert.True(File.Exists(module.EntryAssemblyPath));
+        Assert.True(File.Exists(Path.Combine(module.ModuleDirectory, ModuleManifest.FileName)));
         Assert.Equal("git:github.com/acme/modules@main:dist/test.module.zip", module.SourceLabel);
     }
 
@@ -52,7 +51,7 @@ public sealed class GitModuleSourceTests
             "modules",
             "v1",
             CommitSha,
-            BuildRepoArchiveWithModuleDirectory("modules-aaaaaaa", "src/test.module", "test.module"));
+            BuildRepoArchiveWithModuleDirectory("modules-aaaaaaa", "src/test.module"));
         var options = CreateOptions("src/test.module");
         options.Artifacts[0].Host = "gitlab.com";
         options.Artifacts[0].Ref = "v1";
@@ -124,7 +123,7 @@ public sealed class GitModuleSourceTests
             "modules",
             "main",
             CommitSha,
-            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip", "test.module"));
+            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip"));
         var sut = CreateSut(fetcher, new GitModuleSourceOptions
         {
             Enabled = true,
@@ -171,7 +170,7 @@ public sealed class GitModuleSourceTests
             "modules",
             "main",
             CommitSha,
-            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip", "test.module"));
+            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip"));
         var sut = CreateSut(fetcher, CreateOptions("../escape.zip"));
 
         // Act
@@ -206,7 +205,7 @@ public sealed class GitModuleSourceTests
             "modules",
             "main",
             CommitSha,
-            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip", "test.module"));
+            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip"));
         var sut = CreateSut(fetcher, CreateOptions("dist/test.module.zip"));
         var catalog = new InMemoryActionCatalog();
         var host = CreateModuleHost(catalog);
@@ -234,7 +233,7 @@ public sealed class GitModuleSourceTests
             "modules",
             "main",
             CommitSha,
-            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip", "test.module"));
+            BuildRepoArchiveWithModuleZip("acme-modules-aaaaaaa", "dist/test.module.zip"));
         var cacheRoot = CreateTempDirectory();
         var options = CreateOptions("dist/test.module.zip");
         options.CacheRoot = cacheRoot;
@@ -249,7 +248,7 @@ public sealed class GitModuleSourceTests
         Assert.Single(second);
         Assert.Equal(2, fetcher.ResolveCount);
         Assert.Equal(1, fetcher.FetchCount);
-        Assert.Equal(first[0].EntryAssemblyPath, second[0].EntryAssemblyPath);
+        Assert.Equal(first[0].ModuleDirectory, second[0].ModuleDirectory);
     }
 
     /// <summary>content identity は commit SHA と ModulePath を組み合わせる。</summary>
@@ -320,13 +319,11 @@ public sealed class GitModuleSourceTests
         var verifier = new ModuleSignatureVerifier(
             Options.Create(new ModuleSigningOptions()),
             NullLogger<ModuleSignatureVerifier>.Instance);
-        var provider = new ServiceCollection().BuildServiceProvider();
         return new ModuleHost(
             new EmptyModuleSource(),
             catalog,
             new ModuleLoadCatalog(),
             verifier,
-            provider,
             Options.Create(new ModuleHostOptions()),
             NullLogger<ModuleHost>.Instance);
     }
@@ -334,14 +331,13 @@ public sealed class GitModuleSourceTests
     /// <summary>GitHub 風トップレベル配下に module zip を置く repo archive を作る。</summary>
     private static byte[] BuildRepoArchiveWithModuleZip(
         string topLevelDirectory,
-        string moduleZipRelativePath,
-        string moduleDirectoryName)
+        string moduleZipRelativePath)
     {
         var staging = CreateTempDirectory();
         var top = Path.Combine(staging, topLevelDirectory);
         var moduleZipAbsolute = Path.Combine(top, moduleZipRelativePath.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(moduleZipAbsolute)!);
-        File.WriteAllBytes(moduleZipAbsolute, BuildModuleZip(moduleDirectoryName));
+        File.WriteAllBytes(moduleZipAbsolute, TestModuleFiles.BuildZip());
 
         var archivePath = Path.Combine(CreateTempDirectory(), "repo.zip");
         ZipFile.CreateFromDirectory(staging, archivePath, CompressionLevel.Optimal, includeBaseDirectory: false);
@@ -351,36 +347,18 @@ public sealed class GitModuleSourceTests
     /// <summary>GitLab 風トップレベル配下に module ディレクトリを置く repo archive を作る。</summary>
     private static byte[] BuildRepoArchiveWithModuleDirectory(
         string topLevelDirectory,
-        string moduleRelativePath,
-        string moduleDirectoryName)
+        string moduleRelativePath)
     {
         var staging = CreateTempDirectory();
         var moduleDirectory = Path.Combine(
             staging,
             topLevelDirectory,
             moduleRelativePath.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        File.Copy(builtAssemblyPath, Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll"), overwrite: true);
+        TestModuleFiles.WriteModule(Path.GetDirectoryName(moduleDirectory)!, Path.GetFileName(moduleDirectory));
 
         var archivePath = Path.Combine(CreateTempDirectory(), "repo.zip");
         ZipFile.CreateFromDirectory(staging, archivePath, CompressionLevel.Optimal, includeBaseDirectory: false);
         return File.ReadAllBytes(archivePath);
-    }
-
-    private static byte[] BuildModuleZip(string moduleDirectoryName)
-    {
-        var staging = CreateTempDirectory();
-        var moduleDirectory = Path.Combine(staging, moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
-
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, "TestActionModule.dll");
-        File.Copy(builtAssemblyPath, Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll"), overwrite: true);
-
-        var zipPath = Path.Combine(CreateTempDirectory(), $"{moduleDirectoryName}.zip");
-        ZipFile.CreateFromDirectory(staging, zipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
-        return File.ReadAllBytes(zipPath);
     }
 
     private static string CreateTempDirectory()

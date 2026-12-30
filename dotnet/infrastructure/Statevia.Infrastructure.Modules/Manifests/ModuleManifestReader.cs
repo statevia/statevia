@@ -116,6 +116,7 @@ public static class ModuleManifestReader
     private static ModuleManifestReadResult ReadModule(ManifestMap root, ManifestViolationCollection violations)
     {
         var moduleId = ReadRequiredText(root, "moduleId", ManifestTextRules.IsIdentifier, IdentifierRule, violations);
+        ReportBuiltinNamespace(moduleId, root.LocationOf("moduleId"), violations);
         var name = ReadRequiredText(root, "name", ManifestTextRules.IsDisplayText, DisplayTextRule, violations);
         var version = ReadRequiredText(root, "version", ManifestTextRules.IsVersion, VersionRule, violations);
         var defaults = root.GetMap(ExecutionKey, ModuleExecutionKeys) is { } execution
@@ -200,6 +201,7 @@ public static class ModuleManifestReader
                 "actionId must have the form '{moduleId}.{actionName}'."));
         }
 
+        ReportBuiltinNamespace(actionId, action.LocationOf(ActionIdKey), actionViolations);
         var contract = ReadContract(action, defaults, moduleViolations, actionViolations);
         var publication = ManifestPublicationReader.Read(action, actionId, version, moduleViolations, actionViolations);
 
@@ -210,6 +212,17 @@ public static class ModuleManifestReader
                 ? new ModuleManifestAction(actionId, contract, publication)
                 : null,
             actionViolations);
+    }
+
+    private static void ReportBuiltinNamespace(string? id, string location, ManifestViolationCollection violations)
+    {
+        if (id is not null && ManifestTextRules.IsBuiltinNamespace(id))
+        {
+            violations.Add(new(
+                ModuleManifestViolationReason.ReservedNamespace,
+                location,
+                "The 'statevia.action.builtin' namespace is reserved for builtin actions."));
+        }
     }
 
     private static bool IsInModuleNamespace(string actionId, string moduleId) =>

@@ -11,7 +11,6 @@ namespace Statevia.Core.Actions.Abstractions.Catalog;
 /// </param>
 /// <param name="ExecutionContract">
 /// 作者の宣言値（配送ポリシー・起動口・リソースの推奨）。<see langword="null"/> は宣言が無いことを表す。
-/// <c>IActionModule</c> で登録した Action には宣言が無い。
 /// </param>
 public sealed record ActionCatalogEntry(
     IReadOnlyList<string>? Aliases = null,

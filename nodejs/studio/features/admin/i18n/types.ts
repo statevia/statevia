@@ -267,7 +267,7 @@ export type AdminFeatureUiText = {
       loadedAtColumn: string;
       /** 行の下: メッセージ。 */
       messageLabel: string;
-      /** 行の下: entry DLL の SHA256。 */
+      /** 行の下: Module の全ファイルから計算した SHA256。 */
       sha256Label: string;
       /** 「一覧を読み直す」が Module を読み込み直さないことの案内。 */
       reloadNote: string;

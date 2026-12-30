@@ -273,13 +273,18 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
     /// 変更パスから tenant_key（先頭セグメント）を推定する。
     /// レイアウトは <c>{modulesRoot}/{tenantKey}/{module}/...</c> を前提とする。
     /// </summary>
+    /// <remarks>
+    /// テナントのディレクトリ自体の作成も対象にする。Linux では、テナントのディレクトリと中身を続けて作ると、
+    /// 中身の作成が通知されないことがあり、ここで無視すると Module を読み込まないままになる。
+    /// </remarks>
     /// <param name="modulesRoot">modules ルートの絶対パス。</param>
     /// <param name="fullPath">変更されたファイルの絶対パス。</param>
-    /// <returns>tenant_key。modules ルートの外か、セグメントが 2 つ未満なら <see langword="null"/>。</returns>
+    /// <returns>tenant_key。modules ルートの外、modules ルート自体、modules ルート直下のファイルなら <see langword="null"/>。</returns>
     internal static string? TryResolveTenantKeyFromPath(string modulesRoot, string fullPath)
     {
         var relative = Path.GetRelativePath(modulesRoot, fullPath);
         if (string.IsNullOrWhiteSpace(relative)
+            || relative == "."
             || relative.StartsWith("..", StringComparison.Ordinal)
             || Path.IsPathRooted(relative))
         {
@@ -289,8 +294,7 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
         var segments = relative.Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
             StringSplitOptions.RemoveEmptyEntries);
-        // tenantKey + moduleName 以上が必要
-        return segments.Length >= 2 ? segments[0] : null;
+        return segments.Length >= 2 || Directory.Exists(fullPath) ? segments[0] : null;
     }
 
     private static string? NormalizeOptional(string? value) =>

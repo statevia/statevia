@@ -100,40 +100,30 @@ public sealed class ActionExecutionGrpcIntegrationTests : IClassFixture<ActionHo
 
 internal static class TestModuleLayout
 {
-    /// <summary>ビルド済み fixture DLL を modules レイアウトへコピーする。</summary>
-    /// <param name="moduleDirectoryName">module ディレクトリ名（DLL 名にも使用）。</param>
-    /// <param name="modulesRoot">既存の modules ルート。未指定時は一時ディレクトリを作成する。</param>
-    /// <param name="assemblyFileName">コピー元の fixture DLL 名。</param>
-    /// <summary>ビルド済み fixture DLL を <c>{modulesRoot}/default/{moduleId}/</c> へコピーする。</summary>
-    /// <param name="moduleDirectoryName">module ディレクトリ名（DLL 名にも使用）。</param>
-    /// <param name="modulesRoot">既存の modules ルート。未指定時は一時ディレクトリを作成する。</param>
-    /// <param name="assemblyFileName">コピー元の fixture DLL 名。</param>
-    /// <returns>modules ルート。</returns>
+    /// <summary>ビルド済みのテスト用 Module を <c>{modulesRoot}/default/{moduleDirectoryName}/</c> へ配置する。</summary>
     /// <remarks>常駐 Action Host は直下をテナント段として読む。テストのテナントキーは <c>default</c>。</remarks>
-    public static string CopyBuiltAssembly(
-        string moduleDirectoryName,
+    /// <param name="moduleDirectoryName">Module ディレクトリの名前。</param>
+    /// <param name="modulesRoot">既存の modules ルート。未指定時は一時ディレクトリを作成する。</param>
+    /// <param name="fixtureName">テスト用 Module のプロジェクト名。</param>
+    /// <param name="assemblyFileName">配置する DLL の名前。<c>module.yaml</c> の <c>assembly</c> と同じにする。</param>
+    /// <returns>modules ルート。</returns>
+    public static string CopyBuiltModule(
+        string moduleDirectoryName = "test.module",
         string? modulesRoot = null,
-        string assemblyFileName = "TestActionModule.dll")
+        string fixtureName = "TestActionModule",
+        string assemblyFileName = "test.module.dll")
     {
         modulesRoot ??= CreateTempDirectory();
-        var moduleDirectory = Path.Combine(modulesRoot, "default", moduleDirectoryName);
-        Directory.CreateDirectory(moduleDirectory);
+        var moduleDirectory = Directory.CreateDirectory(Path.Combine(modulesRoot, "default", moduleDirectoryName)).FullName;
 
-        var builtAssemblyPath = Path.Combine(AppContext.BaseDirectory, assemblyFileName);
-        var targetPath = Path.Combine(moduleDirectory, $"{moduleDirectoryName}.dll");
-        File.Copy(builtAssemblyPath, targetPath, overwrite: true);
-
-        foreach (var dependency in Directory.GetFiles(Path.GetDirectoryName(builtAssemblyPath)!, "*.dll"))
-        {
-            var dependencyName = Path.GetFileName(dependency);
-            if (string.Equals(dependencyName, Path.GetFileName(targetPath), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            File.Copy(dependency, Path.Combine(moduleDirectory, dependencyName), overwrite: true);
-        }
-
+        File.Copy(
+            Path.Combine(AppContext.BaseDirectory, $"{fixtureName}.dll"),
+            Path.Combine(moduleDirectory, assemblyFileName),
+            overwrite: true);
+        File.Copy(
+            Path.Combine(AppContext.BaseDirectory, $"{fixtureName}.module.yaml"),
+            Path.Combine(moduleDirectory, "module.yaml"),
+            overwrite: true);
         return modulesRoot;
     }
 

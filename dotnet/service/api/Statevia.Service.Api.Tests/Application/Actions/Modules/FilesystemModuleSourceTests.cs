@@ -6,7 +6,7 @@ namespace Statevia.Service.Api.Tests.Application.Actions.Modules;
 /// <summary><see cref="FilesystemModuleSource"/> の単体テスト。</summary>
 public sealed class FilesystemModuleSourceTests
 {
-    /// <summary>テナント配下レイアウトを discover する。</summary>
+    /// <summary>テナント配下のディレクトリは、<c>module.yaml</c> が無くても渡す（ロード記録に理由を残すため）。</summary>
     [Fact]
     public async Task DiscoverAsync_WhenTenantScopedModule_ReturnsDiscoveredModule()
     {
@@ -14,8 +14,6 @@ public sealed class FilesystemModuleSourceTests
         var modulesRoot = CreateTempDirectory();
         var moduleDirectory = Path.Combine(modulesRoot, "acme-corp", "sample-module");
         Directory.CreateDirectory(moduleDirectory);
-        var dllPath = Path.Combine(moduleDirectory, "sample-module.dll");
-        await File.WriteAllTextAsync(dllPath, "placeholder");
 
         var source = CreateSource(modulesRoot);
         ModuleDiscoveryContext.TenantKey = "acme-corp";
@@ -27,7 +25,7 @@ public sealed class FilesystemModuleSourceTests
             // Assert
             Assert.Single(discovered);
             Assert.Equal("sample-module", discovered[0].ModuleDirectoryName);
-            Assert.Equal(Path.GetFullPath(dllPath), discovered[0].EntryAssemblyPath);
+            Assert.Equal(Path.GetFullPath(moduleDirectory), discovered[0].ModuleDirectory);
             Assert.Equal("filesystem", discovered[0].SourceLabel);
         }
         finally
@@ -85,6 +83,24 @@ public sealed class FilesystemModuleSourceTests
         Assert.Empty(discovered);
     }
 
+    /// <summary>Module ディレクトリを、作った順ではなく名前の昇順で返す。</summary>
+    [Fact]
+    public async Task DiscoverAsync_WhenMultipleModules_ReturnsInDirectoryNameOrder()
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        string[] createdOrder = ["module-c", "module-a", "module-d", "module-b"];
+        Array.ForEach(createdOrder, name => Directory.CreateDirectory(Path.Combine(modulesRoot, "default", name)));
+        var source = CreateSource(modulesRoot);
+        ModuleDiscoveryContext.TenantKey = "default";
+
+        // Act
+        var discovered = await source.DiscoverAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["module-a", "module-b", "module-c", "module-d"], discovered.Select(module => module.ModuleDirectoryName));
+    }
+
     /// <summary>TenantKey 未設定時は discover しない。</summary>
     [Fact]
     public async Task DiscoverAsync_WhenTenantKeyUnset_ReturnsEmpty()
@@ -120,28 +136,6 @@ public sealed class FilesystemModuleSourceTests
         Assert.Empty(discovered);
     }
 
-    /// <summary>単一 DLL のみ存在するとき entry として採用する。</summary>
-    [Fact]
-    public void TryResolveEntryAssemblyPath_WhenSingleDll_UsesSingleDll()
-    {
-        // Arrange
-        var moduleDirectory = CreateTempDirectory();
-        var dllPath = Path.Combine(moduleDirectory, "Only.dll");
-        File.WriteAllText(dllPath, "placeholder");
-
-        // Act
-        var ok = FilesystemModuleSource.TryResolveEntryAssemblyPath(
-            moduleDirectory,
-            "other-name",
-            out var resolved,
-            out var reason);
-
-        // Assert
-        Assert.True(ok);
-        Assert.Equal(Path.GetFullPath(dllPath), resolved);
-        Assert.Empty(reason);
-    }
-
     /// <summary>既定 Priority は中位値で、後方互換の基準点として固定されている。</summary>
     [Fact]
     public void Priority_ReturnsMidLevelDefault()
@@ -154,27 +148,6 @@ public sealed class FilesystemModuleSourceTests
 
         // Assert
         Assert.Equal(100, priority);
-    }
-
-    /// <summary>複数 DLL がある場合は skip 理由を返す。</summary>
-    [Fact]
-    public void TryResolveEntryAssemblyPath_WhenMultipleDlls_Fails()
-    {
-        // Arrange
-        var moduleDirectory = CreateTempDirectory();
-        File.WriteAllText(Path.Combine(moduleDirectory, "a.dll"), "a");
-        File.WriteAllText(Path.Combine(moduleDirectory, "b.dll"), "b");
-
-        // Act
-        var ok = FilesystemModuleSource.TryResolveEntryAssemblyPath(
-            moduleDirectory,
-            "sample",
-            out _,
-            out var reason);
-
-        // Assert
-        Assert.False(ok);
-        Assert.Contains("multiple", reason, StringComparison.OrdinalIgnoreCase);
     }
 
     private static FilesystemModuleSource CreateSource(string modulesRoot)

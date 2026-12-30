@@ -1,0 +1,126 @@
+{
+  "Descriptor": {
+    "ActionId": "statevia.action.reference.notification.send",
+    "Version": "1.0.0",
+    "DisplayName": "Notification",
+    "Description": null,
+    "Category": "Notification",
+    "Icon": null,
+    "DocumentationUrl": null,
+    "Tags": null,
+    "Examples": null
+  },
+  "SchemaBundle": {
+    "InputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://statevia.dev/schemas/actions/statevia.action.reference.notification.send/input",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "to",
+        "subject",
+        "body"
+      ],
+      "properties": {
+        "channel": {
+          "title": "Channel",
+          "type": "string",
+          "enum": [
+            "email"
+          ],
+          "x-statevia-valueKind": "literalOrPath"
+        },
+        "to": {
+          "title": "To",
+          "type": "string",
+          "x-statevia-valueKind": "literalOrPath"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string",
+          "x-statevia-valueKind": "literalOrPath"
+        },
+        "body": {
+          "title": "Body",
+          "type": "string",
+          "x-statevia-valueKind": "literalOrPath"
+        },
+        "from": {
+          "title": "From",
+          "type": "string",
+          "format": "email",
+          "x-statevia-valueKind": "literalOrPath"
+        }
+      }
+    },
+    "OutputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://statevia.dev/schemas/actions/statevia.action.reference.notification.send/output",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel"
+      ],
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "SchemaVersion": "2020-12"
+  },
+  "UiMetadata": {
+    "FieldOrder": [
+      "channel",
+      "to",
+      "subject",
+      "body",
+      "from"
+    ],
+    "Fields": {
+      "channel": {
+        "Widget": "select",
+        "LabelKey": "statevia.action.reference.notification.send.ui.fields.channel.label",
+        "DescriptionKey": null,
+        "PlaceholderKey": null,
+        "Sensitive": false
+      },
+      "to": {
+        "Widget": "text",
+        "LabelKey": "statevia.action.reference.notification.send.ui.fields.to.label",
+        "DescriptionKey": null,
+        "PlaceholderKey": null,
+        "Sensitive": false
+      },
+      "subject": {
+        "Widget": "text",
+        "LabelKey": "statevia.action.reference.notification.send.ui.fields.subject.label",
+        "DescriptionKey": null,
+        "PlaceholderKey": null,
+        "Sensitive": false
+      },
+      "body": {
+        "Widget": "text",
+        "LabelKey": "statevia.action.reference.notification.send.ui.fields.body.label",
+        "DescriptionKey": null,
+        "PlaceholderKey": null,
+        "Sensitive": false
+      },
+      "from": {
+        "Widget": "text",
+        "LabelKey": "statevia.action.reference.notification.send.ui.fields.from.label",
+        "DescriptionKey": null,
+        "PlaceholderKey": null,
+        "Sensitive": false
+      }
+    },
+    "EnumLabelKeys": null
+  }
+}

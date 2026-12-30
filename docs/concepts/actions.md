@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.3 |
-| 更新日 | 2026-12-16 |
+| Version | 1.4 |
+| 更新日 | 2026-12-30 |
 | 関連 | [../specifications/actions/](../specifications/actions/), [durability.md](durability.md) |
 
 ---
+
+**Version 1.4（2026-12-30）**: Module の公開契約が `module.yaml` に移ったことを書いた。
 
 **Version 1.3（2026-12-16）**: 実行 ID とノードの名前から作る冪等キーは、ループで同じ State を 2 回通ると使えないことを「Action が 2 回動く場合」に書いた。
 
@@ -19,9 +21,9 @@
 
 ## ストーリー: 拡張の流れ
 
-1. 開発者が Module をビルドし、`module.json` と DLL を zip にまとめる
+1. 開発者が Action を `IState<,>` の実装として書き、Action の一覧と起動口を `module.yaml`（Manifest）に書いて、DLL と一緒に zip にまとめる
 2. Service API の modules ルート（または OCI Source）へ配置する
-3. **ModuleHost** がロードし **Catalog** に `ActionDescriptor` を登録する
+3. **ModuleHost** が署名と `module.yaml` を検証し、**Catalog** に `ActionDescriptor` を登録する
 4. 定義 publish 時に Action ID が Catalog と照合される
 5. 実行時 **Policy** が TrustLevel・環境・テナント下限から実行モード（InProcess / OutOfProcess / Container 等）を決定し、**Executor** がバックエンドへ dispatch する
 
@@ -47,6 +49,10 @@ Worker を計画的に止めるとき（デプロイなど）は、Worker が Ac
 ただし、ループなどで同じ State を 1 つの実行の中で 2 回以上通る定義では、実行 ID とノードの名前だけのキーは毎回同じ値になり、2 回目の正しい呼び出しも重複として扱われます。この場合は、注文番号や明細の番号のように、回ごとに変わり、同じ回をやり直しても変わらない値を Action の入力から取ってキーに足してください。ノード ID（`nodeId`）は、やり直すと別の値になるので使えません。
 
 経路ごとの扱いは [durability.md の「プロセスが止まったとき」](durability.md#プロセスが止まったとき) にあります。
+
+### 配送ポリシーの宣言
+
+作者は `module.yaml` の `deliveryPolicy` に、結果の分からない Action をもう一度呼んでよいかを書けます（`redeliver` / `no-redeliver`）。いまは宣言だけで、Service API の停止後の再実行にはまだ効きません。`no-redeliver` と書いても、上に書いたとおり 2 回動くことがあります。
 
 ## 次に読むもの
 

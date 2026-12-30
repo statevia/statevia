@@ -3,9 +3,11 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 1.4 |
-| 更新日 | 2026-12-21 |
+| Version | 1.5 |
+| 更新日 | 2026-12-30 |
 | 関連 | [overview.md](overview.md), [data-integration.md](../specifications/data-integration.md) |
+
+**Version 1.5（2026-12-30）**: ModuleHost が `module.yaml` から登録することを反映した。
 
 **Version 1.4（2026-12-21）**: 実行の記録（`ExecutionProgressRecorder` / `ExecutionTerminalRecorder`）と、グラフだけを書く投影を分けた。
 
@@ -155,7 +157,8 @@ Engine は `IStateExecutor` のみを知る。Action の解決・テナント可
 | `IActionExecutionBackend` | Mode を満たす実行実装（in-process / action-host / container / wasm）。1 Mode に複数実装可 | No |
 | `IActionExecutor` | Catalog → Visibility → Policy → Selector → Backend ディスパッチ | No（`StateActionExecutorAdapter` 経由で間接委譲） |
 | `IModuleSource` / `CompositeModuleSource` | Module 取得元。`Priority` 昇順で集約し重複は高優先勝ち（DI 順非依存） | No |
-| `ModuleHost` | `CompositeModuleSource` が供給する Module の ALC load と Catalog 登録 | No |
+| `ModuleManifest` | `module.yaml` に書かれた Module の公開契約（識別・Action の一覧・Publication・Execution Contract） | No |
+| `ModuleHost` | `CompositeModuleSource` が供給する Module の署名の検証、`module.yaml` の検証、ALC load と Catalog 登録 | No |
 
 共有契約は `dotnet/core/actions/Statevia.Core.Actions.Abstractions`（実行系）/ `dotnet/infrastructure/Statevia.Infrastructure.Modules`（Module 系）。詳細は [actions/platform.md](../specifications/actions/platform.md)。
 
@@ -169,7 +172,7 @@ Engine は `IStateExecutor` のみを知る。Action の解決・テナント可
 
 ### 5.3 Module 供給パイプライン（Source → Materialize → Host → Catalog）
 
-ModuleHost が consume するのは複数 Source を集約した `CompositeModuleSource`。各 Source は取得した Module を `MaterializedModule`（`dotnet/infrastructure/Statevia.Infrastructure.Modules`・ローカル完全表現＝正本）へ materialize し、`DiscoveredModule`（DTO）へ射影して ModuleHost へ渡す。リモート取得は `MaterializingModuleSourceBase` 派生が acquire→cache→verify→extract→materialize を担う。実装済みは **`OciModuleSource`**（`IOciArtifactFetcher` / OrasProject.Oras、`Statevia:Modules:Oci`、Priority 既定 200）、**`S3ModuleSource`**（`IS3ArtifactFetcher` / AWSSDK.S3、`Statevia:Modules:S3`、Priority 既定 300）、**`GitModuleSource`**（`IGitArtifactFetcher` / HTTP archive・GitHub・GitLab、`Statevia:Modules:Git`、Priority 既定 400）。OCI / S3 / Git とも content identity（manifest digest / ETag・VersionId / commit SHA+ModulePath）解決後にキャッシュ命中なら本体再取得をスキップする。集約は明示 `Priority` 昇順（filesystem=100）、同名 Module は高優先勝ち＋warning、同 Priority は `SourceLabel` で tie-break。
+ModuleHost が consume するのは複数 Source を集約した `CompositeModuleSource`。各 Source は取得した Module を `MaterializedModule`（`dotnet/infrastructure/Statevia.Infrastructure.Modules`・ローカル完全表現＝正本）へ materialize し、`DiscoveredModule`（DTO）へ射影して ModuleHost へ渡す。リモート取得は `MaterializingModuleSourceBase` 派生が acquire→cache→verify→extract→materialize を担う。実装済みは **`OciModuleSource`**（`IOciArtifactFetcher` / OrasProject.Oras、`Statevia:Modules:Oci`、Priority 既定 200）、**`S3ModuleSource`**（`IS3ArtifactFetcher` / AWSSDK.S3、`Statevia:Modules:S3`、Priority 既定 300）、**`GitModuleSource`**（`IGitArtifactFetcher` / HTTP archive・GitHub・GitLab、`Statevia:Modules:Git`、Priority 既定 400）。OCI / S3 / Git とも content identity（manifest digest / ETag・VersionId / commit SHA+ModulePath）解決後にキャッシュ命中なら本体再取得をスキップする。集約は明示 `Priority` 昇順（filesystem=100）、同名 Module は高優先勝ち＋warning、同 Priority は `SourceLabel` で tie-break。`module.yaml` の無い Module は、優先度に関わらず同名の `module.yaml` のある Module に負ける。
 
 ### 5.4 version coexist（責務分離・設計のみ）
 

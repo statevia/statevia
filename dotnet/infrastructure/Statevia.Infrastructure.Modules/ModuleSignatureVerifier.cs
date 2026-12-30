@@ -11,9 +11,16 @@ namespace Statevia.Infrastructure.Modules;
 /// </summary>
 /// <remarks>
 /// <para>
-/// 署名ファイルは <c>{moduleDirectoryName}.signature.json</c>（entry DLL の兄弟）。entry DLL バイト列の
-/// SHA-256 への署名を、署名ファイル同梱の公開鍵（PEM）で検証する。信頼判定は公開鍵から再計算した
-/// フィンガープリント（SubjectPublicKeyInfo の SHA-256）と許可集合の照合のみで行う（manifest 申告値は使わない）。
+/// 署名ファイルは <c>{moduleDirectoryName}.signature.json</c>。署名の対象は、ファイル一覧
+/// <c>{moduleDirectoryName}.files.sha256</c> のバイト列で、署名ファイル同梱の公開鍵（PEM）で検証する。
+/// そのあと一覧とディレクトリの全ファイルを突き合わせるので、<c>module.yaml</c> や依存 DLL の書き換え、足されたファイルも見つかる。
+/// </para>
+/// <para>
+/// 信頼判定は公開鍵から再計算したフィンガープリント（SubjectPublicKeyInfo の SHA-256）と許可集合の照合のみで行う
+/// （署名ファイルの申告値は使わない）。
+/// </para>
+/// <para>
+/// 署名された Module の中にリンクがあれば <c>Untrusted</c> にする。リンクの先は Module の外にあり、検証した後に差し替えられるため。
 /// </para>
 /// <para>セキュリティ: 検証中の例外は握りつぶして fail-safe に <c>Untrusted</c> を返す。公開鍵・署名本体はログに出さない。</para>
 /// </remarks>
@@ -48,12 +55,13 @@ internal sealed class ModuleSignatureVerifier : IModuleSignatureVerifier
     }
 
     /// <inheritdoc />
-    public ModuleSignatureVerificationResult Verify(string entryAssemblyPath)
+    public ModuleSignatureVerificationResult Verify(string moduleDirectory, ModuleFileList files)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(entryAssemblyPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(moduleDirectory);
+        ArgumentNullException.ThrowIfNull(files);
 
-        var signaturePath = ResolveSignaturePath(entryAssemblyPath);
-        if (signaturePath is null || !File.Exists(signaturePath))
+        var signaturePath = ModuleFileList.GetSignaturePath(moduleDirectory);
+        if (!File.Exists(signaturePath))
         {
             return _options.RequireSignature
                 ? new ModuleSignatureVerificationResult(
@@ -64,12 +72,13 @@ internal sealed class ModuleSignatureVerifier : IModuleSignatureVerifier
 
         try
         {
-            return VerifyCore(entryAssemblyPath, signaturePath);
+            return VerifyCore(moduleDirectory, signaturePath, files);
         }
         catch (Exception ex) when (ex is CryptographicException
             or FormatException
             or JsonException
             or IOException
+            or UnauthorizedAccessException
             or ArgumentException
             or NotSupportedException)
         {
@@ -78,7 +87,10 @@ internal sealed class ModuleSignatureVerifier : IModuleSignatureVerifier
         }
     }
 
-    private ModuleSignatureVerificationResult VerifyCore(string entryAssemblyPath, string signaturePath)
+    private ModuleSignatureVerificationResult VerifyCore(
+        string moduleDirectory,
+        string signaturePath,
+        ModuleFileList files)
     {
         var manifestJson = File.ReadAllText(signaturePath);
         var manifest = JsonSerializer.Deserialize<SignatureManifest>(manifestJson, ManifestJsonOptions);
@@ -104,9 +116,15 @@ internal sealed class ModuleSignatureVerifier : IModuleSignatureVerifier
         using var rsa = RSA.Create();
         rsa.ImportFromPem(manifest.PublicKeyPem);
 
-        var entryBytes = File.ReadAllBytes(entryAssemblyPath);
+        var fileListPath = ModuleFileList.GetFilePath(moduleDirectory);
+        if (!File.Exists(fileListPath))
+        {
+            return Untrusted("missing-file-list");
+        }
+
+        var fileListBytes = File.ReadAllBytes(fileListPath);
         var isValidSignature = rsa.VerifyData(
-            entryBytes,
+            fileListBytes,
             signatureBytes,
             HashAlgorithmName.SHA256,
             RSASignaturePadding.Pkcs1);
@@ -114,6 +132,11 @@ internal sealed class ModuleSignatureVerifier : IModuleSignatureVerifier
         if (!isValidSignature)
         {
             return Untrusted("invalid-signature");
+        }
+
+        if (FindContentProblem(fileListBytes, files) is { } problem)
+        {
+            return Untrusted(problem);
         }
 
         var fingerprint = ComputeFingerprint(rsa);
@@ -134,19 +157,27 @@ internal sealed class ModuleSignatureVerifier : IModuleSignatureVerifier
             ActionTrustLevel.Signed, signature, RejectRegistration: false, "signed-untrusted-signer");
     }
 
-    /// <summary>entry DLL の兄弟として <c>{moduleDirectoryName}.signature.json</c> を解決する。</summary>
-    private static string? ResolveSignaturePath(string entryAssemblyPath)
+    /// <summary>署名を確かめたファイル一覧と、ディレクトリの中身を突き合わせる。</summary>
+    /// <returns>違いの理由の種類。一致すれば <see langword="null"/>。</returns>
+    private static string? FindContentProblem(byte[] fileListBytes, ModuleFileList actual)
     {
-        var moduleDirectory = Path.GetDirectoryName(entryAssemblyPath);
-        if (string.IsNullOrEmpty(moduleDirectory))
+        if (ModuleFileList.TryParse(fileListBytes) is not { } listed)
         {
-            return null;
+            return "malformed-file-list";
         }
 
-        var moduleDirectoryName = Path.GetFileName(moduleDirectory);
-        return string.IsNullOrEmpty(moduleDirectoryName)
-            ? null
-            : Path.Combine(moduleDirectory, $"{moduleDirectoryName}.signature.json");
+        if (actual.ContainsLink)
+        {
+            return "contains-link";
+        }
+
+        return listed.FindDifference(actual) switch
+        {
+            null => null,
+            ModuleFileListDifference.UnlistedFile => "unlisted-file",
+            ModuleFileListDifference.MissingFile => "missing-file",
+            _ => "file-mismatch",
+        };
     }
 
     /// <summary>公開鍵（SubjectPublicKeyInfo）の SHA-256 フィンガープリントを 16 進大文字で返す。</summary>

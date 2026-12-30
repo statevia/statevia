@@ -13,11 +13,11 @@ public sealed class CompositeModuleSourceTests
         // Arrange
         var highPriority = new FakeModuleSource(
             priority: 10,
-            new DiscoveredModule("alpha", "/high/alpha.dll", SourceLabel: "high"));
+            new DiscoveredModule("alpha", "/high/alpha", SourceLabel: "high"));
         var lowPriority = new FakeModuleSource(
             priority: 200,
-            new DiscoveredModule("alpha", "/low/alpha.dll", SourceLabel: "low"),
-            new DiscoveredModule("beta", "/low/beta.dll", SourceLabel: "low"));
+            new DiscoveredModule("alpha", "/low/alpha", SourceLabel: "low"),
+            new DiscoveredModule("beta", "/low/beta", SourceLabel: "low"));
         var sut = CreateSut(lowPriority, highPriority);
 
         // Act
@@ -26,7 +26,7 @@ public sealed class CompositeModuleSourceTests
         // Assert
         Assert.Equal(2, discovered.Count);
         var alpha = Assert.Single(discovered, module => module.ModuleDirectoryName == "alpha");
-        Assert.Equal("/high/alpha.dll", alpha.EntryAssemblyPath);
+        Assert.Equal("/high/alpha", alpha.ModuleDirectory);
         Assert.Equal("high", alpha.SourceLabel);
         Assert.Contains(discovered, module => module.ModuleDirectoryName == "beta");
     }
@@ -38,10 +38,10 @@ public sealed class CompositeModuleSourceTests
         // Arrange
         var sourceB = new FakeModuleSource(
             priority: 50,
-            new DiscoveredModule("dup", "/b/dup.dll", SourceLabel: "bbb"));
+            new DiscoveredModule("dup", "/b/dup", SourceLabel: "bbb"));
         var sourceA = new FakeModuleSource(
             priority: 50,
-            new DiscoveredModule("dup", "/a/dup.dll", SourceLabel: "aaa"));
+            new DiscoveredModule("dup", "/a/dup", SourceLabel: "aaa"));
         var sut = CreateSut(sourceB, sourceA);
 
         // Act
@@ -50,7 +50,30 @@ public sealed class CompositeModuleSourceTests
         // Assert
         var winner = Assert.Single(discovered);
         Assert.Equal("aaa", winner.SourceLabel);
-        Assert.Equal("/a/dup.dll", winner.EntryAssemblyPath);
+        Assert.Equal("/a/dup", winner.ModuleDirectory);
+    }
+
+    /// <summary>優先度の高い側に <c>module.yaml</c> が無ければ、登録できる側を選ぶ。</summary>
+    [Fact]
+    public async Task DiscoverAsync_WhenHigherPriorityHasNoManifest_KeepsModuleWithManifest()
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("statevia-composite-test-").FullName;
+        var withoutManifest = Directory.CreateDirectory(Path.Combine(root, "high", TestModuleFiles.ModuleId)).FullName;
+        var withManifest = TestModuleFiles.WriteModule(Path.Combine(root, "low"));
+        var highPriority = new FakeModuleSource(
+            priority: 1,
+            new DiscoveredModule(TestModuleFiles.ModuleId, withoutManifest, SourceLabel: "high"));
+        var lowPriority = new FakeModuleSource(
+            priority: 2,
+            new DiscoveredModule(TestModuleFiles.ModuleId, withManifest, SourceLabel: "low"));
+        var sut = CreateSut(highPriority, lowPriority);
+
+        // Act
+        var discovered = await sut.DiscoverAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(withManifest, Assert.Single(discovered).ModuleDirectory);
     }
 
     /// <summary>大文字小文字を無視して同一 Module と判定し重複排除する。</summary>
@@ -60,10 +83,10 @@ public sealed class CompositeModuleSourceTests
         // Arrange
         var highPriority = new FakeModuleSource(
             priority: 1,
-            new DiscoveredModule("Sample", "/high/sample.dll", SourceLabel: "high"));
+            new DiscoveredModule("Sample", "/high/sample", SourceLabel: "high"));
         var lowPriority = new FakeModuleSource(
             priority: 2,
-            new DiscoveredModule("sample", "/low/sample.dll", SourceLabel: "low"));
+            new DiscoveredModule("sample", "/low/sample", SourceLabel: "low"));
         var sut = CreateSut(highPriority, lowPriority);
 
         // Act
@@ -71,7 +94,7 @@ public sealed class CompositeModuleSourceTests
 
         // Assert
         var winner = Assert.Single(discovered);
-        Assert.Equal("/high/sample.dll", winner.EntryAssemblyPath);
+        Assert.Equal("/high/sample", winner.ModuleDirectory);
     }
 
     /// <summary>自身（CompositeModuleSource）が混入しても防御的に除外する。</summary>
@@ -81,10 +104,10 @@ public sealed class CompositeModuleSourceTests
         // Arrange
         var inner = CreateSut(new FakeModuleSource(
             priority: 1,
-            new DiscoveredModule("inner", "/inner/inner.dll", SourceLabel: "inner")));
+            new DiscoveredModule("inner", "/inner/inner", SourceLabel: "inner")));
         var direct = new FakeModuleSource(
             priority: 5,
-            new DiscoveredModule("direct", "/direct/direct.dll", SourceLabel: "direct"));
+            new DiscoveredModule("direct", "/direct/direct", SourceLabel: "direct"));
         var sut = CreateSut(direct, inner);
 
         // Act
@@ -116,7 +139,7 @@ public sealed class CompositeModuleSourceTests
         // Arrange
         var sut = CreateSut(new FakeModuleSource(
             priority: 1,
-            new DiscoveredModule("alpha", "/alpha.dll", SourceLabel: "a")));
+            new DiscoveredModule("alpha", "/alpha", SourceLabel: "a")));
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 

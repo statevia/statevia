@@ -30,7 +30,7 @@ public sealed class ModuleManagementServiceTests
             SourceLabel = "filesystem",
             LoadedAtUtc = DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture),
             Message = "ok",
-            EntryAssemblyPath = @"C:\modules\default\test.module\test.module.dll",
+            ModuleDirectory = @"C:\modules\default\test.module",
             OwnerTenantId = OwnerTenantId,
         });
         loadCatalog.Upsert(new ModuleLoadRecord
@@ -43,7 +43,7 @@ public sealed class ModuleManagementServiceTests
             SourceLabel = "filesystem",
             LoadedAtUtc = DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture),
             Message = "ok",
-            EntryAssemblyPath = @"C:\modules\acme\other.module\other.module.dll",
+            ModuleDirectory = @"C:\modules\acme\other.module",
             OwnerTenantId = Guid.NewGuid().ToString("D"),
         });
         var service = CreateService(
@@ -61,9 +61,9 @@ public sealed class ModuleManagementServiceTests
         Assert.Equal("abc", item.Sha256);
     }
 
-    /// <summary>一覧の 1 件はサーバーのファイル配置（entry DLL のパス）を項目に持たない。</summary>
+    /// <summary>一覧の 1 件はサーバーのファイル配置（Module ディレクトリのパス）を項目に持たない。</summary>
     [Fact]
-    public void AdminModuleListItemDto_DoesNotExposeEntryAssemblyPath()
+    public void AdminModuleListItemDto_DoesNotExposeFilePath()
     {
         // Arrange
         var propertyNames = typeof(Statevia.Service.Api.Contracts.Admin.AdminModuleListItemDto)
@@ -160,7 +160,6 @@ public sealed class ModuleManagementServiceTests
             catalog,
             new ModuleLoadCatalog(),
             verifier,
-            new ServiceCollection().BuildServiceProvider(),
             Options.Create(new ModuleHostOptions()),
             NullLogger<ModuleHost>.Instance);
     }
