@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.9 |
+| Version | 1.10 |
 | 更新日 | 2026-12-30 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
@@ -11,6 +11,8 @@
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.10（2026-12-30）**: 起動時に default テナントが Active でないときは、リモート Source を読まず、ほかのテナントの所有にしない（§2）。
 
 **Version 1.9（2026-12-30）**: リモート Source の Module の所有テナントと、明示 reload でリモートを読むテナントを書いた（§2）。
 
@@ -54,7 +56,9 @@ Engine は **IStateExecutor** のみを呼び出す。Catalog / Policy / ModuleH
 - `module.yaml` の無い Module は、優先度に関わらず同名の `module.yaml` のある Module に負ける
 - ローカルの Module は、ディレクトリ名の昇順（序数比較）に読む。別のディレクトリの Module と Action が重複するときは、先に登録したものが残る。重複は、Service API では Module ID・版・Action の名前で、Action Host では `actionId` だけで判定する
 - リモート Source（OCI 等）は acquire → cache → verify → extract → materialize の後、ローカル正本として discover する
-- リモート Source は全体で共有し、読んだ Module は default テナントの所有になる（`Statevia:Modules:OwnerTenantId` を設定したときはその値。起動時に default テナントが Active でなければ、Active なテナントの先頭の所有になる）。明示 reload では、default テナントが呼んだときだけリモートを discover する
+- リモート Source は全体で共有し、読んだ Module は default テナントの所有になる。明示 reload では、default テナントが呼んだときだけリモートを discover する
+- 起動時に default テナントが Active でなければ、リモートを discover せず、Service API と Worker のそれぞれが Warning のログ（EventId `64006`）に残す。default テナントを Active に戻したあと、Service API は default テナントの reload か再起動で、分離した Worker は再起動で読み込む
+- `Statevia:Modules:OwnerTenantId` を設定したときは、リモートの Module もその値の所有になる。所有者は設定で決まりテナントの状態で変わらないので、起動時は default テナントが Active でなくてもリモートを discover する
 
 ModuleHost は、署名の検証 → `module.yaml` の検証 → 起動口の型の検証 → Catalog への登録、の順に進める。登録のときに Module のコードは動かさない。`module.yaml` が無い、または Module の違反があれば登録せず、1 つの Action の違反ならその Action だけを登録しない。Service API・Worker・Action Host・CLI は同じ読み取りの実装を使う。形式と規則は [module-zip-layout.md §1](module-zip-layout.md) にある。
 

@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Options;
 using Statevia.Infrastructure.Modules;
-using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Security;
 using System.Reflection;
 
@@ -8,8 +7,9 @@ namespace Statevia.Service.Api.Hosting;
 
 /// <summary>起動時 Module scan と add-only filesystem watcher。</summary>
 /// <remarks>
-/// 起動時は Active テナントごとに filesystem discover し、続けて remote Source を
-/// default（または設定の OwnerTenantId）所属として load する。
+/// 起動時は Active テナントごとに filesystem discover し、続けて remote Source を default テナントの所有として load する。
+/// remote Source は全体で共有するので、default テナントが Active でなければ、ほかのテナントの所有にせず、読まずに警告を残す。
+/// 設定の OwnerTenantId があるときは、テナントの状態を見ずに、すべてをその所有として load する。
 /// watcher は作成パス先頭セグメントから tenant_key を推定し、当該テナントのみ reload する。
 /// </remarks>
 internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
@@ -75,6 +75,7 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
     private async Task LoadAllTenantsAsync(CancellationToken cancellationToken)
     {
         // OwnerTenantId 固定時は DB 列挙不要（テスト / レガシー）。filesystem は default 配下のみ。
+        // 所有者は運用者が明示した値で、default テナントの状態で変わらないので、リモートも読む。
         if (_configuredOwnerTenantId is not null)
         {
             await LoadTenantModulesAsync(
@@ -115,7 +116,14 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
                 .ConfigureAwait(false);
         }
 
-        var defaultTenant = ResolveDefaultTenant(tenants);
+        var defaultTenant = tenants.FirstOrDefault(tenant =>
+            string.Equals(tenant.TenantKey, TenantRequestHeaders.DefaultTenantId, StringComparison.Ordinal));
+        if (defaultTenant is null)
+        {
+            ModuleLoadHostedServiceLog.RemoteSourcesSkippedWithoutDefaultTenant(_logger);
+            return;
+        }
+
         await LoadTenantModulesAsync(
                 defaultTenant.TenantId.ToString("D"),
                 defaultTenant.TenantKey,
@@ -137,11 +145,6 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
             filesystemTenantKey,
             discoverFilesystem,
             discoverRemote);
-
-    private static TenantRow ResolveDefaultTenant(IReadOnlyList<TenantRow> tenants) =>
-        tenants.FirstOrDefault(t =>
-            string.Equals(t.TenantKey, TenantRequestHeaders.DefaultTenantId, StringComparison.OrdinalIgnoreCase))
-        ?? tenants[0];
 
     private void StartWatcher()
     {
@@ -343,4 +346,10 @@ internal static partial class ModuleLoadHostedServiceLog
         Level = LogLevel.Warning,
         Message = "Ignoring module path outside tenant layout at {Path}; expected {{modulesRoot}}/{{tenantKey}}/{{module}}/")]
     public static partial void UnscopedModulePathIgnored(ILogger logger, string path);
+
+    [LoggerMessage(
+        EventId = 64006,
+        Level = LogLevel.Warning,
+        Message = "Skipping remote module sources at startup because the default tenant is not active. Restart this process after it becomes active; the Service API can instead reload modules as the default tenant.")]
+    public static partial void RemoteSourcesSkippedWithoutDefaultTenant(ILogger logger);
 }
