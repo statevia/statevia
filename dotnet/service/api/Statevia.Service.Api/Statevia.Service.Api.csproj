@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Statevia.Service.Api.Tests" />
+    <InternalsVisibleTo Include="Statevia.Service.Api.DockerClient.Tests" />
     <InternalsVisibleTo Include="Statevia.Service.Api.Bootstrap" />
     <InternalsVisibleTo Include="Statevia.Service.Api.Scenario.Tests" />
   </ItemGroup>

@@ -11,6 +11,7 @@ internal interface IDockerContainerClient
     /// <param name="request">起動パラメータ。</param>
     /// <param name="cancellationToken">キャンセル。</param>
     /// <returns>起動済みコンテナ情報。</returns>
+    /// <exception cref="TenantModulesDirectoryMissingException">Module のマウント元が Docker ホストに無いとき。ディレクトリは作らない。</exception>
     /// <exception cref="InvalidOperationException">デーモン不通・起動失敗など。</exception>
     Task<DockerStartedContainer> StartActionHostContainerAsync(
         DockerContainerStartRequest request,
@@ -41,10 +42,45 @@ internal sealed record DockerContainerStartRequest(
     int ContainerGrpcPort);
 
 /// <summary>実行テナントの Module ディレクトリの読み取り専用マウント。</summary>
-/// <remarks>コンテナ側もテナントの段を持つ。Action Host は <c>{modulesRoot}/{tenantKey}/{moduleDirectoryName}/</c> を読む。</remarks>
+/// <remarks>ホスト側のディレクトリが無いときは作らず、起動を失敗させる。コンテナ側もテナントの段を持つ。Action Host は <c>{modulesRoot}/{tenantKey}/{moduleDirectoryName}/</c> を読む。</remarks>
 /// <param name="HostPath">ホスト側の <c>{ModulesHostPath}/{tenantKey}</c>。</param>
 /// <param name="ContainerPath">コンテナ側の <c>{ModulesContainerPath}/{tenantKey}</c>。</param>
 internal sealed record TenantModulesMount(string HostPath, string ContainerPath);
+
+/// <summary>実行テナントの Module ディレクトリが Docker ホストに無いため、コンテナを作れなかった。</summary>
+/// <remarks>内側の例外はホストのパスを含む。ログとクライアントへの応答に出さない。</remarks>
+internal sealed class TenantModulesDirectoryMissingException : Exception
+{
+    private const string DefaultMessage = "Tenant modules directory does not exist on the Docker host.";
+
+    /// <summary>既定のメッセージで初期化する。</summary>
+    public TenantModulesDirectoryMissingException()
+        : base(DefaultMessage)
+    {
+    }
+
+    /// <summary>メッセージを指定して初期化する。</summary>
+    /// <param name="message">ホストのパスを含まないメッセージ。</param>
+    public TenantModulesDirectoryMissingException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>既定のメッセージと、原因の例外で初期化する。</summary>
+    /// <param name="innerException">Docker API の失敗。</param>
+    public TenantModulesDirectoryMissingException(Exception innerException)
+        : base(DefaultMessage, innerException)
+    {
+    }
+
+    /// <summary>メッセージと、原因の例外を指定して初期化する。</summary>
+    /// <param name="message">ホストのパスを含まないメッセージ。</param>
+    /// <param name="innerException">Docker API の失敗。</param>
+    public TenantModulesDirectoryMissingException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
 
 /// <summary>起動済み短命コンテナ。</summary>
 /// <param name="ContainerId">Docker コンテナ ID。</param>

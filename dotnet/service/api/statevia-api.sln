@@ -53,6 +53,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Statevia.Reference.Notifica
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Statevia.Service.Api.Scenario.Tests", "Statevia.Service.Api.Scenario.Tests\Statevia.Service.Api.Scenario.Tests.csproj", "{C1474CDB-7B0D-47D1-BF5C-036F8136F72B}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Statevia.Service.Api.DockerClient.Tests", "Statevia.Service.Api.DockerClient.Tests\Statevia.Service.Api.DockerClient.Tests.csproj", "{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -363,6 +365,18 @@ Global
 		{C1474CDB-7B0D-47D1-BF5C-036F8136F72B}.Release|x64.Build.0 = Release|Any CPU
 		{C1474CDB-7B0D-47D1-BF5C-036F8136F72B}.Release|x86.ActiveCfg = Release|Any CPU
 		{C1474CDB-7B0D-47D1-BF5C-036F8136F72B}.Release|x86.Build.0 = Release|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Debug|x64.Build.0 = Debug|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Debug|x86.Build.0 = Debug|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Release|x64.ActiveCfg = Release|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Release|x64.Build.0 = Release|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Release|x86.ActiveCfg = Release|Any CPU
+		{6F3143BF-2C02-4913-8CD7-BED7A474FEDA}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

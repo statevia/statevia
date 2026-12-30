@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.12 |
+| Version | 1.13 |
 | 更新日 | 2026-12-31 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
@@ -11,6 +11,8 @@
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.13（2026-12-31）**: Container のマウント元が Docker ホストに無いときは、ディレクトリを作らずに `SandboxTenantModulesUnavailable` で失敗させる（§4）。
 
 **Version 1.12（2026-12-31）**: Container のマウント先を、コンテナの modules ルートの直下から `{ModulesContainerPath}/{tenantKey}` に直した（§4）。
 
@@ -91,7 +93,7 @@ Policy が返しうるモード（実装状況はバージョンにより異な�
 | --- | --- |
 | InProcess | Service API プロセス内 ALC |
 | OutOfProcess | Action Host（gRPC）。`Statevia:ActionHost:BaseUrl` 必須。作者が `timeoutSeconds` を推奨しているときだけ期限を付ける（§4.4）。無いときは CancellationToken のみ |
-| Container | `ContainerProvider=docker` 時、短命 Action Host コンテナ（gRPC）。`Sandbox:Docker:Image` 等。未構成は `SandboxRuntimeNotConfigured` / `SandboxRuntimeUnavailable`。`ModulesHostPath` があるときは、実行テナントのディレクトリ `{ModulesHostPath}/{tenantKey}` だけを、コンテナの `{ModulesContainerPath}/{tenantKey}` へ読み取り専用でマウントし、解決できないときは `SandboxTenantModulesUnavailable`。渡す環境変数は `ASPNETCORE_URLS` と `STATEVIA_MODULES_PATH`（値は `ModulesContainerPath`）だけである |
+| Container | `ContainerProvider=docker` 時、短命 Action Host コンテナ（gRPC）。`Sandbox:Docker:Image` 等。未構成は `SandboxRuntimeNotConfigured` / `SandboxRuntimeUnavailable`。`ModulesHostPath` があるときは、実行テナントのディレクトリ `{ModulesHostPath}/{tenantKey}` だけを、コンテナの `{ModulesContainerPath}/{tenantKey}` へ読み取り専用でマウントし、解決できないときと、そのディレクトリが Docker ホストに無いときは、`SandboxTenantModulesUnavailable`。無いディレクトリは作らない。渡す環境変数は `ASPNETCORE_URLS` と `STATEVIA_MODULES_PATH`（値は `ModulesContainerPath`）だけである |
 | Wasm | ランタイム未実装（正式リリース対象外）。未構成は `SandboxRuntimeNotConfigured` |
 | Remote | 未登録時は UnsupportedExecutionMode |
 

@@ -15,6 +15,10 @@ namespace Statevia.Service.Api.Application.Actions.Execution;
 /// Module は、実行テナントのディレクトリだけをコンテナの <c>{ModulesContainerPath}/{tenantKey}</c> へ読み取り専用でマウントする。
 /// Action Host は modules ルートの直下をテナントのディレクトリとして読むので、ルートへ直接マウントすると Module が見つからない。
 /// </para>
+/// <para>
+/// テナントのディレクトリが Docker ホストに無いときは、作らずに <c>SandboxTenantModulesUnavailable</c> で失敗させる。
+/// Action Host は Module の Action だけを実行し、組み込み Action を持たないので、マウント無しで起動しても成功する Action は無い。
+/// </para>
 /// </remarks>
 /// <param name="options">実行ポリシー（Sandbox.Docker 含む）。</param>
 /// <param name="docker">Docker クライアント境界。</param>
@@ -132,6 +136,11 @@ internal sealed class DockerSandboxRuntime(
         catch (OperationCanceledException)
         {
             return Failure(CancelledCode, "Docker sandbox execution was cancelled.");
+        }
+        catch (TenantModulesDirectoryMissingException)
+        {
+            DockerSandboxRuntimeLog.TenantModulesDirectoryMissing(logger);
+            return Failure(SandboxTenantModulesUnavailableCode, TenantModulesUnavailableMessage);
         }
 #pragma warning disable CA1031 // サンドボックス障害はホストを落とさず Failed に正規化する
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -345,4 +354,11 @@ internal static partial class DockerSandboxRuntimeLog
         Level = LogLevel.Warning,
         Message = "Docker sandbox tenant modules mount was rejected")]
     public static partial void TenantModulesMountRejected(ILogger logger);
+
+    /// <summary>テナントディレクトリが Docker ホストに無かった。例外はホストのパスを含むので渡さない。</summary>
+    [LoggerMessage(
+        EventId = 63007,
+        Level = LogLevel.Warning,
+        Message = "Docker sandbox tenant modules directory does not exist on the Docker host")]
+    public static partial void TenantModulesDirectoryMissing(ILogger logger);
 }
