@@ -52,7 +52,7 @@ internal sealed class DockerDotNetContainerClient(IOptions<ExecutionPolicyOption
             hostConfig.NanoCPUs = (long)(cpu * 1_000_000_000d);
         }
 
-        var modulesBind = BuildReadOnlyModulesBind(request.ModulesHostPath, request.ModulesContainerPath);
+        var modulesBind = BuildReadOnlyModulesBind(request.ModulesMount);
         if (modulesBind is not null)
         {
             hostConfig.Binds = [modulesBind];
@@ -168,20 +168,11 @@ internal sealed class DockerDotNetContainerClient(IOptions<ExecutionPolicyOption
         $"STATEVIA_MODULES_PATH={modulesContainerPath.TrimEnd('/')}",
     ];
 
-    /// <summary>ホストの modules パスを読み取り専用でバインドする。未設定のときはマウントしない。</summary>
-    /// <param name="modulesHostPath">ホスト側パス。テナントディレクトリまで絞った値を渡す。</param>
-    /// <param name="modulesContainerPath">コンテナ内の modules パス。</param>
-    /// <returns><c>host:container:ro</c>。ホストパスが空なら null。</returns>
-    internal static string? BuildReadOnlyModulesBind(string? modulesHostPath, string modulesContainerPath)
-    {
-        if (string.IsNullOrWhiteSpace(modulesHostPath))
-        {
-            return null;
-        }
-
-        var hostPath = Path.GetFullPath(modulesHostPath);
-        return $"{hostPath}:{modulesContainerPath.TrimEnd('/')}:ro";
-    }
+    /// <summary>実行テナントの Module ディレクトリを読み取り専用でバインドする。</summary>
+    /// <param name="mount">テナントのディレクトリまで絞ったマウント。</param>
+    /// <returns><c>host:container:ro</c>。<paramref name="mount"/> が null なら null。</returns>
+    internal static string? BuildReadOnlyModulesBind(TenantModulesMount? mount) =>
+        mount is null ? null : $"{Path.GetFullPath(mount.HostPath)}:{mount.ContainerPath}:ro";
 
     private DockerClient CreateClient()
     {

@@ -33,10 +33,32 @@ public sealed class DockerSandboxRuntimeTests
         Assert.Equal(0.5, docker.LastStartRequest.CpuLimit);
         Assert.Equal(256, docker.LastStartRequest.MemoryLimitMiB);
         Assert.Equal("bridge", docker.LastStartRequest.NetworkMode);
-        Assert.Equal(
-            TenantModulePath.ResolveTenantModulesRoot("/host/modules", "acme"),
-            docker.LastStartRequest.ModulesHostPath);
         Assert.Equal(host.LastBaseUrl, docker.StartedBaseUrl);
+    }
+
+    /// <summary>実行テナントのディレクトリだけを modules ルートの下のテナントキーへマウントし、環境変数用のルートはそのまま渡す。</summary>
+    [Theory]
+    [InlineData("/app/modules")]
+    [InlineData("/app/modules/")]
+    public async Task RunAsync_WhenModulesHostPathSet_MountsTenantDirectoryUnderModulesRoot(string modulesContainerPath)
+    {
+        // Arrange
+        var docker = new FakeDockerContainerClient();
+        var dockerOptions = CreateDockerOptions();
+        dockerOptions.ModulesContainerPath = modulesContainerPath;
+        var sut = CreateSut(docker, new FakeEphemeralActionHostExecutor(), dockerOptions);
+
+        // Act
+        await sut.RunAsync(CreateRequest(), new SandboxLimits(null, null, null), CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(docker.LastStartRequest);
+        Assert.Equal(
+            new TenantModulesMount(
+                TenantModulePath.ResolveTenantModulesRoot("/host/modules", "acme"),
+                "/app/modules/acme"),
+            docker.LastStartRequest.ModulesMount);
+        Assert.Equal(modulesContainerPath, docker.LastStartRequest.ModulesContainerPath);
     }
 
     /// <summary>Image 未設定は SandboxRuntimeUnavailable。</summary>
@@ -337,7 +359,7 @@ public sealed class DockerSandboxRuntimeTests
         Assert.True(result.Success);
         Assert.Equal(1, docker.StartCount);
         Assert.NotNull(docker.LastStartRequest);
-        Assert.Null(docker.LastStartRequest.ModulesHostPath);
+        Assert.Null(docker.LastStartRequest.ModulesMount);
         Assert.Equal(0, tenantKeys.CallCount);
     }
 

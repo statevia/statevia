@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.5 |
-| 更新日 | 2026-12-30 |
+| Version | 1.6 |
+| 更新日 | 2026-12-31 |
 | 関連 | [../concepts/actions.md](../concepts/actions.md), [operations-docker.md](operations-docker.md) |
 
 ---
+
+**Version 1.6（2026-12-31）**: Container は、実行テナントのディレクトリをコンテナの `{ModulesContainerPath}/{tenantKey}` へマウントする。
 
 **Version 1.5（2026-12-30）**: 作者が `timeoutSeconds` を書いた Action には、実行の期限が付く。
 
@@ -83,7 +85,7 @@ Service API 側は `System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport` 
 
 未設定または空白だけの名前は拒否理由にしない。許可リスト外のその他は、Module をロードする前にプロセス環境から消して起動を続ける。残すのは `ASPNETCORE_`、`DOTNET_`、`COMPlus_` で始まる名前、`STATEVIA_MODULES_PATH`、プロセスとロケール（`PATH`、`HOME`、`USER`、`HOSTNAME`、`LANG`、`LC_ALL`、`TZ`）、一時ディレクトリ（`TMP`、`TEMP`、`TMPDIR`）、TLS 信頼ストア（`SSL_CERT_FILE`、`SSL_CERT_DIR`）である。Service API の環境変数は削らない。
 
-Container が短命 Action Host を起動するとき渡す環境変数は `ASPNETCORE_URLS` と `STATEVIA_MODULES_PATH` だけである。`ModulesHostPath` があるときは、実行テナントのディレクトリだけを読み取り専用でマウントする。テナントを解決できないとき、またはパスが modules ルートの外に出るときは、コンテナを起動せずその Action を失敗させる。`ModulesHostPath` が未設定のときはマウントしない。
+Container が短命 Action Host を起動するとき渡す環境変数は `ASPNETCORE_URLS` と `STATEVIA_MODULES_PATH` だけである。`ModulesHostPath` があるときは、実行テナントのディレクトリ `{ModulesHostPath}/{tenantKey}` だけを、コンテナの `{ModulesContainerPath}/{tenantKey}`（既定は `/app/modules/{tenantKey}`）へ読み取り専用でマウントする。`ModulesHostPath` には、常駐の Action Host と同じ配置の modules ルートを渡す。`STATEVIA_MODULES_PATH` は、テナントの段を含まない `ModulesContainerPath` である。テナントを解決できないとき、またはパスが modules ルートの外に出るときは、コンテナを起動せずその Action を失敗させる。`ModulesHostPath` が未設定のときはマウントしない。
 
 ## Module の配置
 

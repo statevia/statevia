@@ -28,17 +28,23 @@ internal interface IDockerContainerClient
 /// <param name="NetworkMode">Docker NetworkMode（例: bridge）。</param>
 /// <param name="CpuLimit">CPU 上限（コア数換算）。null は未指定。</param>
 /// <param name="MemoryLimitMiB">メモリ上限 MiB。null は未指定。</param>
-/// <param name="ModulesHostPath">ホスト modules ルート。null/空なら bind-mount しない。</param>
-/// <param name="ModulesContainerPath">コンテナ内マウント先。</param>
+/// <param name="ModulesContainerPath">コンテナ内の modules ルート。<c>STATEVIA_MODULES_PATH</c> に渡す。</param>
+/// <param name="ModulesMount">実行テナントの Module のマウント。null なら bind-mount しない。</param>
 /// <param name="ContainerGrpcPort">コンテナ内 gRPC ポート。</param>
 internal sealed record DockerContainerStartRequest(
     string Image,
     string NetworkMode,
     double? CpuLimit,
     int? MemoryLimitMiB,
-    string? ModulesHostPath,
     string ModulesContainerPath,
+    TenantModulesMount? ModulesMount,
     int ContainerGrpcPort);
+
+/// <summary>実行テナントの Module ディレクトリの読み取り専用マウント。</summary>
+/// <remarks>コンテナ側もテナントの段を持つ。Action Host は <c>{modulesRoot}/{tenantKey}/{moduleDirectoryName}/</c> を読む。</remarks>
+/// <param name="HostPath">ホスト側の <c>{ModulesHostPath}/{tenantKey}</c>。</param>
+/// <param name="ContainerPath">コンテナ側の <c>{ModulesContainerPath}/{tenantKey}</c>。</param>
+internal sealed record TenantModulesMount(string HostPath, string ContainerPath);
 
 /// <summary>起動済み短命コンテナ。</summary>
 /// <param name="ContainerId">Docker コンテナ ID。</param>

@@ -18,7 +18,7 @@ internal sealed class DockerSandboxOptions
     /// <summary>v1 で許可する既定 ActionRuntimeProfile。</summary>
     public const string DefaultActionRuntimeProfile = "dotnet-8.0";
 
-    /// <summary>コンテナ内 modules マウント先の既定（Compose action-host と揃える）。</summary>
+    /// <summary>コンテナ内 modules ルートの既定（Compose action-host と揃える）。</summary>
     public const string DefaultModulesContainerPath = "/app/modules";
 
     /// <summary>コンテナ内 gRPC 待受ポートの既定。</summary>
@@ -60,10 +60,10 @@ internal sealed class DockerSandboxOptions
     /// </summary>
     public string NetworkMode { get; set; } = "bridge";
 
-    /// <summary>ホスト側 modules ルート（コンテナへ bind-mount）。未設定時はマウントしない。</summary>
+    /// <summary>ホスト側 modules ルート。実行テナントのディレクトリだけを bind-mount する。未設定時はマウントしない。</summary>
     public string? ModulesHostPath { get; set; }
 
-    /// <summary>コンテナ内の modules マウント先。</summary>
+    /// <summary>コンテナ内の modules ルート。実行テナントのディレクトリは、この下の <c>{tenantKey}</c> へマウントする。</summary>
     public string ModulesContainerPath { get; set; } = DefaultModulesContainerPath;
 
     /// <summary>コンテナ内 gRPC 待受ポート。</summary>
