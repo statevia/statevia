@@ -7,7 +7,8 @@ public sealed class ActionHostOptions
     public const string SectionName = "Statevia:ActionHost";
 
     /// <summary>
-    /// modules ルート（未設定時は <see cref="Statevia.Infrastructure.Modules.ModulePathResolver"/> で解決）。
+    /// modules ルート。環境変数 <c>STATEVIA_MODULES_PATH</c> があるときは、そちらを使う
+    /// （優先順は <see cref="Statevia.Infrastructure.Modules.ModulePathResolver"/>）。相対パスは content root が基準。
     /// </summary>
     public string? ModulesPath { get; set; }
 

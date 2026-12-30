@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.6 |
+| Version | 1.7 |
 | 更新日 | 2026-12-31 |
 | 関連 | [../concepts/actions.md](../concepts/actions.md), [operations-docker.md](operations-docker.md) |
 
 ---
+
+**Version 1.7（2026-12-31）**: Action Host の modules ルートは、`STATEVIA_MODULES_PATH` を設定ファイルより優先する。
 
 **Version 1.6（2026-12-31）**: Container は、実行テナントのディレクトリをコンテナの `{ModulesContainerPath}/{tenantKey}` へマウントする。
 
@@ -88,6 +90,8 @@ Service API 側は `System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport` 
 Container が短命 Action Host を起動するとき渡す環境変数は `ASPNETCORE_URLS` と `STATEVIA_MODULES_PATH` だけである。`ModulesHostPath` があるときは、実行テナントのディレクトリ `{ModulesHostPath}/{tenantKey}` だけを、コンテナの `{ModulesContainerPath}/{tenantKey}`（既定は `/app/modules/{tenantKey}`）へ読み取り専用でマウントする。`ModulesHostPath` には、常駐の Action Host と同じ配置の modules ルートを渡す。`STATEVIA_MODULES_PATH` は、テナントの段を含まない `ModulesContainerPath` である。テナントを解決できないとき、またはパスが modules ルートの外に出るときは、コンテナを起動せずその Action を失敗させる。`ModulesHostPath` が未設定のときはマウントしない。
 
 ## Module の配置
+
+modules ルートは、`STATEVIA_MODULES_PATH`、設定の `Statevia:ActionHost:ModulesPath`（同梱の `appsettings.json` では `./modules`）、`{ContentRoot}/modules` の順に、最初に値があるもので決まる。相対パスは ContentRoot を基準にする。コンテナイメージは `STATEVIA_MODULES_PATH=/app/modules` を持つので、コンテナで場所を変えるときは、設定ファイルではなくこの環境変数を変える。
 
 常駐の Action Host は、起動時に `{modulesRoot}/{tenantKey}/{moduleDirectoryName}/` の `module.yaml` を読み、書かれた Action を登録する。規則は Service API と同じで（[module-zip-layout.md §1.1](../specifications/actions/module-zip-layout.md#11-登録の順)）、`module.yaml` が無い Module と違反のある Action は、理由をログに残して登録しない。modules ルートの直下はテナントのディレクトリであり、Module 本体とはみなさない。署名は検査しない。Container がマウントする範囲は、実行テナントのディレクトリだけのままである。
 

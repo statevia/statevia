@@ -11,6 +11,11 @@ namespace Statevia.Service.ActionHost.Modules;
 /// 登録のときに Module のコードは動かさない。<c>module.yaml</c> が無いか Module の違反があれば Module 全体を、
 /// Action の違反ならその Action だけを、理由をログに残して登録しない。
 /// </para>
+/// <para>
+/// modules ルートは <see cref="ModulePathResolver"/> の優先順（環境変数 <c>STATEVIA_MODULES_PATH</c>、
+/// 設定 <see cref="ActionHostOptions.ModulesPath"/>、<c>{contentRoot}/modules</c>）で決める。
+/// Container 実行は、コンテナの modules ルートを環境変数だけで渡す。
+/// </para>
 /// <para>署名は検査しない。Service API が登録のときに検査し、Policy が隔離の強さを決めている。</para>
 /// </remarks>
 internal sealed class ActionHostModuleLoader
@@ -72,22 +77,11 @@ internal sealed class ActionHostModuleLoader
         }
     }
 
-    private string ResolveModulesRoot()
-    {
-        var configuredPath = _options.Value.ModulesPath;
-        if (!string.IsNullOrWhiteSpace(configuredPath))
-        {
-            var trimmed = configuredPath.Trim();
-            return Path.IsPathRooted(trimmed)
-                ? Path.GetFullPath(trimmed)
-                : Path.GetFullPath(Path.Combine(_hostEnvironment.ContentRootPath, trimmed));
-        }
-
-        return ModulePathResolver.Resolve(
+    private string ResolveModulesRoot() =>
+        ModulePathResolver.Resolve(
             _hostEnvironment.ContentRootPath,
             Environment.GetEnvironmentVariable(ModulePathResolver.EnvironmentVariable),
-            configurationPath: null);
-    }
+            _options.Value.ModulesPath);
 
     private void LoadModule(DiscoveredModule discoveredModule)
     {

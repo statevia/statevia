@@ -6,45 +6,47 @@ using Statevia.Infrastructure.Modules;
 namespace Statevia.Service.ActionHost.Tests;
 
 /// <summary>テスト用 Action Host ファクトリ。</summary>
+/// <remarks>
+/// 環境変数 <see cref="ModulePathResolver.EnvironmentVariable"/> は設定より優先されるので、開発機の値がテストに混ざらないよう、
+/// 指定が無いファクトリでは消す。元の値は破棄のときに戻す。
+/// </remarks>
 public class ActionHostWebApplicationFactory : WebApplicationFactory<Program>
 {
-    private readonly string? _modulesPath;
+    private readonly string? _previousEnvironmentModulesPath =
+        Environment.GetEnvironmentVariable(ModulePathResolver.EnvironmentVariable);
+    private readonly string _modulesPath;
     private readonly string? _contentRoot;
-    private readonly bool _configureModulesPath;
 
     /// <summary>既定の test.module を load するファクトリを作成する。</summary>
     public ActionHostWebApplicationFactory()
+        : this(TestModuleLayout.CopyBuiltModule("test.module"), contentRoot: null, environmentModulesPath: null)
     {
-        _modulesPath = TestModuleLayout.CopyBuiltModule("test.module");
-        _configureModulesPath = true;
     }
 
     private ActionHostWebApplicationFactory(
-        string? modulesPath,
+        string modulesPath,
         string? contentRoot,
-        bool configureModulesPath,
-        bool customFactory)
+        string? environmentModulesPath)
     {
-        _ = customFactory;
         _modulesPath = modulesPath;
         _contentRoot = contentRoot;
-        _configureModulesPath = configureModulesPath;
+        Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, environmentModulesPath);
     }
 
     /// <summary>指定 modules ルート用のファクトリを作成する。</summary>
     /// <param name="modulesRoot">modules ルート絶対パス。</param>
     /// <returns>ファクトリ。</returns>
     public static ActionHostWebApplicationFactory ForModulesRoot(string modulesRoot) =>
-        new(modulesRoot, contentRoot: null, configureModulesPath: true, customFactory: true);
+        new(modulesRoot, contentRoot: null, environmentModulesPath: null);
 
     /// <summary>環境変数 <see cref="ModulePathResolver.EnvironmentVariable"/> で modules ルートを解決するファクトリを作成する。</summary>
-    /// <param name="modulesRoot">modules ルート絶対パス。</param>
+    /// <param name="modulesRoot">環境変数に入れる modules ルート絶対パス。</param>
+    /// <param name="configuredModulesPath">設定の ModulesPath に入れる値。空文字は未設定として扱われる。</param>
     /// <returns>ファクトリ。</returns>
-    public static ActionHostWebApplicationFactory ForEnvironmentModulesRoot(string modulesRoot)
-    {
-        Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, modulesRoot);
-        return new(modulesPath: null, contentRoot: null, configureModulesPath: false, customFactory: true);
-    }
+    public static ActionHostWebApplicationFactory ForEnvironmentModulesRoot(
+        string modulesRoot,
+        string configuredModulesPath = "") =>
+        new(configuredModulesPath, contentRoot: null, environmentModulesPath: modulesRoot);
 
     /// <summary>content root 相対の ModulesPath を使うファクトリを作成する。</summary>
     /// <param name="contentRoot">content root 絶対パス。</param>
@@ -57,7 +59,7 @@ public class ActionHostWebApplicationFactory : WebApplicationFactory<Program>
         var modulesRoot = Path.Combine(contentRoot, relativeModulesDirectory);
         Directory.CreateDirectory(modulesRoot);
         TestModuleLayout.CopyBuiltModule("test.module", modulesRoot);
-        return new(relativeModulesDirectory, contentRoot, configureModulesPath: true, customFactory: true);
+        return new(relativeModulesDirectory, contentRoot, environmentModulesPath: null);
     }
 
     /// <summary>ListenUrl 設定付きのファクトリを作成する。</summary>
@@ -88,13 +90,16 @@ public class ActionHostWebApplicationFactory : WebApplicationFactory<Program>
             builder.UseContentRoot(_contentRoot);
         }
 
-        if (_configureModulesPath && _modulesPath is not null)
+        builder.UseSetting($"{ActionHostOptions.SectionName}:ModulesPath", _modulesPath);
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
         {
-            builder.UseSetting($"{ActionHostOptions.SectionName}:ModulesPath", _modulesPath);
-        }
-        else if (!_configureModulesPath)
-        {
-            builder.UseSetting($"{ActionHostOptions.SectionName}:ModulesPath", string.Empty);
+            Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, _previousEnvironmentModulesPath);
         }
     }
 

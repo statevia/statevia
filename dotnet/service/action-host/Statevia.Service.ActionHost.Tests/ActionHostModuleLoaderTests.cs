@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Statevia.Infrastructure.Modules;
 using Statevia.Service.ActionHost.Modules;
 
 namespace Statevia.Service.ActionHost.Tests;
@@ -141,22 +140,38 @@ public sealed class ActionHostModuleLoaderTests
     {
         // Arrange
         var modulesRoot = TestModuleLayout.CopyBuiltModule("test.module");
-        var previous = Environment.GetEnvironmentVariable(ModulePathResolver.EnvironmentVariable);
-        try
-        {
-            using var factory = ActionHostWebApplicationFactory.ForEnvironmentModulesRoot(modulesRoot);
-            var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
+        using var factory = ActionHostWebApplicationFactory.ForEnvironmentModulesRoot(modulesRoot);
+        var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
 
-            // Act
-            var loaded = registry.TryGet("test.module.echo", out _);
+        // Act
+        var loaded = registry.TryGet("test.module.echo", out _);
 
-            // Assert
-            Assert.True(loaded);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, previous);
-        }
+        // Assert
+        Assert.True(loaded);
+    }
+
+    /// <summary>設定の ModulesPath と環境変数の両方があるときは、環境変数の modules ルートを読む。</summary>
+    [Fact]
+    public void LoadAll_WhenModulesPathAndEnvironmentVariableSet_PrefersEnvironmentVariable()
+    {
+        // Arrange
+        var environmentModulesRoot = TestModuleLayout.CopyBuiltModule("test.module");
+        var configuredModulesRoot = TestModuleLayout.CopyBuiltModule(
+            "malformed.module",
+            fixtureName: "MalformedActionModule",
+            assemblyFileName: "malformed.module.dll");
+        using var factory = ActionHostWebApplicationFactory.ForEnvironmentModulesRoot(
+            environmentModulesRoot,
+            configuredModulesRoot);
+        var registry = factory.Services.GetRequiredService<ActionHostActionRegistry>();
+
+        // Act
+        var environmentModuleLoaded = registry.TryGet("test.module.echo", out _);
+        var configuredModuleLoaded = registry.TryGet("malformed.module.good", out _);
+
+        // Assert
+        Assert.True(environmentModuleLoaded);
+        Assert.False(configuredModuleLoaded);
     }
 
     /// <summary>相対 ModulesPath は content root 基準で解決される。</summary>
