@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.4 |
+| Version | 1.5 |
 | 更新日 | 2026-12-30 |
 | 関連 | [../concepts/actions.md](../concepts/actions.md), [operations-docker.md](operations-docker.md) |
 
 ---
+
+**Version 1.5（2026-12-30）**: 作者が `timeoutSeconds` を書いた Action には、実行の期限が付く。
 
 **Version 1.4（2026-12-30）**: 常駐の Action Host も `module.yaml` を読んで登録する。
 
@@ -31,6 +33,8 @@
 プロセスが 1 つのとき、OutOfProcess の Action はそのプロセスで 1 本ずつ実行されます。環境変数は各実行の前後で、そのプロセスが起動したときの値に戻ります。
 
 同時に進める本数を増やすときは、Service API と専用 Worker の `Statevia:ActionHost:Endpoints` に絶対 URI を列挙します。`BaseUrl` と同時には設定しません。同じホストポートを複数の固定公開で重ねないでください。compose の既定は `BaseUrl` 1 件のままです。
+
+`module.yaml` に `resources.timeoutSeconds` がある Action には期限が付きます。空いている Action Host を待つ時間も期限に含むので、混んでいると、実行を始める前に `action.host.busy` か `action.timeout` で失敗することがあります。その場合は `Endpoints` を増やします（[platform.md §4.4](../specifications/actions/platform.md#44-作者が推奨するリソース)）。
 
 ## ローカル起動（例）
 

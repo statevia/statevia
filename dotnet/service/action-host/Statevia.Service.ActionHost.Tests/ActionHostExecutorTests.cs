@@ -134,6 +134,78 @@ public sealed class ActionHostExecutorTests
         Assert.Equal("not-supported", result.ErrorMessage);
     }
 
+    /// <summary>実行中に期限が来た Action は中断し、取り消しではなく DeadlineExceeded を返す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenDeadlinePassesDuringExecution_ReturnsDeadlineExceeded()
+    {
+        // Arrange
+        var executor = CreateExecutor(CreateSlowRegistration("test.module.slow"));
+
+        // Act
+        var result = await executor.ExecuteAsync(
+            new ActionExecutionRequest
+            {
+                ExecutionId = "exec-deadline-running",
+                StateName = "Slow",
+                ActionId = "test.module.slow",
+                TenantId = "00000000-0000-4000-8000-000000000001",
+                Deadline = DateTimeOffset.UtcNow.AddMilliseconds(300),
+            },
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal((false, "DeadlineExceeded"), (result.Success, result.ErrorCode));
+    }
+
+    /// <summary>期限が来て呼び出し側のトークンも取り消されていれば、Cancelled ではなく DeadlineExceeded を返す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenCallerCancelledByPassedDeadline_ReturnsDeadlineExceeded()
+    {
+        // Arrange
+        var executor = CreateExecutor(CreateSlowRegistration("test.module.slow"));
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // Act
+        var result = await executor.ExecuteAsync(
+            new ActionExecutionRequest
+            {
+                ExecutionId = "exec-deadline-and-cancel",
+                StateName = "Slow",
+                ActionId = "test.module.slow",
+                TenantId = "00000000-0000-4000-8000-000000000001",
+                Deadline = DateTimeOffset.UtcNow.AddSeconds(-1),
+            },
+            cts.Token);
+
+        // Assert
+        Assert.Equal((false, "DeadlineExceeded"), (result.Success, result.ErrorCode));
+    }
+
+    /// <summary>期限より前に呼び出し側が取り消した Action は Cancelled を返す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenCancelledBeforeDeadline_ReturnsCancelled()
+    {
+        // Arrange
+        var executor = CreateExecutor(CreateSlowRegistration("test.module.slow"));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        // Act
+        var result = await executor.ExecuteAsync(
+            new ActionExecutionRequest
+            {
+                ExecutionId = "exec-cancel-before-deadline",
+                StateName = "Slow",
+                ActionId = "test.module.slow",
+                TenantId = "00000000-0000-4000-8000-000000000001",
+                Deadline = DateTimeOffset.UtcNow.AddMinutes(5),
+            },
+            cts.Token);
+
+        // Assert
+        Assert.Equal((false, "Cancelled"), (result.Success, result.ErrorCode));
+    }
+
     /// <summary>キャンセル済みトークンは Cancelled を返す。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenCancellationRequested_ReturnsCancelled()

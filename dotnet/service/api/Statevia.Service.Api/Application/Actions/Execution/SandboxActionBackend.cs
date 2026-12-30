@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Application.Contracts.Limits;
 
@@ -12,6 +13,7 @@ namespace Statevia.Service.Api.Application.Actions.Execution;
 /// <para>
 /// ランタイムへ渡す <see cref="SandboxLimits"/> は、開始のたびにそのテナントのテナント上限の実効値から組む（メモリ・CPU・タイムアウト）。
 /// 上書きのあるキーはその実効値、上書きの無いキーは Sandbox 設定のまま。ただしメモリと CPU で Sandbox 設定が無く天井キーだけがあるときは、その天井を渡す。
+/// 作者が <c>module.yaml</c> の <c>resources</c> に推奨値を書いていれば、その制限の中に収めて使う。推奨値で制限が広がることはない。
 /// 開始後の実行には再適用しないので、上書きを変えても動いている実行は開始時の制限のまま終わる。
 /// </para>
 /// </remarks>
@@ -85,24 +87,49 @@ internal abstract class SandboxActionBackend(
             };
         }
 
+        var recommendation = invocation.Registration?.Entry.ExecutionContract?.Resources;
         return await runtime
-            .RunAsync(prepared.Request, ResolveLimits(sandbox, tenantId), cancellationToken)
+            .RunAsync(prepared.Request, ResolveLimits(sandbox, tenantId, recommendation), cancellationToken)
             .ConfigureAwait(false);
     }
 
-    /// <summary>テナントの実効値と Sandbox 設定から、この開始の制限を組む。</summary>
+    /// <summary>テナントの実効値と Sandbox 設定に作者の推奨値を重ね、この開始の制限を組む。</summary>
     /// <remarks>
-    /// <para>上書きの無いキーで実効値を使わず Sandbox 設定を渡すのは、上書きの無いテナントの開始引数を変えないため。タイムアウトの設定が無いときは、ランタイム既定（Docker 既定秒など）のまま値を渡さない。</para>
+    /// <para>上書きの無いキーで実効値を使わず Sandbox 設定を渡すのは、上書きの無いテナントの開始引数を変えないため。タイムアウトの設定も推奨値も無いときは、ランタイム既定（Docker 既定秒など）のまま値を渡さない。</para>
     /// <para>メモリと CPU で Sandbox 設定が無いときの実効値は、天井キーがあればその天井、無ければ値なし（ランタイム既定）になる。</para>
+    /// <para>推奨値の無い項目は、推奨値を重ねる前の制限のまま渡す。</para>
+    /// <para>タイムアウトに推奨値があり、上書きも Sandbox 設定も無いときは、Docker 既定秒を制限として扱う。推奨値で打ち切りが延びたり、停滞点検の閾値より長く動いたりしないようにするため。</para>
     /// </remarks>
     /// <param name="sandbox">Sandbox 設定。</param>
     /// <param name="tenantId">開始するテナント。</param>
+    /// <param name="recommendation">作者が推奨するリソース。宣言が無ければ <see langword="null"/>。</param>
     /// <returns>ランタイムへ渡す制限。</returns>
-    private SandboxLimits ResolveLimits(SandboxOptions sandbox, Guid tenantId) =>
-        new(
-            ResolveCpu(limits.Resolve(tenantId, TenantLimitCatalog.SandboxCpu), sandbox.CpuLimit),
-            ResolveMemory(limits.Resolve(tenantId, TenantLimitCatalog.SandboxMemoryMiB), sandbox.MemoryLimitMiB),
-            ResolveTimeout(limits.Resolve(tenantId, TenantLimitCatalog.SandboxTimeoutSeconds), sandbox.TimeoutSeconds));
+    private SandboxLimits ResolveLimits(SandboxOptions sandbox, Guid tenantId, ActionResourceRecommendation? recommendation)
+    {
+        var timeoutResolution = limits.Resolve(tenantId, TenantLimitCatalog.SandboxTimeoutSeconds);
+        var cpu = ResolveCpu(limits.Resolve(tenantId, TenantLimitCatalog.SandboxCpu), sandbox.CpuLimit);
+        var memory = ResolveMemory(limits.Resolve(tenantId, TenantLimitCatalog.SandboxMemoryMiB), sandbox.MemoryLimitMiB);
+        var timeout = ResolveTimeout(timeoutResolution, sandbox.TimeoutSeconds);
+
+        return new SandboxLimits(
+            recommendation?.Cpu is { } recommendedCpu
+                ? FitWithinLimit(recommendedCpu, TenantLimitCatalog.SandboxCpu, cpu)
+                : cpu,
+            recommendation?.MemoryMiB is { } recommendedMemory
+                ? (int)FitWithinLimit(recommendedMemory, TenantLimitCatalog.SandboxMemoryMiB, memory)
+                : memory,
+            recommendation?.TimeoutSeconds is { } recommendedSeconds
+                ? TimeSpan.FromSeconds(FitWithinLimit(
+                    recommendedSeconds,
+                    TenantLimitCatalog.SandboxTimeoutSeconds,
+                    timeout?.TotalSeconds ?? (double?)timeoutResolution.Value))
+                : timeout);
+    }
+
+    /// <summary>作者の推奨値を、コード下限まで引き上げてから、いまの制限（無ければコード絶対天井）まで下げる。</summary>
+    /// <remarks>制限を最後に当てるので、下限より小さい制限があっても、制限を超えない。</remarks>
+    private static double FitWithinLimit(double recommended, TenantLimitKey key, double? limit) =>
+        Math.Min(Math.Max(recommended, (double)key.Minimum), limit ?? (double)key.Maximum);
 
     /// <summary>CPU: 上書き → Sandbox 設定 → 実効値（天井キーだけのときの天井）→ ランタイム既定の順。</summary>
     private static double? ResolveCpu(TenantLimitResolution resolution, double? configured) => (resolution, configured) switch
