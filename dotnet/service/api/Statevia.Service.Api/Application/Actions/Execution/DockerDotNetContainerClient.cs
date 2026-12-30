@@ -1,6 +1,7 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using Microsoft.Extensions.Options;
+using System.Net;
 using System.Net.Sockets;
 
 namespace Statevia.Service.Api.Application.Actions.Execution;
@@ -9,9 +10,17 @@ namespace Statevia.Service.Api.Application.Actions.Execution;
 /// <remarks>
 /// <para>SDK 依存を本クラスに封じ込める。上位は <see cref="IDockerContainerClient"/> のみに依存する。</para>
 /// <para>認証情報・Endpoint 詳細はログへ出さない。</para>
+/// <para>
+/// Module は <c>HostConfig.Mounts</c> の bind で渡す。<c>HostConfig.Binds</c> は、ホスト側に無いディレクトリを root 所有で作る。
+/// Linux では、非 root の Service API が後からそのテナントの Module を置けなくなるため使わない。
+/// Docker Desktop は、Windows のパスを <c>Mounts</c> でも自動で作ることがある。そのときは空のディレクトリをマウントして起動する。
+/// </para>
 /// </remarks>
 internal sealed class DockerDotNetContainerClient(IOptions<ExecutionPolicyOptions> options) : IDockerContainerClient
 {
+    /// <summary>bind のホスト側パスが無いときに、Docker デーモンが 400 の本文へ入れる文言。専用のコードは無い。</summary>
+    private const string BindSourceMissingMarker = "bind source path does not exist";
+
     private readonly DockerSandboxOptions _docker = options.Value.Sandbox.Docker;
 
     /// <inheritdoc />
@@ -52,13 +61,13 @@ internal sealed class DockerDotNetContainerClient(IOptions<ExecutionPolicyOption
             hostConfig.NanoCPUs = (long)(cpu * 1_000_000_000d);
         }
 
-        var modulesBind = BuildReadOnlyModulesBind(request.ModulesMount);
-        if (modulesBind is not null)
+        if (request.ModulesMount is { } modulesMount)
         {
-            hostConfig.Binds = [modulesBind];
+            hostConfig.Mounts = [BuildReadOnlyModulesMount(modulesMount)];
         }
 
-        var create = await client.Containers.CreateContainerAsync(
+        var create = await CreateContainerAsync(
+            client,
             new CreateContainerParameters
             {
                 Image = request.Image,
@@ -91,6 +100,22 @@ internal sealed class DockerDotNetContainerClient(IOptions<ExecutionPolicyOption
         await WaitForTcpAsync("127.0.0.1", hostPort, cancellationToken).ConfigureAwait(false);
 
         return new DockerStartedContainer(create.ID, $"http://127.0.0.1:{hostPort}");
+    }
+
+    /// <summary>コンテナを作る。Module のディレクトリが無いという拒否だけを、専用の例外に替える。</summary>
+    private static async Task<CreateContainerResponse> CreateContainerAsync(
+        DockerClient client,
+        CreateContainerParameters parameters,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await client.Containers.CreateContainerAsync(parameters, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DockerApiException ex) when (IsBindSourceMissing(ex))
+        {
+            throw new TenantModulesDirectoryMissingException(ex);
+        }
     }
 
     /// <summary>ホスト公開ポートへ TCP 接続できるまで待つ。</summary>
@@ -168,11 +193,25 @@ internal sealed class DockerDotNetContainerClient(IOptions<ExecutionPolicyOption
         $"STATEVIA_MODULES_PATH={modulesContainerPath.TrimEnd('/')}",
     ];
 
-    /// <summary>実行テナントの Module ディレクトリを読み取り専用でバインドする。</summary>
+    /// <summary>実行テナントの Module ディレクトリを読み取り専用で bind する指定を作る。</summary>
+    /// <remarks>ホスト側のディレクトリが無いとき、Linux の Docker はディレクトリを作らず、コンテナの作成を拒否する。</remarks>
     /// <param name="mount">テナントのディレクトリまで絞ったマウント。</param>
-    /// <returns><c>host:container:ro</c>。<paramref name="mount"/> が null なら null。</returns>
-    internal static string? BuildReadOnlyModulesBind(TenantModulesMount? mount) =>
-        mount is null ? null : $"{Path.GetFullPath(mount.HostPath)}:{mount.ContainerPath}:ro";
+    /// <returns>読み取り専用の bind。</returns>
+    private static Mount BuildReadOnlyModulesMount(TenantModulesMount mount) =>
+        new()
+        {
+            Type = "bind",
+            Source = Path.GetFullPath(mount.HostPath),
+            Target = mount.ContainerPath,
+            ReadOnly = true,
+        };
+
+    /// <summary>コンテナ作成の失敗が、bind のホスト側パスが無いことによるものかを判定する。</summary>
+    /// <param name="exception">Docker API の失敗。</param>
+    /// <returns>ホスト側パスが無いときは true。</returns>
+    internal static bool IsBindSourceMissing(DockerApiException exception) =>
+        exception.StatusCode == HttpStatusCode.BadRequest
+        && exception.ResponseBody?.Contains(BindSourceMissingMarker, StringComparison.OrdinalIgnoreCase) == true;
 
     private DockerClient CreateClient()
     {

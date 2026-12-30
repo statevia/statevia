@@ -3,9 +3,11 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 2.9 |
-| 更新日 | 2026-12-30 |
+| Version | 2.10 |
+| 更新日 | 2026-12-31 |
 | 関連 | [ui-studio-structure.md](ui-studio-structure.md), [overview.md](overview.md) |
+
+**Version 2.10（2026-12-31）**: Docker API クライアントのテストプロジェクト `Statevia.Service.Api.DockerClient.Tests` を足した。
 
 **Version 2.9（2026-12-30）**: リファレンス Module のビルドが `module.yaml` もコピーする。
 
@@ -127,6 +129,7 @@ statevia/
 │  │  │  ├─ Statevia.Service.Api/              # HTTP アダプタ（Controllers + DI）
 │  │  │  ├─ Statevia.Service.Api.Bootstrap/    # エントリポイント（Program.cs）
 │  │  │  ├─ Statevia.Service.Api.Tests/
+│  │  │  ├─ Statevia.Service.Api.DockerClient.Tests/ # Docker API クライアントのテスト。Testcontainers と DLL が衝突するため分ける
 │  │  │  └─ Statevia.Service.Api.Scenario.Tests/ # Testcontainers の PostgreSQL を使うシナリオテスト
 │  │  ├─ runtime/                # Worker / Scheduler（statevia-api.sln に含まれる）
 │  │  │  ├─ Statevia.Runtime/                  # Worker / DelayWait Scheduler / OwnershipRecovery の HostedService

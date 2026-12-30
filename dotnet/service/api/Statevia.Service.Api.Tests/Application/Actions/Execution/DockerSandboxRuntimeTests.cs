@@ -135,6 +135,33 @@ public sealed class DockerSandboxRuntimeTests
         Assert.Equal(0, docker.StopCount);
     }
 
+    /// <summary>テナントの Module ディレクトリが Docker ホストに無いときは失敗させ、ホストのパスを応答にもログにも出さない。</summary>
+    [Fact]
+    public async Task RunAsync_WhenTenantModulesDirectoryMissing_ReturnsTenantModulesUnavailableWithoutPath()
+    {
+        // Arrange
+        const string leakedPath = "/srv/leak-marker/acme";
+        var docker = new FakeDockerContainerClient
+        {
+            StartException = new TenantModulesDirectoryMissingException(new InvalidOperationException(leakedPath)),
+        };
+        var host = new FakeEphemeralActionHostExecutor();
+        var logger = new ListLogger();
+        var sut = CreateSut(docker, host, CreateDockerOptions(), logger);
+
+        // Act
+        var result = await sut.RunAsync(CreateRequest(), new SandboxLimits(null, null, null), CancellationToken.None);
+
+        // Assert
+        Assert.Equal((false, "SandboxTenantModulesUnavailable"), (result.Success, result.ErrorCode));
+        Assert.DoesNotContain(leakedPath, result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(0, host.CallCount);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Null(entry.Exception);
+        Assert.DoesNotContain(leakedPath, entry.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>タイムアウトは SandboxTimeout とし、起動済みなら破棄する。</summary>
     [Fact]
     public async Task RunAsync_WhenTimedOut_ReturnsSandboxTimeoutAndRemoves()
@@ -503,7 +530,7 @@ public sealed class DockerSandboxRuntimeTests
 
     private sealed class ListLogger : ILogger<DockerSandboxRuntime>
     {
-        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
 
         public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScope.Instance;
 
@@ -515,7 +542,7 @@ public sealed class DockerSandboxRuntimeTests
             TState state,
             Exception? exception,
             Func<TState, Exception?, string> formatter) =>
-            Entries.Add((logLevel, formatter(state, exception)));
+            Entries.Add((logLevel, formatter(state, exception), exception));
 
         private sealed class NullScope : IDisposable
         {
@@ -577,6 +604,8 @@ public sealed class DockerSandboxRuntimeTests
 
         public bool ThrowOnStart { get; init; }
 
+        public Exception? StartException { get; init; }
+
         public bool ThrowOnStop { get; init; }
 
         public DockerContainerStartRequest? LastStartRequest { get; private set; }
@@ -589,6 +618,11 @@ public sealed class DockerSandboxRuntimeTests
         {
             StartCount++;
             LastStartRequest = request;
+            if (StartException is not null)
+            {
+                throw StartException;
+            }
+
             if (ThrowOnStart)
             {
                 throw new InvalidOperationException("simulated docker failure");
