@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Hosting;
 using Statevia.Core.Actions.Abstractions.Execution;
+using Statevia.Infrastructure.Modules;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Tests.Infrastructure;
 using ActionHostOptions = ActionHost::Statevia.Service.ActionHost.ActionHostOptions;
@@ -16,6 +17,8 @@ namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
 {
     private readonly string _modulesRoot = CreateModulesRoot();
+    private readonly string? _previousEnvironmentModulesPath =
+        Environment.GetEnvironmentVariable(ModulePathResolver.EnvironmentVariable);
     private WebApplicationFactory<ActionHost::Program> _actionHostFactory = null!;
     private HttpClient _httpClient = null!;
     private string _baseUrl = null!;
@@ -23,6 +26,8 @@ public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
     /// <inheritdoc />
     public Task InitializeAsync()
     {
+        // 環境変数は設定の ModulesPath より優先されるので、開発機の値を消してから Action Host を起動する。
+        Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, null);
         _actionHostFactory = new WebApplicationFactory<ActionHost::Program>()
             .WithWebHostBuilder(builder =>
             {
@@ -43,6 +48,7 @@ public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _actionHostFactory.DisposeAsync();
+        Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, _previousEnvironmentModulesPath);
     }
 
     /// <summary>短命 BaseUrl 向けに Action Host へ gRPC 実行できる。</summary>

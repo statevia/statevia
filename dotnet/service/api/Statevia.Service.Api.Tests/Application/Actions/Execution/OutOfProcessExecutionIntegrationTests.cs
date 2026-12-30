@@ -11,6 +11,7 @@ using Statevia.Core.Actions.Abstractions.Visibility;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Execution;
 using Statevia.Infrastructure.Actions.Grpc.Contracts;
+using Statevia.Infrastructure.Modules;
 using Statevia.Service.Api.Application.Actions.Catalog;
 using Statevia.Service.Api.Application.Actions.Execution;
 using Statevia.Service.Api.Application.Actions.Visibility;
@@ -25,12 +26,16 @@ namespace Statevia.Service.Api.Tests.Application.Actions.Execution;
 public sealed class OutOfProcessExecutionIntegrationTests : IAsyncLifetime
 {
     private readonly string _modulesRoot = CreateModulesRoot();
+    private readonly string? _previousEnvironmentModulesPath =
+        Environment.GetEnvironmentVariable(ModulePathResolver.EnvironmentVariable);
     private WebApplicationFactory<ActionHost::Program> _actionHostFactory = null!;
     private GrpcChannel _channel = null!;
 
     /// <inheritdoc />
     public Task InitializeAsync()
     {
+        // 環境変数は設定の ModulesPath より優先されるので、開発機の値を消してから Action Host を起動する。
+        Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, null);
         _actionHostFactory = new WebApplicationFactory<ActionHost::Program>()
             .WithWebHostBuilder(builder =>
             {
@@ -56,6 +61,7 @@ public sealed class OutOfProcessExecutionIntegrationTests : IAsyncLifetime
     {
         _channel.Dispose();
         await _actionHostFactory.DisposeAsync();
+        Environment.SetEnvironmentVariable(ModulePathResolver.EnvironmentVariable, _previousEnvironmentModulesPath);
     }
 
     /// <summary>Production Policy の Community Module を Action Host 経由で実行できる。</summary>
