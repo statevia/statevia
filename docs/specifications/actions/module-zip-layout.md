@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 2.0 |
+| Version | 2.1 |
 | 更新日 | 2026-12-30 |
 | 関連 | [platform.md](platform.md), [guides/operations-docker.md](../../guides/operations-docker.md) |
 
 ---
+
+**Version 2.1（2026-12-30）**: `resources` が実行に効くようになった（§1.2）。
 
 **Version 2.0（2026-12-30）**: Module の公開契約を `module.yaml`（Manifest）に移した。`module.yaml` の無い Module は登録しない。`IActionModule` と、ディレクトリ名から起動口の DLL を探す規則は廃止した。署名の対象を、全ファイルの SHA-256 を並べたファイル一覧に変えた。古い形の zip と署名は使えないので、作り直す。
 
@@ -110,7 +112,8 @@ actions:
 - スキーマに無いキーは違反にする。綴りの誤りを見落とさないため。
 - UTF-8 で 1 MiB まで。YAML のエイリアスは使えない。
 - 起動口の型は、公開の引数なしコンストラクタを持つ。実行のたびに新しく生成するので、フィールドの値は次の実行に残らない。
-- `deliveryPolicy` はいまは宣言だけで、Service API の停止後の再実行にはまだ効かない。`resources` も、まだ実行に使わない。
+- `deliveryPolicy` はいまは宣言だけで、Service API の停止後の再実行にはまだ効かない。
+- `resources` は推奨値で、テナントやデプロイの制限を広げない。Container では 3 つとも、OutOfProcess では `timeoutSeconds` だけが効き、InProcess では効かない（[platform.md §4.4](platform.md#44-作者が推奨するリソース)）。
 - 秘密は書かない。シークレットは Action Binding で渡す。
 
 ### 対象フレームワーク

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Service.Api.Application.Actions.Execution;
@@ -211,6 +212,128 @@ public sealed class SandboxActionBackendTests
         Assert.Equal(new SandboxLimits(null, 512, null), runtime.LastLimits);
     }
 
+    /// <summary>作者の推奨値が設定の制限より小さければ、推奨値を渡す。</summary>
+    [Fact]
+    public async Task Container_WhenRecommendationBelowLimits_PassesRecommendation()
+    {
+        // Arrange
+        var recommendation = new ActionResourceRecommendation(Cpu: 0.4, MemoryMiB: 128, TimeoutSeconds: 20);
+
+        // Act
+        var limits = await RunContainerAsync(ConfiguredSandbox(), recommendation);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.4, 128, TimeSpan.FromSeconds(20)), limits);
+    }
+
+    /// <summary>作者の推奨値が設定の制限を超えていれば、制限のまま渡す。</summary>
+    [Fact]
+    public async Task Container_WhenRecommendationAboveLimits_KeepsLimits()
+    {
+        // Arrange
+        var recommendation = new ActionResourceRecommendation(Cpu: 4, MemoryMiB: 4096, TimeoutSeconds: 600);
+
+        // Act
+        var limits = await RunContainerAsync(ConfiguredSandbox(), recommendation);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.5, 256, TimeSpan.FromSeconds(30)), limits);
+    }
+
+    /// <summary>作者の推奨値がテナントの上書きを超えていれば、上書きのまま渡す。</summary>
+    [Fact]
+    public async Task Container_WhenRecommendationAboveTenantOverride_KeepsOverride()
+    {
+        // Arrange
+        var tenantLimits = new FixedTenantLimitResolver();
+        tenantLimits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxCpu, 0.25m);
+        tenantLimits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxMemoryMiB, 64m);
+        tenantLimits.SetOverride(ActionExecutionTestSupport.DefaultTenantId, TenantLimitCatalog.SandboxTimeoutSeconds, 10m);
+        var recommendation = new ActionResourceRecommendation(Cpu: 0.4, MemoryMiB: 128, TimeoutSeconds: 20);
+
+        // Act
+        var limits = await RunContainerAsync(ConfiguredSandbox(), recommendation, tenantLimits);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.25, 64, TimeSpan.FromSeconds(10)), limits);
+    }
+
+    /// <summary>作者の推奨値がコード下限より小さければ、下限まで引き上げる。</summary>
+    [Fact]
+    public async Task Container_WhenRecommendationBelowMinimum_RaisesToMinimum()
+    {
+        // Arrange
+        var recommendation = new ActionResourceRecommendation(Cpu: 0.01, MemoryMiB: 1, TimeoutSeconds: 1);
+
+        // Act
+        var limits = await RunContainerAsync(ConfiguredSandbox(), recommendation);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.25, 64, TimeSpan.FromSeconds(10)), limits);
+    }
+
+    /// <summary>作者が一部だけを推奨したとき、推奨の無い項目は設定の制限のまま。</summary>
+    [Fact]
+    public async Task Container_WhenOnlyMemoryRecommended_KeepsOtherLimits()
+    {
+        // Arrange
+        var recommendation = new ActionResourceRecommendation(MemoryMiB: 128);
+
+        // Act
+        var limits = await RunContainerAsync(ConfiguredSandbox(), recommendation);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(0.5, 128, TimeSpan.FromSeconds(30)), limits);
+    }
+
+    /// <summary>作者の宣言が無ければ、設定の無い項目を含めて開始の制限は変わらない。</summary>
+    [Fact]
+    public async Task Container_WhenNoRecommendation_KeepsUnsetLimits()
+    {
+        // Arrange
+        var sandbox = new SandboxOptions { ContainerProvider = "docker" };
+
+        // Act
+        var limits = await RunContainerAsync(sandbox, recommendation: null);
+
+        // Assert
+        Assert.Equal(new SandboxLimits(null, null, null), limits);
+    }
+
+    /// <summary>メモリと CPU の制限が無いときは推奨値を渡し、コード絶対天井は超えない。</summary>
+    [Theory]
+    [InlineData(2.0, 1024, 2.0, 1024)]
+    [InlineData(1000.0, int.MaxValue, 8.0, 8192)]
+    [InlineData(double.PositiveInfinity, 1024, 8.0, 1024)]
+    public async Task Container_WhenNoCpuAndMemoryLimits_CapsRecommendationAtCodeCeiling(
+        double cpu, int memoryMiB, double expectedCpu, int expectedMemoryMiB)
+    {
+        // Arrange
+        var sandbox = new SandboxOptions { ContainerProvider = "docker" };
+
+        // Act
+        var limits = await RunContainerAsync(sandbox, new ActionResourceRecommendation(cpu, memoryMiB));
+
+        // Assert
+        Assert.Equal(new SandboxLimits(expectedCpu, expectedMemoryMiB, null), limits);
+    }
+
+    /// <summary>タイムアウトの設定が無いとき、推奨値は Docker 既定秒（60 秒）までしか効かない。</summary>
+    [Theory]
+    [InlineData(20, 20)]
+    [InlineData(600, 60)]
+    public async Task Container_WhenNoTimeoutConfigured_CapsRecommendationAtDockerDefault(int recommended, int expected)
+    {
+        // Arrange
+        var sandbox = new SandboxOptions { ContainerProvider = "docker" };
+
+        // Act
+        var limits = await RunContainerAsync(sandbox, new ActionResourceRecommendation(TimeoutSeconds: recommended));
+
+        // Assert
+        Assert.Equal(TimeSpan.FromSeconds(expected), limits.Timeout);
+    }
+
     /// <summary>要求のテナント ID が UUID として読めなければ、ランタイムを呼ばずに失敗の結果を返す。</summary>
     [Fact]
     public async Task Container_WhenTenantIdInvalid_ReturnsFailureWithoutRunning()
@@ -264,6 +387,20 @@ public sealed class SandboxActionBackendTests
             MemoryLimitMiB = 256,
             TimeoutSeconds = 30,
         };
+
+    /// <summary>推奨値を宣言した Action を Container で 1 回動かし、ランタイムへ渡った制限を返す。</summary>
+    private static async Task<SandboxLimits> RunContainerAsync(
+        SandboxOptions sandbox,
+        ActionResourceRecommendation? recommendation,
+        FixedTenantLimitResolver? tenantLimits = null)
+    {
+        var runtime = new RecordingSandboxRuntime("docker");
+        var sut = new ContainerActionBackend([runtime], CreateOptions(sandbox), tenantLimits ?? new FixedTenantLimitResolver());
+        await sut.ExecuteAsync(
+            CreateInvocation() with { Registration = RecommendedResources.CreateRegistration(recommendation) },
+            CancellationToken.None);
+        return runtime.LastLimits!;
+    }
 
     private static IOptions<ExecutionPolicyOptions> CreateOptions(SandboxOptions sandbox) =>
         Options.Create(new ExecutionPolicyOptions { Sandbox = sandbox });

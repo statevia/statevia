@@ -6,11 +6,18 @@ namespace Statevia.Service.Api.Application.Actions.Execution;
 /// <remarks>
 /// 進行中件数はこの呼び出し側プロセスのメモリだけである。ホスト側の排他が環境変数の境界になる。
 /// 空きが無いときは期限またはキャンセルまで待ち、待てなければ <c>ActionHostBusy</c> を返す。
+/// 期限切れで戻った宛先では、取り消しに応じない Action がまだ動いていることがある。空いている宛先が複数あれば、期限切れになっていない宛先を先に選ぶ。
 /// </remarks>
 internal sealed class ActionHostEndpointPool : IDisposable
 {
+    private const int NoIdleEndpoint = -1;
+
     private readonly IActionHostCall[] _calls;
     private readonly int[] _inFlight;
+
+    /// <summary>宛先ごとの、期限切れになった順番。期限切れでなければ 0。</summary>
+    private readonly long[] _timedOutOrder;
+    private long _timedOutCount;
     private readonly object _gate = new();
     private TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
@@ -22,6 +29,7 @@ internal sealed class ActionHostEndpointPool : IDisposable
         ArgumentNullException.ThrowIfNull(calls);
         _calls = calls.ToArray();
         _inFlight = new int[_calls.Length];
+        _timedOutOrder = new long[_calls.Length];
     }
 
     /// <summary>進行中 0 の宛先を優先して実行する。</summary>
@@ -51,7 +59,9 @@ internal sealed class ActionHostEndpointPool : IDisposable
 
         try
         {
-            return await _calls[index].ExecuteAsync(request, cancellationToken).ConfigureAwait(false);
+            var result = await _calls[index].ExecuteAsync(request, cancellationToken).ConfigureAwait(false);
+            RecordOutcome(index, result.ErrorCode);
+            return result;
         }
         finally
         {
@@ -85,19 +95,35 @@ internal sealed class ActionHostEndpointPool : IDisposable
             Task wait;
             lock (_gate)
             {
-                for (var index = 0; index < _inFlight.Length; index++)
+                var idle = Enumerable.Range(0, _inFlight.Length)
+                    .Where(index => _inFlight[index] == 0)
+                    .DefaultIfEmpty(NoIdleEndpoint)
+                    .MinBy(index => index == NoIdleEndpoint ? 0 : _timedOutOrder[index]);
+                if (idle != NoIdleEndpoint)
                 {
-                    if (_inFlight[index] == 0)
-                    {
-                        _inFlight[index] = 1;
-                        return index;
-                    }
+                    _inFlight[idle] = 1;
+                    return idle;
                 }
 
                 wait = _released.Task;
             }
 
             await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>期限切れの宛先を後回しにする。期限切れが新しいほど後になり、ほかの結果が返れば元の順に戻る。</summary>
+    /// <remarks>取り消しと通信の失敗は、宛先が空いたことを示さないので順番を変えない。</remarks>
+    private void RecordOutcome(int index, string? errorCode)
+    {
+        lock (_gate)
+        {
+            _timedOutOrder[index] = errorCode switch
+            {
+                ActionExecutionErrorCodes.DeadlineExceeded => ++_timedOutCount,
+                "Cancelled" or ActionExecutionErrorCodes.ActionHostUnavailable or "ActionHostRpcFailed" => _timedOutOrder[index],
+                _ => 0,
+            };
         }
     }
 

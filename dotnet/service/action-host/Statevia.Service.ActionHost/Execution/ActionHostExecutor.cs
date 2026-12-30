@@ -81,7 +81,7 @@ internal sealed class ActionHostExecutor
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Failure("Cancelled", "Action execution was cancelled or timed out.");
+            return CancelledOrTimedOut(request.Deadline, cancellationToken);
         }
 
         if (IsStopped)
@@ -96,7 +96,7 @@ internal sealed class ActionHostExecutor
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Failure("Cancelled", "Action execution was cancelled or timed out.");
+            return CancelledOrTimedOut(request.Deadline, cancellationToken);
         }
         finally
         {
@@ -182,7 +182,7 @@ internal sealed class ActionHostExecutor
         }
         catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
         {
-            return Failure("Cancelled", "Action execution was cancelled or timed out.");
+            return CancelledOrTimedOut(request.Deadline, cancellationToken);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NotSupportedException)
         {
@@ -253,6 +253,13 @@ internal sealed class ActionHostExecutor
 
         return JsonSerializer.SerializeToElement(output);
     }
+
+    /// <summary>中断の原因が期限なら時間切れ、それ以外なら取り消しの結果を返す。</summary>
+    /// <remarks>gRPC の期限でも呼び出し側のトークンが取り消されるので、トークンだけでなく期限も見る。</remarks>
+    private static ActionExecutionResult CancelledOrTimedOut(DateTimeOffset? deadline, CancellationToken callerToken) =>
+        deadline is { } value && (!callerToken.IsCancellationRequested || value <= DateTimeOffset.UtcNow)
+            ? Failure(ActionExecutionErrorCodes.DeadlineExceeded, "Action execution deadline has passed.")
+            : Failure("Cancelled", "Action execution was cancelled.");
 
     private static ActionExecutionResult EnvironmentRestoreFailure() =>
         Failure(EnvironmentRestoreFailedCode, EnvironmentRestoreFailedMessage);

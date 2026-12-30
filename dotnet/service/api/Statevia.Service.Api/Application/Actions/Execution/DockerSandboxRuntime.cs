@@ -24,6 +24,7 @@ internal sealed class DockerSandboxRuntime(
     ISandboxTenantKeyLookup tenantKeys,
     ILogger<DockerSandboxRuntime> logger) : IActionSandboxRuntime
 {
+    private const string CancelledCode = "Cancelled";
     private const string SandboxRuntimeUnavailableCode = "SandboxRuntimeUnavailable";
     private const string SandboxTenantModulesUnavailableCode = "SandboxTenantModulesUnavailable";
     private const string TenantModulesUnavailableMessage = "Tenant modules directory is unavailable.";
@@ -109,16 +110,23 @@ internal sealed class DockerSandboxRuntime(
                 timeoutCts.Token).ConfigureAwait(false);
 
             DockerSandboxRuntimeLog.ContainerStarted(logger, started.ContainerId);
-            return await ExecuteWithStartupRetryAsync(started.BaseUrl, request, timeoutCts.Token)
+            var result = await ExecuteWithStartupRetryAsync(started.BaseUrl, request, timeoutCts.Token)
                 .ConfigureAwait(false);
+
+            // gRPC の呼び出しは、打ち切りを例外ではなく Cancelled の結果で返す。
+            return result.ErrorCode == CancelledCode
+                && timeoutCts.IsCancellationRequested
+                && !cancellationToken.IsCancellationRequested
+                    ? TimedOut()
+                    : result;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Failure(ActionExecutionErrorCodes.SandboxTimeout, "Docker sandbox execution timed out.");
+            return TimedOut();
         }
         catch (OperationCanceledException)
         {
-            return Failure("Cancelled", "Docker sandbox execution was cancelled.");
+            return Failure(CancelledCode, "Docker sandbox execution was cancelled.");
         }
 #pragma warning disable CA1031 // サンドボックス障害はホストを落とさず Failed に正規化する
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -194,6 +202,9 @@ internal sealed class DockerSandboxRuntime(
     }
 
     private readonly record struct TenantModulesMount(string? HostPath, ActionExecutionResult? RejectedResult);
+
+    private static ActionExecutionResult TimedOut() =>
+        Failure(ActionExecutionErrorCodes.SandboxTimeout, "Docker sandbox execution timed out.");
 
     private static bool IsValidDefaultTimeoutSeconds(int configuredSeconds) =>
         configuredSeconds is >= DockerSandboxOptions.MinDefaultTimeoutSeconds

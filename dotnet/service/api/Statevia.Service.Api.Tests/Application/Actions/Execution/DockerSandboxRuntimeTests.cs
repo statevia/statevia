@@ -138,6 +138,51 @@ public sealed class DockerSandboxRuntimeTests
         Assert.Equal(1, docker.StopCount);
     }
 
+    /// <summary>gRPC の呼び出しと同じく、打ち切りを例外ではなく Cancelled の結果で返されても SandboxTimeout とする。</summary>
+    [Fact]
+    public async Task RunAsync_WhenHostReportsCancelledOnTimeout_ReturnsSandboxTimeout()
+    {
+        // Arrange
+        var host = new FakeEphemeralActionHostExecutor
+        {
+            Delay = TimeSpan.FromSeconds(30),
+            ReportsCancellationAsResult = true,
+        };
+        var sut = CreateSut(new FakeDockerContainerClient(), host, CreateDockerOptions());
+
+        // Act
+        var result = await sut.RunAsync(
+            CreateRequest(),
+            new SandboxLimits(null, null, TimeSpan.FromMilliseconds(50)),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal((false, "SandboxTimeout"), (result.Success, result.ErrorCode));
+    }
+
+    /// <summary>打ち切りの前に呼び出し元が取り消したときは、Cancelled の結果を SandboxTimeout にしない。</summary>
+    [Fact]
+    public async Task RunAsync_WhenHostReportsCancelledOnCallerCancel_ReturnsCancelled()
+    {
+        // Arrange
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var host = new FakeEphemeralActionHostExecutor
+        {
+            Delay = TimeSpan.FromSeconds(30),
+            ReportsCancellationAsResult = true,
+        };
+        var sut = CreateSut(new FakeDockerContainerClient(), host, CreateDockerOptions());
+
+        // Act
+        var result = await sut.RunAsync(
+            CreateRequest(),
+            new SandboxLimits(null, null, TimeSpan.FromSeconds(60)),
+            cts.Token);
+
+        // Assert
+        Assert.Equal((false, "Cancelled"), (result.Success, result.ErrorCode));
+    }
+
     /// <summary>呼び出し元キャンセルは Cancelled を返す。</summary>
     [Fact]
     public async Task RunAsync_WhenCancelled_ReturnsCancelled()
@@ -552,6 +597,9 @@ public sealed class DockerSandboxRuntimeTests
 
         public TimeSpan Delay { get; init; }
 
+        /// <summary>取り消されたとき、例外ではなく Cancelled の結果を返すか。実際の gRPC 呼び出しと同じ動き。</summary>
+        public bool ReportsCancellationAsResult { get; init; }
+
         public string? LastBaseUrl { get; private set; }
 
         public async Task<ActionExecutionResult> ExecuteAsync(
@@ -563,7 +611,14 @@ public sealed class DockerSandboxRuntimeTests
             CallCount++;
             if (Delay > TimeSpan.Zero)
             {
-                await Task.Delay(Delay, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(Delay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ReportsCancellationAsResult)
+                {
+                    return new ActionExecutionResult { Success = false, ErrorCode = "Cancelled" };
+                }
             }
 
             if (Results is { Count: > 0 })

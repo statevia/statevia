@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.10 |
+| Version | 1.11 |
 | 更新日 | 2026-12-30 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
@@ -11,6 +11,8 @@
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.11（2026-12-30）**: `module.yaml` の `resources` を、Container の制限と OutOfProcess の期限に使うようにした（§4.4）。
 
 **Version 1.10（2026-12-30）**: 起動時に default テナントが Active でないときは、リモート Source を読まず、ほかのテナントの所有にしない（§2）。
 
@@ -86,7 +88,7 @@ Policy が返しうるモード（実装状況はバージョンにより異な�
 | モード | 概要 |
 | --- | --- |
 | InProcess | Service API プロセス内 ALC |
-| OutOfProcess | Action Host（gRPC）。`Statevia:ActionHost:BaseUrl` 必須。実行要求に Deadline があるときだけ gRPC deadline を付ける。無いときは CancellationToken のみ |
+| OutOfProcess | Action Host（gRPC）。`Statevia:ActionHost:BaseUrl` 必須。作者が `timeoutSeconds` を推奨しているときだけ期限を付ける（§4.4）。無いときは CancellationToken のみ |
 | Container | `ContainerProvider=docker` 時、短命 Action Host コンテナ（gRPC）。`Sandbox:Docker:Image` 等。未構成は `SandboxRuntimeNotConfigured` / `SandboxRuntimeUnavailable`。`ModulesHostPath` があるときは実行テナントのディレクトリだけを読み取り専用でマウントし、解決できないときは `SandboxTenantModulesUnavailable`。渡す環境変数は `ASPNETCORE_URLS` と `STATEVIA_MODULES_PATH` だけである |
 | Wasm | ランタイム未実装（正式リリース対象外）。未構成は `SandboxRuntimeNotConfigured` |
 | Remote | 未登録時は UnsupportedExecutionMode |
@@ -179,6 +181,31 @@ Service API・Worker・Scheduler は、次のどれかに当たると起動し�
   - Service API の起動直後、上書きを初めて読み終えるまでは、上書きの無いテナントと同じ既定で比べる（上の「反映」のとおり）。既定より上げてあるテナントは、そのあいだ既定の件数で拒否されることがある。応答の `limit` が上書きの値ではなく既定の値なら、時間を置いてやり直せば通る。通常は 1 秒に満たないが、初めての読み込みに失敗すると、次の読み直しまでの 30 秒あまり続く。
   - 件数の確認と保存のあいだはロックしない。同時に走った作成では、実効値を少し超えて保存されることがある。
   - 既定は上書きの無いテナントにも効く。既定より多く持たせるテナントには、先に `limit set` で上書きを書く（コード絶対天井とデプロイ天井まで）。
+
+## 4.4 作者が推奨するリソース
+
+Module の作者は、`module.yaml` の `execution.resources` に `cpu`・`memoryMiB`・`timeoutSeconds` を推奨値として書ける（[module-zip-layout.md §1](module-zip-layout.md)）。推奨値で制限が広がることはない。実行モードも変わらない。
+
+| 実行モード | `cpu`・`memoryMiB` | `timeoutSeconds` |
+| --- | --- | --- |
+| InProcess | 使わない | 使わない |
+| OutOfProcess | 使わない（Action Host のプロセスを複数の Action で共有するため） | 実行の期限にする |
+| Container | 開始の制限に使う | 打ち切りに使う |
+
+**Container** は、推奨値をコードの下限（64 MiB、0.25、10 秒）まで引き上げ、次に [§4.3](#43-テナント上限ソフトリミット) の順で決めた制限まで下げる。
+
+- 推奨値の無い項目は、§4.3 で決めた制限のままである。
+- メモリと CPU に制限が無いときは、コード絶対天井（8192 MiB、8.0）まで下げる。Docker は、ホストのコア数を超える CPU の指定を拒否する。コア数が 8 より少ないホストでは `Sandbox:CpuLimit` を設定する。
+- タイムアウトは、上書きも `Sandbox:TimeoutSeconds` も無ければ `Sandbox:Docker:DefaultTimeoutSeconds` を制限にする。それより長く動かすには、運用者が `Sandbox:TimeoutSeconds` かテナントの上書きを上げる。
+- 打ち切られた Action は `action.timeout` でノードが失敗する。コンテナの起動にかかる時間も打ち切りまでの時間に含む。
+- 停滞点検の閾値には、推奨値を使わない。
+
+**OutOfProcess** は、`timeoutSeconds` を Action Host へ送る時点からの期限にする。
+
+- 3600 秒を超える値は 3600 秒にする。`timeoutSeconds` を書かなければ、期限は付かない。
+- 期限には、空いている Action Host を待つ時間も含む。呼び出し側で空きを待っているあいだに期限が来ると `action.host.busy`、送った後に期限が来ると `action.timeout` でノードが失敗する。送った先で前の Action の終わりを待っていて、まだ始まっていないときも `action.timeout` になる。
+- 期限が来ると Action の CancellationToken を取り消す。取り消しに応じない Action は、ノードが失敗した後も Action Host の中で動き続け、終わるまで、同じ Action Host へ送られた次の Action を待たせる。呼び出し側は、期限切れになった Action Host を後回しにし、ほかに空きがあればそちらへ送る。空きが無ければ塞がった Action Host にも送るので、`timeoutSeconds` の無い Action はそこで待ち続けることがある。終わらない Action があるときは、その Action Host を再起動する。
+- テナント上限の `sandbox.timeoutSeconds` は、OutOfProcess には使わない。
 
 ## 5. MUST / SHOULD
 
