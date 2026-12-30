@@ -473,6 +473,7 @@ public sealed class DefinitionCompilerServiceTests
                 ActionId = "tenant.only.action",
                 ModuleId = "test.module",
                 Version = "1.0.0",
+                Source = ActionSourceKind.Filesystem,
                 Visibility = ActionVisibility.Tenant,
                 OwnerTenantId = "22222222-2222-2222-2222-222222222222",
             },

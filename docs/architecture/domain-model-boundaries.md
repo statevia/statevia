@@ -3,9 +3,11 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 1.5 |
-| 更新日 | 2026-12-30 |
+| Version | 1.6 |
+| 更新日 | 2026-12-31 |
 | 関連 | [overview.md](overview.md), [data-integration.md](../specifications/data-integration.md) |
+
+**Version 1.6（2026-12-31）**: 組み込み Action を実行モードの下限の対象外にしたことを反映した（§5.2）。
 
 **Version 1.5（2026-12-30）**: ModuleHost が `module.yaml` から登録することを反映した。
 
@@ -168,7 +170,7 @@ Engine は `IStateExecutor` のみを知る。Action の解決・テナント可
 
 ### 5.2 階層 Execution Policy（緩和不可合成）
 
-`IExecutionPolicyProvider` が scope 別の `ExecutionPolicy`（`MinimumMode`）を返し、base（`ConfigurableExecutionPolicy` の TrustLevel×Env 結果）へ `Strictness.Max` で重ねる。**どの階層も base 下限を緩和できない**。現状実装は Tenant scope（appsettings `Statevia:ExecutionPolicy:Tenants`）のみで、Org/Project scope は将来拡張。
+`IExecutionPolicyProvider` が scope 別の `ExecutionPolicy`（`MinimumMode`）を返し、base（`ConfigurableExecutionPolicy` の TrustLevel×Env 結果）へ `Strictness.Max` で重ねる。**どの階層も base 下限を緩和できない**。下限は Module の Action だけに掛かり、組み込み Action は常に InProcess で動く。現状実装は Tenant scope（appsettings `Statevia:ExecutionPolicy:Tenants`）のみで、Org/Project scope は将来拡張。
 
 ### 5.3 Module 供給パイプライン（Source → Materialize → Host → Catalog）
 

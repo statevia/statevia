@@ -163,6 +163,7 @@ public sealed class InMemoryActionCatalogTests
             ActionId = "tenant.action",
             ModuleId = "test.module",
             Version = "1.0.0",
+            Source = ActionSourceKind.Filesystem,
             Visibility = ActionVisibility.Tenant,
             OwnerTenantId = null,
         };

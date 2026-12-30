@@ -190,6 +190,40 @@ public sealed class ConfigurableExecutionPolicyTests
         Assert.Equal(ActionExecutionMode.OutOfProcess, mode);
     }
 
+    /// <summary>組み込み Action は階層ポリシーの下限の対象外で、InProcess のままになる。</summary>
+    [Theory]
+    [InlineData(ActionExecutionMode.OutOfProcess)]
+    [InlineData(ActionExecutionMode.Container)]
+    public void Resolve_WhenBuiltinActionHasScopedFloor_ReturnsInProcess(ActionExecutionMode minimumMode)
+    {
+        // Arrange
+        var sut = CreateSut(policyProviders: [new StubPolicyProvider(minimumMode)]);
+        var descriptor = CreateDescriptor(ActionTrustLevel.Trusted) with { Source = ActionSourceKind.Builtin };
+        var context = new ActionExecutionContext("tenant", "Production", null);
+
+        // Act
+        var mode = sut.Resolve(context, descriptor);
+
+        // Assert
+        Assert.Equal(ActionExecutionMode.InProcess, mode);
+    }
+
+    /// <summary>Trusted でも Module の Action には階層ポリシーの下限が掛かる。</summary>
+    [Fact]
+    public void Resolve_WhenTrustedModuleActionHasScopedFloor_RaisesMode()
+    {
+        // Arrange
+        var sut = CreateSut(policyProviders: [new StubPolicyProvider(ActionExecutionMode.Container)]);
+        var descriptor = CreateDescriptor(ActionTrustLevel.Trusted);
+        var context = new ActionExecutionContext("tenant", "Production", null);
+
+        // Act
+        var mode = sut.Resolve(context, descriptor);
+
+        // Assert
+        Assert.Equal(ActionExecutionMode.Container, mode);
+    }
+
     /// <summary>AllowedModes は階層ポリシーで引き上がった実効下限を下回れない。</summary>
     [Fact]
     public void Resolve_WhenAllowedModesConflictWithScopedFloor_PrefersScopedFloor()

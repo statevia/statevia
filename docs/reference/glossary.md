@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.25 |
-| 更新日 | 2026-12-30 |
+| Version | 1.26 |
+| 更新日 | 2026-12-31 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -114,7 +114,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | TrustLevel | — | 署名と検証結果から決まる Module の信頼レベル | `TrustLevel` | — |
 | Execution Mode | — | Action をどの隔離レベルで動かすかの契約（InProcess / OutOfProcess / Container 等） | `ActionExecutionMode` | 実装は Backend と呼ぶ |
 | Backend | — | Execution Mode を満たす具体的な実装。1 つの Mode に複数あり得る | `IActionExecutionBackend` | — |
-| Policy | — | TrustLevel・環境・テナント下限から Execution Mode を決める規則。下限は緩められない | `IActionExecutionPolicy`、`IExecutionPolicyProvider` | — |
+| Policy | — | TrustLevel・環境・テナント下限から Execution Mode を決める規則。下限は緩められない。下限は Module の Action に掛かり、組み込み Action は常に InProcess で動く | `IActionExecutionPolicy`、`IExecutionPolicyProvider` | — |
 | Action Host | — | OutOfProcess で Action を動かす gRPC のプロセス | `dotnet/service/action-host` | — |
 
 詳細は [actions.md](../concepts/actions.md) と [specifications/actions/](../specifications/actions/)。
