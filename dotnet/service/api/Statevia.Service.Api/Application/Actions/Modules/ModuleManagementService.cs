@@ -10,6 +10,7 @@ namespace Statevia.Service.Api.Application.Actions.Modules;
 /// <remarks>
 /// reload / 一覧はリクエストのテナント文脈にスコープする。
 /// <see cref="ModuleHostOptions.OwnerTenantId"/> が設定されている場合のみ、固定 owner を優先する（レガシー）。
+/// リモートの取得元（OCI / S3 / Git）は全体で共有するので、default テナントの reload だけが discover する。
 /// </remarks>
 internal sealed class ModuleManagementService : IModuleManagementService
 {
@@ -43,13 +44,16 @@ internal sealed class ModuleManagementService : IModuleManagementService
     public async Task ReloadAsync(CancellationToken cancellationToken)
     {
         var (ownerTenantId, tenantKey) = await ResolveReloadTargetAsync(cancellationToken).ConfigureAwait(false);
+
+        // 別のテナントが discover すると、共有のリモート Module の所有テナントと記録が、そのテナントのものに置き換わる。
+        var discoverRemote = string.Equals(tenantKey, TenantRequestHeaders.DefaultTenantId, StringComparison.Ordinal);
         await _moduleHost
             .LoadAsync(
                 ownerTenantId,
                 cancellationToken,
                 filesystemTenantKey: tenantKey,
                 discoverFilesystem: true,
-                discoverRemote: true)
+                discoverRemote: discoverRemote)
             .ConfigureAwait(false);
     }
 

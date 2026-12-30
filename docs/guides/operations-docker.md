@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.24 |
+| Version | 1.25 |
 | 更新日 | 2026-12-30 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.25（2026-12-30）**: リモートの取得元の Module を reload で読み直すのは、`default` テナントで呼んだときだけであることを書いた。
 
 **Version 1.24（2026-12-30）**: Module に `module.yaml` が必須になった。置き換えた Module は再起動で反映する。
 
@@ -291,6 +293,6 @@ CI ではスコープ `modules.reload` の API キーを `--api-key` または `
 ### 運用確認
 
 - `GET /v1/admin/modules`（テナント管理者 JWT または `modules.read`）で **自テナント**の load 状態一覧。テナント管理者は Studio の `/admin/modules`（「アクションモジュール」）でも同じ一覧を見られる。画面は reload しない。
-- `POST /internal/modules/reload`（テナント管理者 JWT または `modules.reload`）で **自テナント**の再 scan / load。
+- `POST /internal/modules/reload`（テナント管理者 JWT または `modules.reload`）で **自テナント**の再 scan / load。リモートの取得元（OCI・S3・Git）は全体で共有するので、`default` テナントで呼んだときだけ読み直す。取得元が復旧したあとの反映は、`default` テナントの reload か再起動で行う。
 
 詳細は `docs/architecture/repository-layout.md` と `docs/specifications/actions/module-zip-layout.md` を参照。
