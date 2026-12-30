@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.25 |
+| Version | 1.26 |
 | 更新日 | 2026-12-30 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.26（2026-12-30）**: リモートの取得元からの Module の取得に、1 件ごとの期限（5 分）が付いたことを書いた。
 
 **Version 1.25（2026-12-30）**: リモートの取得元の Module を reload で読み直すのは、`default` テナントで呼んだときだけであることを書いた。
 
@@ -294,5 +296,8 @@ CI ではスコープ `modules.reload` の API キーを `--api-key` または `
 
 - `GET /v1/admin/modules`（テナント管理者 JWT または `modules.read`）で **自テナント**の load 状態一覧。テナント管理者は Studio の `/admin/modules`（「アクションモジュール」）でも同じ一覧を見られる。画面は reload しない。
 - `POST /internal/modules/reload`（テナント管理者 JWT または `modules.reload`）で **自テナント**の再 scan / load。リモートの取得元（OCI・S3・Git）は全体で共有するので、`default` テナントで呼んだときだけ読み直す。取得元が復旧したあとの反映は、`default` テナントの reload か再起動で行う。
+- リモートの取得元からの取得は、`Artifacts` の 1 件ごとに 5 分で打ち切る（変更はできない）。打ち切った Module は登録せず、残りの Module の取得を続ける。どれを打ち切ったかは、`Failed to materialize` で始まる Error のログの `TimeoutException` で確かめる。メッセージに `deadline` があれば 5 分の期限、`client's own timeout` があれば取得元のクライアント自身の期限（Git は 1 リクエスト 100 秒）で打ち切られている。
+- 取得は 1 件ずつ順に行う。止まる取得元が複数あると、起動と reload は最長で「件数 × 5 分」かかる。
+- reload の応答を待たずに呼び出し側が切断すると、reload 全体が止まり、取得済みの Module も登録しない。CLI の `module install` は 100 秒で切断するので、取得に時間がかかるときは、応答を長く待てるクライアントで `POST /internal/modules/reload` を呼ぶか、再起動する。
 
 詳細は `docs/architecture/repository-layout.md` と `docs/specifications/actions/module-zip-layout.md` を参照。
