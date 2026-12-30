@@ -20,6 +20,7 @@ internal sealed class FilesystemModuleDiscoverer
     /// <returns>発見済み module 一覧。直下のテナントディレクトリ自体は含まない。</returns>
     /// <remarks>
     /// 配置は <c>{modulesRoot}/{tenantKey}/{moduleDirectoryName}/</c>。子ディレクトリのさらに下は見ない。
+    /// 順番はディレクトリ名の昇順（序数比較）で、Service API と同じである。
     /// </remarks>
     public IReadOnlyList<DiscoveredModule> Discover(string modulesRoot, CancellationToken cancellationToken)
     {
@@ -33,10 +34,11 @@ internal sealed class FilesystemModuleDiscoverer
         }
 
         return Directory.EnumerateDirectories(Path.GetFullPath(modulesRoot))
+            .Order(StringComparer.Ordinal)
             .SelectMany(tenantDirectory =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return Directory.EnumerateDirectories(tenantDirectory);
+                return Directory.EnumerateDirectories(tenantDirectory).Order(StringComparer.Ordinal);
             })
             .Select(moduleDirectory => new DiscoveredModule(Path.GetFileName(moduleDirectory), moduleDirectory))
             .ToList();

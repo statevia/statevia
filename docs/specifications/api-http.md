@@ -28,6 +28,8 @@
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
 
+**Version 1.64（2026-12-30）**: `GET /v1/admin/modules` の `sha256` を、起動口の DLL の SHA-256 から、Module の全ファイルのパスと SHA-256 から計算した値に変えた。応答の形は変わらない。
+
 **Version 1.63（2026-12-29）**: Builtin `workflow.invoke` の子の開始も、親の実行の開始者の実行リソース許可で判定する（§1.1）。HTTP の要求と応答の形は変わらない。
 
 **Version 1.62（2026-12-27）**: 定義 YAML の `output` のパスが `$.vars` の下で 58 段を超えるときは **422** を返す。実行時に深くなりすぎた値は、実行グラフの `failure.code` が `execution.value.too_deep` のノードとして返す（[execution-graph.md §4.2](execution/execution-graph.md#42-値の深さの上限)）。

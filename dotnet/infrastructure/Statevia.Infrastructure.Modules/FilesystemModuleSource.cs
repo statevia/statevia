@@ -5,6 +5,7 @@ namespace Statevia.Infrastructure.Modules;
 /// <para>正本レイアウト: <c>{modulesRoot}/{tenantKey}/{moduleName}/</c>。</para>
 /// <para>
 /// テナントディレクトリの直下のディレクトリをすべて返す。<c>module.yaml</c> があるかは ModuleHost が確かめる。
+/// 順番はディレクトリ名の昇順（序数比較）とする。同じ Module ID が複数あるときにどれを登録するかを、OS の列挙の順番に左右させない。
 /// </para>
 /// <para>
 /// <see cref="ModuleDiscoveryContext.TenantKey"/> は必須。未設定時は空を返し discover しない。
@@ -57,6 +58,7 @@ internal sealed class FilesystemModuleSource : IModuleSource
         var tenantDirectory = Path.GetFullPath(Path.Combine(modulesRoot, tenantKey));
         IReadOnlyList<DiscoveredModule> discovered = Directory.Exists(tenantDirectory)
             ? Directory.EnumerateDirectories(tenantDirectory)
+                .Order(StringComparer.Ordinal)
                 .Select(moduleDirectory => new DiscoveredModule(
                     Path.GetFileName(moduleDirectory),
                     moduleDirectory,

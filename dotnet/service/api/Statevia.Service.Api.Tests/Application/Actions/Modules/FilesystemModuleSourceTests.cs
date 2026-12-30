@@ -83,6 +83,24 @@ public sealed class FilesystemModuleSourceTests
         Assert.Empty(discovered);
     }
 
+    /// <summary>Module ディレクトリを、作った順ではなく名前の昇順で返す。</summary>
+    [Fact]
+    public async Task DiscoverAsync_WhenMultipleModules_ReturnsInDirectoryNameOrder()
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        string[] createdOrder = ["module-c", "module-a", "module-d", "module-b"];
+        Array.ForEach(createdOrder, name => Directory.CreateDirectory(Path.Combine(modulesRoot, "default", name)));
+        var source = CreateSource(modulesRoot);
+        ModuleDiscoveryContext.TenantKey = "default";
+
+        // Act
+        var discovered = await source.DiscoverAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["module-a", "module-b", "module-c", "module-d"], discovered.Select(module => module.ModuleDirectoryName));
+    }
+
     /// <summary>TenantKey 未設定時は discover しない。</summary>
     [Fact]
     public async Task DiscoverAsync_WhenTenantKeyUnset_ReturnsEmpty()
