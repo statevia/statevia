@@ -397,7 +397,7 @@ public sealed class CliCommandTests : IDisposable
         try
         {
             exitCode = await ModuleInstallCommand.ReloadModulesAsync(
-                $"http://127.0.0.1:{port}",
+                new Uri($"http://127.0.0.1:{port}"),
                 "test-api-key",
                 "default",
                 TimeSpan.FromMilliseconds(200));
@@ -414,9 +414,41 @@ public sealed class CliCommandTests : IDisposable
         Assert.Contains("retry reload or use --skip-reload.", stderr, StringComparison.Ordinal);
     }
 
-    /// <summary>reload は不正 api-base で失敗する。</summary>
+    /// <summary>reload に使う api-base が不正なら、展開せずに正しい形を案内して 1 を返す。</summary>
+    /// <param name="apiBase">不正な api-base。</param>
+    [Theory]
+    [InlineData("not-a-valid-uri")]
+    [InlineData("localhost:8080")]
+    public async Task ModuleInstall_InvalidApiBase_FailsBeforeInstall(string apiBase)
+    {
+        // Arrange
+        var modulesRoot = CreateTempDirectory();
+        var zipPath = Path.Combine(CreateTempDirectory(), "test.module.zip");
+        CreateModuleZip(zipPath);
+
+        // Act
+        var (exitCode, _, stderr) = await CliCommandTestSupport.RunAsync(
+            "module",
+            "install",
+            zipPath,
+            "--modules-path",
+            modulesRoot,
+            "--tenant",
+            "default",
+            "--api-base",
+            apiBase,
+            "--api-key",
+            "test-api-key");
+
+        // Assert
+        Assert.Equal(1, exitCode);
+        Assert.Contains(CliApiBaseUrl.FormatHint, stderr, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(modulesRoot));
+    }
+
+    /// <summary>--skip-reload のときは api-base を使わないので、不正な値でも展開して成功する。</summary>
     [Fact]
-    public async Task ModuleInstall_InvalidApiBase_ReturnsFailure()
+    public async Task ModuleInstall_InvalidApiBaseWithSkipReload_Installs()
     {
         // Arrange
         var modulesRoot = CreateTempDirectory();
@@ -433,13 +465,13 @@ public sealed class CliCommandTests : IDisposable
             "--tenant",
             "default",
             "--api-base",
-            "not-a-valid-uri",
-            "--api-key",
-            "test-api-key",
+            "localhost:8080",
+            "--skip-reload",
         ]);
 
         // Assert
-        Assert.Equal(1, exitCode);
+        Assert.Equal(0, exitCode);
+        Assert.True(File.Exists(Path.Combine(modulesRoot, "default", "test.module", "test.module.dll")));
     }
 
     /// <summary>--token は未知オプションとして拒否する。</summary>

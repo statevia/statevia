@@ -106,9 +106,9 @@ public static class AuthCommand
             return 1;
         }
 
-        if (!Uri.TryCreate(apiBase, UriKind.Absolute, out var apiBaseUri))
+        if (!CliApiBaseUrl.TryParse(apiBase, out var apiBaseUri))
         {
-            await Console.Error.WriteLineAsync("Invalid --api-base URL.").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync(CliApiBaseUrl.InvalidMessage).ConfigureAwait(false);
             return 1;
         }
 
