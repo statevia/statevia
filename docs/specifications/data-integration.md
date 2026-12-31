@@ -22,6 +22,8 @@
 
 ---
 
+**Version 1.20（2026-12-31）**: 期限を過ぎた冪等キーの扱いと、実行の中の Action（`workflow.invoke` と `event.publish`）の重複の抑止を書いた。
+
 **Version 1.19（2026-12-23）**: 実行の Read Model を、実行の状態（実行の記録）とグラフ（投影）に分けて書いた。`executions.status` の値を「投影の値」ではなく「内部の値」と呼ぶ。
 
 **Version 1.18（2026-12-22）**: `execution_cursors` を削除した。
