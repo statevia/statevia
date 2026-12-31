@@ -101,14 +101,16 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
         // 専用 Worker では API 内スキャナを二重起動しない（後勝ちの in-memory で上書き）。
+        const string disabled = "false";
         var workerConfiguration = new ConfigurationBuilder()
             .AddConfiguration(configuration)
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 [$"{RuntimeOptions.SectionName}:EnableInProcessWorker"] = "true",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessDelayWaitScheduler"] = "false",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessOwnershipRecovery"] = "false",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessScheduleDispatcher"] = "false"
+                [$"{RuntimeOptions.SectionName}:EnableInProcessDelayWaitScheduler"] = disabled,
+                [$"{RuntimeOptions.SectionName}:EnableInProcessOwnershipRecovery"] = disabled,
+                [$"{RuntimeOptions.SectionName}:EnableInProcessScheduleDispatcher"] = disabled,
+                [$"{RuntimeOptions.SectionName}:EnableInProcessCommandDedupPurge"] = disabled
             })
             .Build();
         return services.AddStateviaExecutionRuntime(workerConfiguration)
@@ -122,7 +124,7 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Scheduler 専用ホスト向けに DelayWait / OwnershipRecovery / スケジュール Dispatcher と Start 受理を登録する。
+    /// Scheduler 専用ホスト向けに DelayWait / OwnershipRecovery / スケジュール Dispatcher / 期限切れの冪等キーの記録の削除と Start 受理を登録する。
     /// </summary>
     /// <remarks>
     /// <para>製品の <c>ExecutionEngine</c>、Action Host、Module ロード、通知、投影キューは登録しない。</para>
@@ -229,6 +231,8 @@ public static class ServiceCollectionExtensions
             services.AddHostedService<ExecutionOwnershipRecoveryHostedService>();
         if (runtimeOptions.EnableInProcessScheduleDispatcher)
             services.AddHostedService<ExecutionScheduleDispatcherHostedService>();
+        if (runtimeOptions.EnableInProcessCommandDedupPurge)
+            services.AddHostedService<CommandDedupPurgeHostedService>();
         services.AddScoped<IGraphDefinitionService, GraphDefinitionService>();
         services.AddHttpClient();
         services.AddStateviaInfrastructureNotification(configuration);

@@ -814,7 +814,8 @@ public sealed class OptionsValidationTests
             ["Statevia:Runtime:EnableInProcessWorker"] = "false",
             ["Statevia:Runtime:EnableInProcessDelayWaitScheduler"] = "false",
             ["Statevia:Runtime:EnableInProcessOwnershipRecovery"] = "false",
-            ["Statevia:Runtime:EnableInProcessScheduleDispatcher"] = "false"
+            ["Statevia:Runtime:EnableInProcessScheduleDispatcher"] = "false",
+            ["Statevia:Runtime:EnableInProcessCommandDedupPurge"] = "false"
         }));
 
         // Act / Assert
@@ -830,6 +831,9 @@ public sealed class OptionsValidationTests
         Assert.DoesNotContain(
             services,
             d => d.ImplementationType == typeof(ExecutionScheduleDispatcherHostedService));
+        Assert.DoesNotContain(
+            services,
+            d => d.ImplementationType == typeof(CommandDedupPurgeHostedService));
     }
 
     /// <summary>
@@ -878,6 +882,9 @@ public sealed class OptionsValidationTests
         Assert.DoesNotContain(
             services,
             d => d.ImplementationType == typeof(ExecutionScheduleDispatcherHostedService));
+        Assert.DoesNotContain(
+            services,
+            d => d.ImplementationType == typeof(CommandDedupPurgeHostedService));
         Assert.DoesNotContain(
             services,
             d => d.ServiceType == typeof(Statevia.Service.Api.Services.IAuthService));

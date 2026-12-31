@@ -60,6 +60,8 @@ namespace Statevia.Infrastructure.Persistence.Migrations
 
                     b.HasKey("DedupKey");
 
+                    b.HasIndex("ExpiresAt");
+
                     b.HasIndex("IdempotencyKey");
 
                     b.ToTable("command_dedup", (string)null);

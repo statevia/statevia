@@ -17,4 +17,7 @@ public sealed class RuntimeOptions
 
     /// <summary>API 内所有権回復スケジューラーを有効化するか。</summary>
     public bool EnableInProcessOwnershipRecovery { get; set; } = true;
+
+    /// <summary>期限切れの冪等キーの記録（<c>command_dedup</c>）の定期削除を、API 内で有効化するか。</summary>
+    public bool EnableInProcessCommandDedupPurge { get; set; } = true;
 }

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.26 |
-| 更新日 | 2026-12-30 |
+| Version | 1.27 |
+| 更新日 | 2026-12-31 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.27（2026-12-31）**: 期限切れの冪等キーの記録の削除を、Scheduler（分けない構成では Service API）が行うことを書いた。
 
 **Version 1.26（2026-12-30）**: リモートの取得元からの Module の取得に、1 件ごとの期限（5 分）が付いたことを書いた。
 
@@ -73,7 +75,7 @@ docker compose up -d
 
 ## ランタイム分離（任意: Worker / Scheduler）
 
-既定の compose では **Worker / DelayWait Scheduler / Ownership Recovery / 定期実行 Dispatcher は Service API プロセス内**で動作します（`Statevia:Runtime:EnableInProcess*` 既定 `true`。Dispatcher は `EnableInProcessScheduleDispatcher`）。API 内ワーカーで `MaxConcurrency` を 1 より大きくすると、実行負荷が API プロセスに乗ります。
+既定の compose では **Worker / DelayWait Scheduler / Ownership Recovery / 定期実行 Dispatcher / 期限切れの冪等キーの記録の削除は Service API プロセス内**で動作します（`Statevia:Runtime:EnableInProcess*` 既定 `true`。Dispatcher は `EnableInProcessScheduleDispatcher`）。API 内ワーカーで `MaxConcurrency` を 1 より大きくすると、実行負荷が API プロセスに乗ります。
 
 プロセスを分ける場合は、override ファイル `compose/split-runtime.yml` を追加します。これだけで次の両方が同時に効きます。
 
@@ -86,10 +88,10 @@ docker compose -f docker-compose.yml -f compose/split-runtime.yml up -d
 
 | サービス | 役割 |
 | -------- | ---- |
-| scheduler | 期限切れ DelayWait の排他 claim+Resume enqueue、checkpoint 所有 recovery、期限到来スケジュールの claim と Start enqueue。Engine と Action Host は動かさない。実行本体は worker |
+| scheduler | 期限切れ DelayWait の排他 claim+Resume enqueue、checkpoint 所有 recovery、期限到来スケジュールの claim と Start enqueue、期限切れの冪等キーの記録（`command_dedup`）の削除。Engine と Action Host は動かさない。実行本体は worker |
 | worker | `execution_work_items` の claim と Start / Resume / Cancel / recovery 実行 |
 
-分離 overlay は API の `EnableInProcessScheduleDispatcher` も `false` にします。API 内 Dispatcher を true のまま scheduler コンテナを足すと、同じ枠を二重に claim し得ます。専用 scheduler プロセスは当該フラグでは止まらず、DelayWait・OwnershipRecovery・スケジュール発火を常時担当します。外部 Cron から `POST /v1/executions` する運用は残ります。Studio にスケジュール画面はありません。
+分離 overlay は API の `EnableInProcessScheduleDispatcher` も `false` にします。API 内 Dispatcher を true のまま scheduler コンテナを足すと、同じ枠を二重に claim し得ます。専用 scheduler プロセスは当該フラグでは止まらず、DelayWait・OwnershipRecovery・スケジュール発火・期限切れの冪等キーの記録の削除を常時担当します。外部 Cron から `POST /v1/executions` する運用は残ります。Studio にスケジュール画面はありません。
 
 `worker` には `container_name` が無いので、台数は `--scale worker=N` で増やせます。それ以外のサービスは名前を固定し、Compose が付ける末尾のレプリカ番号は付きません。プロセス内スロットと Cancel ループは環境変数です（未設定時は 16 と 1。許容範囲は [environment-variables.md](../reference/environment-variables.md)）。
 
@@ -211,7 +213,7 @@ Worker をホストで動かすときは、いつもの重ね合わせに `--sca
 | `Statevia__ActionHost__BaseUrl` | `http://localhost:5001`。`Endpoints` は付けない。Windows では値が空の環境変数が渡らず、appsettings の `BaseUrl` が残って併記の起動時検証で落ちる |
 | `ASPNETCORE_ENVIRONMENT`（Worker は `DOTNET_ENVIRONMENT` も） | `Development` |
 | `ASPNETCORE_URLS`（Service API のみ） | `http://localhost:8080` |
-| `Statevia__Runtime__EnableInProcess*`（Service API のみ） | 分離構成では 4 つとも `false`。`true` のままだと worker コンテナと二重に実行する |
+| `Statevia__Runtime__EnableInProcess*`（Service API のみ） | 分離構成ではすべて `false`。`true` のままだと worker コンテナと二重に実行する |
 
 注意点:
 

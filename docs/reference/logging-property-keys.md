@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.23 |
+| Version | 1.24 |
 | 更新日 | 2026-12-31 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.24（2026-12-31）**: 期限切れの冪等キーの記録の削除のログを足した。1 回の削除に失敗した（`70601`、Error）、消した（`70602`、Information。キー `Count`）。
 
 **Version 1.23（2026-12-31）**: 集合配送のログに、`event.publish` の再発行で同じ冪等キーの配送を受け付け済みなので何も投入しなかった（`30503`、Information）を足した。
 
@@ -135,6 +137,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | スケジュールループ | `70301`–`70399` | `ExecutionScheduleDispatcherLogMessages` |
 | 実行投影キュー、Engine の通知ハンドラの登録役、投影の追いつき | `70401`–`70499` | `ExecutionProjectionUpdateQueueLogMessages`、`EngineHandlerRegistrationLogMessages`、`ExecutionProjectionCatchUpLogMessages` |
 | テナント上限のスナップショット | `70501`–`70599` | `TenantLimitSnapshotLogMessages` |
+| 期限切れの冪等キーの記録の削除 | `70601`–`70699` | `CommandDedupPurgeLogMessages` |
 
 ## 新規ログの重大度
 

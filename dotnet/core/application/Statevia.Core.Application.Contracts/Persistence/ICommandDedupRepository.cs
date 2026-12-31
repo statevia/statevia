@@ -36,4 +36,17 @@ public interface ICommandDedupRepository
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>追加が終わると完了するタスク。</returns>
     Task SaveAsync(ICoreUnitOfWork uow, CommandDedupRow row, CancellationToken ct);
+
+    /// <summary>期限切れの冪等キーの記録（<c>ExpiresAt</c> が <paramref name="utcNow"/> 以前）を、期限の古い順に <paramref name="limit"/> 件まで消す。</summary>
+    /// <remarks>
+    /// <para>有効な記録は消さない。全テナントの記録が対象で、保持時間を過ぎた記録を定期的に消すために使う。</para>
+    /// <para>複数のプロセスが同時に呼んでもよい。ほかのトランザクションがロック中の記録は、待たずに飛ばす（<c>FOR UPDATE SKIP LOCKED</c>。PostgreSQL 専用）。</para>
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。削除はそのコミットで確定する。</param>
+    /// <param name="utcNow">判定に使う現在時刻（UTC）。</param>
+    /// <param name="limit">1 回に消す件数の上限（1 以上）。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>消した件数。<paramref name="limit"/> と同じなら、まだ残っている可能性がある。</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> が 1 未満。</exception>
+    Task<int> DeleteExpiredAsync(ICoreUnitOfWork uow, DateTime utcNow, int limit, CancellationToken ct);
 }

@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.20 |
+| Version | 1.21 |
 | 更新日 | 2026-12-31 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.21（2026-12-31）**: 期限を過ぎた冪等キーの記録を、定期的に消すようにした。
 
 **Version 1.20（2026-12-31）**: 期限を過ぎた冪等キーの扱いと、実行の中の Action（`workflow.invoke` と `event.publish`）の重複の抑止を書いた。
 
@@ -183,6 +185,7 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 
 - Service API は `X-Idempotency-Key` 単位でコマンドを **`command_dedup` テーブルに保存**し、同一キー＋同一エンドポイントの再送時には**重複適用を抑止**する。成功時は初回と同じ HTTP ステータスと、保存した `StatusCode` / `ResponseBody` を返す。
 - `command_dedup.expires_at` の **デフォルト値は `created_at + 24h`** とし、この期間を過ぎたキーは、もう一度使える（古い記録は、同じキーを使い直したときに置き換える）。
+- 期限を過ぎた記録は、定期的に消す。消すのは期限切れの記録だけで、1 回のトランザクションで 1000 件まで。上限まで消したときは続けて次を消し、残りが無くなれば 5 分後にもう一度確かめる。削除は Scheduler（プロセスを分けない構成では Service API）が行い、複数のプロセスで同時に動いてもよい。期限切れの記録は消える前でも無効なので、削除が遅れても重複の判定は変わらない。
 - 実行の中の Action（`workflow.invoke` の子の開始と `event.publish` の配送）も、Action の冪等キーで同じ表に記録し、24 時間は重複を抑止する（[execution-guarantees.md §4](actions/execution-guarantees.md#4-標準の-action-の重複)）。
 - **旧 `idempotency_keys` は使用しない（廃止）。冪等は `command_dedup` に一本化している。**
 
