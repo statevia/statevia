@@ -45,4 +45,7 @@ internal sealed class InMemoryCommandDedupRepository : ICommandDedupRepository
         Rows.Add(row);
         return Task.CompletedTask;
     }
+
+    public Task<int> DeleteExpiredAsync(ICoreUnitOfWork uow, DateTime utcNow, int limit, CancellationToken ct) =>
+        throw new NotSupportedException();
 }

@@ -580,6 +580,9 @@ public sealed class ExecutionServiceTests
             SavedRows.Add(row);
             await Task.Yield(); // async boundary for coverage
         }
+
+        public Task<int> DeleteExpiredAsync(ICoreUnitOfWork uow, DateTime utcNow, int limit, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 
     private sealed class FakeExecutionRepository : IExecutionRepository

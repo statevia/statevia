@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Statevia.Infrastructure.Modules;
+using Statevia.Runtime.Services;
 using Statevia.Service.Api.Hosting;
 
 namespace Statevia.Service.Api.Scenario.Tests.Infrastructure;
@@ -35,6 +36,8 @@ public sealed class StateviaScenarioWebApplicationFactory(string connectionStrin
             RemoveHostedService<TenantBootstrapHostedService>(services);
             // 開発マシンの別 PostgreSQL へ誤接続しないよう、定期 purge も除去する。
             RemoveHostedService<LoginFailureLockPurgeHostedService>(services);
+            // 期限切れの冪等キーの記録を使うテストより先に消さないよう、定期の削除を除去する。
+            RemoveHostedService<CommandDedupPurgeHostedService>(services);
 
             // ModuleHost にテナント ID を指定（DB lookup を回避）。
             services.Configure<ModuleHostOptions>(options =>

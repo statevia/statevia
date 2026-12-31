@@ -3,10 +3,12 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.24 |
-| 更新日 | 2026-12-30 |
+| Version | 1.25 |
+| 更新日 | 2026-12-31 |
 
 ---
+
+**Version 1.25（2026-12-31）**: `EnableInProcessCommandDedupPurge`（API 内での、期限切れの冪等キーの記録の削除。既定 On）を足した。
 
 **Version 1.24（2026-12-30）**: リモートの Module Source のキャッシュの場所（`CacheRoot`）を足した。
 
@@ -99,7 +101,7 @@ Service API / UI / Module の主要な環境変数と `appsettings` キー。**�
 | `Auth:Jwt:AccessTokenLifetimeMinutes` | トークン有効期間（分、≥1） | 範囲外 → **起動失敗** |
 | `ExecutionProjectionQueue:*` | 投影キュー。`MaxGlobalQueueSize`（待ち行列の上限、≥1。既定 16384）と `ProjectionFlushDebounceMs`（同じ実行をまとめる時間、0〜250 ms。既定 50） | 範囲外 → **起動失敗** |
 | `EventDelivery:Retry:*` | イベント配送リトライ | 範囲外・`MaxDelayMs < BaseDelayMs` → **起動失敗** |
-| `Statevia:Runtime:EnableInProcess*` | API 内 Worker / DelayWait Scheduler / OwnershipRecovery / ScheduleDispatcher の On/Off。専用 scheduler プロセスはフラグでは止まらない | 既定 On。分離 compose は API 側を false |
+| `Statevia:Runtime:EnableInProcess*` | API 内 Worker / DelayWait Scheduler / OwnershipRecovery / ScheduleDispatcher / CommandDedupPurge（期限切れの冪等キーの記録の削除）の On/Off。専用 scheduler プロセスはフラグでは止まらない | 既定 On。分離 compose は API 側を false |
 | `Statevia:Runtime:Worker:MaxConcurrency` | Start / Resume のプロセス内同時件数（1〜64、コード既定 1。分離 compose 未設定時 16） | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:ActionParallelism` | Action の並列枠。1 プロセスで同時に呼ぶ Action の数（1〜64、既定 4）。`MaxConcurrency` とは別の値で、待機中の実行は枠を使わない。Worker を動かさないプロセスでは効かないが、範囲の検証は行う | 範囲外 → **起動失敗** |
 | `Statevia:Runtime:Worker:CancelConcurrency` | Cancel 独立ループの同時件数（1〜8、既定 1） | 範囲外 → **起動失敗** |

@@ -20,7 +20,7 @@ public static class RuntimeServiceCollectionExtensions
 {
     /// <summary>
     /// Scheduler 専用ホスト向けに Common（IIdGenerator）・Persistence・書き込み可能なテナント文脈・
-    /// DelayWait / OwnershipRecovery / スケジュール Dispatcher を登録する。
+    /// DelayWait / OwnershipRecovery / スケジュール Dispatcher / 期限切れの冪等キーの記録の削除を登録する。
     /// </summary>
     /// <remarks>
     /// <para>システム全体の wait / ownership / due スケジュールをスキャンするためテナントフィルタは無効化する。</para>
@@ -97,10 +97,10 @@ public static class RuntimeServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>DelayWait、OwnershipRecovery、スケジュール Dispatcher を登録する。</summary>
+    /// <summary>DelayWait、OwnershipRecovery、スケジュール Dispatcher、期限切れの冪等キーの記録の削除を登録する。</summary>
     /// <remarks>
-    /// 専用 scheduler ホストが常に使う。API プロセス内の Dispatcher は
-    /// <c>EnableInProcessScheduleDispatcher</c> で別途登録し、本メソッドは呼ばない。
+    /// 専用 scheduler ホストが常に使う。API プロセス内では
+    /// <c>EnableInProcess*</c> のフラグで別途登録し、本メソッドは呼ばない。
     /// </remarks>
     /// <param name="services">サービスコレクション。</param>
     /// <returns>呼び出しをつなげるための <paramref name="services"/>。</returns>
@@ -110,6 +110,7 @@ public static class RuntimeServiceCollectionExtensions
         services.AddHostedService<DelayWaitSchedulerHostedService>();
         services.AddHostedService<ExecutionOwnershipRecoveryHostedService>();
         services.AddHostedService<ExecutionScheduleDispatcherHostedService>();
+        services.AddHostedService<CommandDedupPurgeHostedService>();
         return services;
     }
 

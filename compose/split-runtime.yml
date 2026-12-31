@@ -11,6 +11,7 @@ services:
       Statevia__Runtime__EnableInProcessDelayWaitScheduler: "false"
       Statevia__Runtime__EnableInProcessOwnershipRecovery: "false"
       Statevia__Runtime__EnableInProcessScheduleDispatcher: "false"
+      Statevia__Runtime__EnableInProcessCommandDedupPurge: "false"
 
   scheduler:
     container_name: statevia-scheduler

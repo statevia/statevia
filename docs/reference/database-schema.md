@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.38 |
+| Version | 1.39 |
 | 更新日 | 2026-12-31 |
+
+**Version 1.39（2026-12-31）**: `command_dedup` に `expires_at` の索引を足した（マイグレーション `AddCommandDedupExpiresAtIndex`）。期限切れの記録を定期的に消すようにした。列は変えていない。
 
 **Version 1.38（2026-12-31）**: `command_dedup` に `idempotency_key` の索引を足した（マイグレーション `AddCommandDedupIdempotencyKeyIndex`）。同じ表に、実行の中の Action（`workflow.invoke`・`event.publish`）の冪等キーも記録する。列は変えていない。
 
@@ -452,7 +454,7 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 | status_code | int | NULL | キャッシュした HTTP ステータス |
 | response_body | text | NULL | キャッシュしたレスポンス本文 |
 | created_at | timestamptz | NOT NULL | 作成日時 |
-| expires_at | timestamptz | NOT NULL | 有効期限 |
+| expires_at | timestamptz | NOT NULL, INDEX | 有効期限。過ぎた記録は無効として扱い、定期的に消す（[data-integration.md の「Idempotency-Key の保持期間」](../specifications/data-integration.md#idempotency-key-の保持期間)） |
 
 ### 2.12 event_delivery_dedup
 
@@ -1157,6 +1159,7 @@ erDiagram
 | `20261219160311_AddProjectionSequenceColumns` | `execution_runtime_checkpoints.checkpoint_seq` と、`execution_graph_snapshots.projected_seq`・`owner_generation` を足す（いずれも bigint、既定 0） |
 | `20261222113300_DropExecutionCursors` | 書き手も読み手も無くなった `execution_cursors` を削除。Down は空のテーブルを作り直すだけ。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版は終端の記録で `execution_cursors` の行を消すので、表が無いと終端を記録できない） |
 | `20261231005404_AddCommandDedupIdempotencyKeyIndex` | `command_dedup.idempotency_key` に索引を足す |
+| `20261231103104_AddCommandDedupExpiresAtIndex` | `command_dedup.expires_at` に索引を足す（期限切れの記録の削除で使う） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

@@ -36,6 +36,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         Assert.Contains(typeof(DelayWaitSchedulerHostedService), hostedImplementations);
         Assert.Contains(typeof(ExecutionOwnershipRecoveryHostedService), hostedImplementations);
         Assert.Contains(typeof(ExecutionScheduleDispatcherHostedService), hostedImplementations);
+        Assert.Contains(typeof(CommandDedupPurgeHostedService), hostedImplementations);
         Assert.Contains(typeof(ExecutionWorkItemWorkerHostedService), hostedImplementations);
     }
 
@@ -134,6 +135,7 @@ public sealed class RuntimeServiceCollectionExtensionsTests
         Assert.Contains(typeof(DelayWaitSchedulerHostedService), hostedImplementations);
         Assert.Contains(typeof(ExecutionOwnershipRecoveryHostedService), hostedImplementations);
         Assert.Contains(typeof(ExecutionScheduleDispatcherHostedService), hostedImplementations);
+        Assert.Contains(typeof(CommandDedupPurgeHostedService), hostedImplementations);
         Assert.Contains(services, static descriptor => descriptor.ServiceType == typeof(IIdGenerator));
         var tenantAccessor = Assert.Single(services, static descriptor => descriptor.ServiceType == typeof(ITenantContextAccessor));
         Assert.NotEqual(typeof(NullTenantContextAccessor), tenantAccessor.ImplementationType);

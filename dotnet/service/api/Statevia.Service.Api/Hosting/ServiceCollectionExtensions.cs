@@ -108,7 +108,8 @@ public static class ServiceCollectionExtensions
                 [$"{RuntimeOptions.SectionName}:EnableInProcessWorker"] = "true",
                 [$"{RuntimeOptions.SectionName}:EnableInProcessDelayWaitScheduler"] = "false",
                 [$"{RuntimeOptions.SectionName}:EnableInProcessOwnershipRecovery"] = "false",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessScheduleDispatcher"] = "false"
+                [$"{RuntimeOptions.SectionName}:EnableInProcessScheduleDispatcher"] = "false",
+                [$"{RuntimeOptions.SectionName}:EnableInProcessCommandDedupPurge"] = "false"
             })
             .Build();
         return services.AddStateviaExecutionRuntime(workerConfiguration)
@@ -122,7 +123,7 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Scheduler 専用ホスト向けに DelayWait / OwnershipRecovery / スケジュール Dispatcher と Start 受理を登録する。
+    /// Scheduler 専用ホスト向けに DelayWait / OwnershipRecovery / スケジュール Dispatcher / 期限切れの冪等キーの記録の削除と Start 受理を登録する。
     /// </summary>
     /// <remarks>
     /// <para>製品の <c>ExecutionEngine</c>、Action Host、Module ロード、通知、投影キューは登録しない。</para>
@@ -229,6 +230,8 @@ public static class ServiceCollectionExtensions
             services.AddHostedService<ExecutionOwnershipRecoveryHostedService>();
         if (runtimeOptions.EnableInProcessScheduleDispatcher)
             services.AddHostedService<ExecutionScheduleDispatcherHostedService>();
+        if (runtimeOptions.EnableInProcessCommandDedupPurge)
+            services.AddHostedService<CommandDedupPurgeHostedService>();
         services.AddScoped<IGraphDefinitionService, GraphDefinitionService>();
         services.AddHttpClient();
         services.AddStateviaInfrastructureNotification(configuration);

@@ -47,4 +47,25 @@ internal sealed class CommandDedupRepository : ICommandDedupRepository
             .ConfigureAwait(false);
         db.CommandDedup.Add(row);
     }
+
+    /// <inheritdoc />
+    public Task<int> DeleteExpiredAsync(ICoreUnitOfWork uow, DateTime utcNow, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        return uow.GetDb().Database.ExecuteSqlAsync(
+            $"""
+            WITH expired AS (
+                SELECT dedup_key
+                FROM command_dedup
+                WHERE expires_at <= {utcNow}
+                ORDER BY expires_at
+                FOR UPDATE SKIP LOCKED
+                LIMIT {limit}
+            )
+            DELETE FROM command_dedup AS dedup
+            USING expired
+            WHERE dedup.dedup_key = expired.dedup_key
+            """,
+            ct);
+    }
 }

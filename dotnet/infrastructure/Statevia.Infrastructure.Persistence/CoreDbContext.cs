@@ -543,6 +543,8 @@ internal class CoreDbContext : DbContext, ICoreDatabase
 
             // 開始のたびに、同じ冪等キーで本文が違う記録を探す（FindValidConflictingRequestHashAsync）。
             e.HasIndex(x => x.IdempotencyKey);
+            // 期限切れの記録を、期限の古い順に小分けで消す（DeleteExpiredAsync）。
+            e.HasIndex(x => x.ExpiresAt);
 
             // Note: ExpiresAt の DB デフォルト値（created_at + interval '24 hours'）はマイグレーションで設定する。
         });
