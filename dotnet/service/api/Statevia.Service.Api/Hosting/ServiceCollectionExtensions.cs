@@ -101,15 +101,16 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
         // 専用 Worker では API 内スキャナを二重起動しない（後勝ちの in-memory で上書き）。
+        const string disabled = "false";
         var workerConfiguration = new ConfigurationBuilder()
             .AddConfiguration(configuration)
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 [$"{RuntimeOptions.SectionName}:EnableInProcessWorker"] = "true",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessDelayWaitScheduler"] = "false",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessOwnershipRecovery"] = "false",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessScheduleDispatcher"] = "false",
-                [$"{RuntimeOptions.SectionName}:EnableInProcessCommandDedupPurge"] = "false"
+                [$"{RuntimeOptions.SectionName}:EnableInProcessDelayWaitScheduler"] = disabled,
+                [$"{RuntimeOptions.SectionName}:EnableInProcessOwnershipRecovery"] = disabled,
+                [$"{RuntimeOptions.SectionName}:EnableInProcessScheduleDispatcher"] = disabled,
+                [$"{RuntimeOptions.SectionName}:EnableInProcessCommandDedupPurge"] = disabled
             })
             .Build();
         return services.AddStateviaExecutionRuntime(workerConfiguration)
