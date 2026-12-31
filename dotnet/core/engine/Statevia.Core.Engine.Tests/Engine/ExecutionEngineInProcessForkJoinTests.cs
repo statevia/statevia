@@ -373,9 +373,10 @@ public sealed class ExecutionEngineInProcessForkJoinTests
         await RunHostedAsync(ParityDefinition(scenario, hostedCaptured));
 
         // Assert
+        // 枝の完了順は決まっていないので、オブジェクトのキーの順は比べない。
         Assert.Equal(
-            JsonSerializer.Serialize(hostedCaptured["After"], JsonOptions),
-            JsonSerializer.Serialize(inProcessCaptured["After"], JsonOptions));
+            CanonicalJson.Write(JsonSerializer.SerializeToElement(hostedCaptured["After"], JsonOptions)),
+            CanonicalJson.Write(JsonSerializer.SerializeToElement(inProcessCaptured["After"], JsonOptions)));
     }
 
     /// <summary>

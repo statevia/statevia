@@ -464,11 +464,22 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         _eventProviders[executionId] = eventProvider;
     }
 
-    /// <summary>1 つの Action を呼び、結果をステップとして反映する。</summary>
+    /// <summary>1 つの Action をスレッドプールに積んで呼び、結果をステップとして反映する。</summary>
+    /// <remarks>
+    /// 呼び出し元のスタックでは Action を呼ばない。同期で完了する Action と保存が続くと、反映から次の呼び出しまでが
+    /// 入れ子になり、循環する定義でスタックがあふれてプロセスごと落ちるため。
+    /// </remarks>
     private async Task RunDispatchAsync(ExecutionInstance instance, EventProvider eventProvider, PendingDispatch pending)
     {
         try
         {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            if (instance.IsUnloaded || instance.IsAborted)
+            {
+                // 積んでから動くまでの間に手放された。Action は呼ばず、ノードは発行済みのまま残す。
+                return;
+            }
+
             var outcome = await _dispatcher.RunAsync(instance, eventProvider, pending).ConfigureAwait(false);
             await CommitOutcomeAsync(instance, eventProvider, outcome).ConfigureAwait(false);
         }
