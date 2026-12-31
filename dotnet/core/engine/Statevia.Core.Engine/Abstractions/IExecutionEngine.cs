@@ -53,6 +53,7 @@ public interface IExecutionEngine
     /// </summary>
     /// <remarks>
     /// <para>受け付け済み（<see cref="Create"/>）なら、先頭の State のステップから始める。</para>
+    /// <para>Action は呼び出し元のスタックでは呼ばず、スレッドプールに積んで呼ぶ。同期で完了する Action でも、その完了を待たずに戻りうる。Fork の枝が完了する順は決まらない。</para>
     /// <para>復元（<see cref="Restore"/>）の後なら、発行済みで Fact の無いノードを、同じ入力と冪等キーで再発行する（配送回数を 1 増やした Checkpoint を渡してから呼ぶ）。
     /// 待機のノードは Waiting のまま（イベントを受けたときに進む）。遷移と入力は評価し直さない。</para>
     /// <para>Restore の後、Run の前に <see cref="CancelAsync(string)"/> を渡すと、発行済みと待機のノードは Cancelled になり、再発行されない。</para>
