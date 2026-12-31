@@ -33,6 +33,73 @@ public sealed class RestoreRunTests
         Assert.Equal(2, restored.Graph.Nodes.Single(node => node.NodeName == "StepA").DeliveryCount);
     }
 
+    /// <summary>再発行した Action には、最初の発行と同じ冪等キーと Occurrence が届き、DeliveryCount だけが増える。</summary>
+    [Fact]
+    public async Task Run_RedeliveredAction_ReceivesSameKeyAndIncrementedDeliveryCount()
+    {
+        // Arrange
+        var checkpoint = await CaptureDispatchedCheckpointAsync();
+        StateContext? received = null;
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
+        engine.Restore(
+            checkpoint.ExecutionId,
+            CreateTwoStepDefinition(new CallCounter(), onStepA: context => received = context),
+            checkpoint);
+
+        // Act
+        engine.Run(checkpoint.ExecutionId);
+        await WaitUntilAsync(() => engine.GetSnapshot(checkpoint.ExecutionId)?.IsCompleted == true);
+
+        // Assert
+        Assert.NotNull(received);
+        Assert.Equal(ActionIdempotencyKey.Create(checkpoint.ExecutionId, "StepA", 1), received.IdempotencyKey);
+        Assert.Equal((1, 2), (received.Occurrence, received.DeliveryCount));
+    }
+
+    /// <summary>循環で同じ State をもう一度通ると、Occurrence が増えて冪等キーが変わり、DeliveryCount は 1 から始まる。</summary>
+    [Fact]
+    public async Task Start_LoopVisitsStateAgain_ReceivesNewKeyPerOccurrence()
+    {
+        // Arrange
+        var received = new System.Collections.Concurrent.ConcurrentQueue<StateContext>();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // 2 回目の StepA で止めて、循環を続けさせない。
+        var steps = CreateTwoStepDefinition(
+            new CallCounter(),
+            stepAWork: () => received.Count >= 2 ? hold.Task : Task.CompletedTask,
+            onStepA: received.Enqueue);
+        var definition = new CompiledWorkflowDefinition
+        {
+            Name = steps.Name,
+            Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["StepA"] = steps.Transitions["StepA"],
+                ["StepB"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Completed"] = new TransitionTarget { Next = "StepA" },
+                },
+            },
+            ForkTable = steps.ForkTable,
+            JoinTable = steps.JoinTable,
+            WaitEventRouteTable = steps.WaitEventRouteTable,
+            InitialState = steps.InitialState,
+            StateExecutorFactory = steps.StateExecutorFactory,
+        };
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+
+        // Act
+        var id = engine.Start(definition);
+        await WaitUntilAsync(() => received.Count >= 2);
+        engine.Abort(id);
+        hold.TrySetResult();
+
+        // Assert
+        Assert.Equal([(1, 1), (2, 1)], received.Select(context => (context.Occurrence, context.DeliveryCount)));
+        Assert.Equal(
+            [ActionIdempotencyKey.Create(id, "StepA", 1), ActionIdempotencyKey.Create(id, "StepA", 2)],
+            received.Select(context => context.IdempotencyKey));
+    }
+
     /// <summary>Restore の後、Run の前に Cancel を渡すと、発行済みのノードは Cancelled になり、再発行されない。</summary>
     [Fact]
     public async Task Cancel_AfterRestoreBeforeRun_DoesNotRedispatch()
@@ -315,43 +382,47 @@ public sealed class RestoreRunTests
         return sink.Captured!;
     }
 
-    private static CompiledWorkflowDefinition CreateTwoStepDefinition(CallCounter calls, Func<Task>? stepAWork = null) => new()
-    {
-        Name = "TwoStep",
-        Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
+    private static CompiledWorkflowDefinition CreateTwoStepDefinition(
+        CallCounter calls,
+        Func<Task>? stepAWork = null,
+        Action<StateContext>? onStepA = null) => new()
         {
-            ["StepA"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
+            Name = "TwoStep",
+            Transitions = new Dictionary<string, IReadOnlyDictionary<string, TransitionTarget>>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Completed"] = new TransitionTarget { Next = "StepB" },
-            },
-            ["StepB"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Completed"] = new TransitionTarget { End = true },
-            },
-        },
-        ForkTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
-        JoinTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
-        WaitEventRouteTable = new Dictionary<string, IReadOnlyDictionary<string, WaitEventRouteDefinition>>(StringComparer.OrdinalIgnoreCase),
-        InitialState = "StepA",
-        StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["StepA"] = new DefaultStateExecutor(async (_, _, _) =>
-            {
-                calls.Increment();
-                if (stepAWork is not null)
+                ["StepA"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
                 {
-                    await stepAWork();
-                }
-
-                return null;
-            }),
-            ["StepB"] = new DefaultStateExecutor((_, _, _) =>
+                    ["Completed"] = new TransitionTarget { Next = "StepB" },
+                },
+                ["StepB"] = new Dictionary<string, TransitionTarget>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Completed"] = new TransitionTarget { End = true },
+                },
+            },
+            ForkTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
+            JoinTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase),
+            WaitEventRouteTable = new Dictionary<string, IReadOnlyDictionary<string, WaitEventRouteDefinition>>(StringComparer.OrdinalIgnoreCase),
+            InitialState = "StepA",
+            StateExecutorFactory = new DictionaryStateExecutorFactory(new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase)
             {
-                calls.Increment();
-                return Task.FromResult<object?>(null);
+                ["StepA"] = new DefaultStateExecutor(async (context, _, _) =>
+                {
+                    calls.Increment();
+                    onStepA?.Invoke(context);
+                    if (stepAWork is not null)
+                    {
+                        await stepAWork();
+                    }
+
+                    return null;
+                }),
+                ["StepB"] = new DefaultStateExecutor((_, _, _) =>
+                {
+                    calls.Increment();
+                    return Task.FromResult<object?>(null);
+                }),
             }),
-        }),
-    };
+        };
 
     private static CompiledWorkflowDefinition CreateWaitDefinition() => new()
     {

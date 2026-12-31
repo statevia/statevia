@@ -60,6 +60,8 @@ namespace Statevia.Infrastructure.Persistence.Migrations
 
                     b.HasKey("DedupKey");
 
+                    b.HasIndex("IdempotencyKey");
+
                     b.ToTable("command_dedup", (string)null);
                 });
 
@@ -582,7 +584,7 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_schedules_job_key", "job_key IS NULL OR job_key = 'stuck-execution-report'");
 
-                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
+                            t.HasCheckConstraint("ck_schedules_job_shape", "(job_key IS NULL AND definition_id IS NOT NULL AND run_as_principal_id IS NOT NULL)\r\nOR (job_key IS NOT NULL AND definition_id IS NULL AND run_as_principal_id IS NULL AND input_json IS NULL)");
                         });
                 });
 

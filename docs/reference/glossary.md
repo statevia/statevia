@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.26 |
+| Version | 1.27 |
 | 更新日 | 2026-12-31 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
@@ -90,8 +90,9 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | Abort | — | Host の都合で、このプロセスでは実行を続けないと決める操作。日本語では「打ち切り」と書く。実行は終端にならない | `IExecutionEngine.Abort` | 利用者の Cancel とは別（[Cancel と Abort](#cancel-と-abort)） |
 | GraphHash | — | コンパイルした定義の要約。Restore のとき、Checkpoint を作ったときと同じ内容の定義かを確かめる | `graphHash`、`GraphHasher` | 定義の版（`definition_version_id`）とは別 |
 | Occurrence | — | 同じ実行の中で、同じ State に何回目に到達したか（1 始まり） | `ActionDispatch.Occurrence`。グラフと Checkpoint では `attempt` | 再試行の回数でも、DeliveryCount でもない |
-| DeliveryCount（配送回数） | — | 同じ論理的な呼び出しを Action に届けた回数。再発行のたびに 1 増える | `deliveryCount` | work item の試行回数（`attempts`）とは別 |
-| Action の冪等キー | — | 実行 ID・State 名・Occurrence から決まる値。再発行しても変わらない | `ActionIdempotencyKey`（`v1:` で始まる） | 利用者が付ける冪等キー（`X-Idempotency-Key`）とは別。Action の実装にはまだ渡していない |
+| DeliveryCount（配送回数） | — | 同じ論理的な呼び出しを Action に届けた回数。再発行のたびに 1 増える。記録に残った分だけを数えるので、実際の回数の下限 | `deliveryCount`、`StateContext.DeliveryCount` | work item の試行回数（`attempts`）とは別 |
+| Action の冪等キー | — | 実行 ID・State 名・Occurrence から決まる値。再発行しても変わらない | `ActionIdempotencyKey`、`StateContext.IdempotencyKey`（`v1:` で始まる） | 利用者が付ける冪等キー（`X-Idempotency-Key`）とは別 |
+| 結果不明 | 結果不明（Outcome unknown） | Action を呼んだ後、結果を保存する前に止まり、成功したか失敗したかが分からないこと。`no-redeliver` の Action では、呼び直さずに実行を失敗にする | 失敗理由の公開コード `action.outcome_unknown` | Action の失敗（`action.failed`）とは別。成功していることもある |
 | Action の並列枠 | — | Engine がプロセス全体で同時に呼ぶ Action の数の上限 | `Statevia:Runtime:Worker:ActionParallelism`、`ExecutionEngineOptions.MaxParallelism` | work item の同時処理数（`MaxConcurrency`）とは別 |
 
 詳細は [engine-standalone-guide.md](../guides/engine-standalone-guide.md) と [durability.md](../concepts/durability.md)。
@@ -107,7 +108,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | ファイル一覧 | — | Module の全ファイルの相対パスと SHA-256 を並べたもの。署名の対象 | `{moduleDirectoryName}.files.sha256`、`ModuleFileList` | Manifest とは別。Action の一覧ではない |
 | Execution Contract | — | 作者が Action ごとに宣言する、起動口・リソースの推奨・配送ポリシー | `module.yaml` の `execution`、`ActionExecutionContract` | Execution Mode（隔離レベル。Policy が決める）とは別。宣言値がそのまま実効値になるとは限らない。リソースの推奨値は、テナントやデプロイの制限の内側に収めて使う（[platform.md §4.4](../specifications/actions/platform.md#44-作者が推奨するリソース)） |
 | 起動口（entrypoint） | — | Action を動かすときに呼ぶ、Module の中のコードの位置。`runtime: dotnet` では `IState<,>` を実装した型 | `module.yaml` の `execution.entrypoint`、`ActionEntrypoint` | — |
-| 配送ポリシー | — | 停止の後に、結果の分からない Action をもう一度呼んでよいかの宣言。Service API では、まだ停止後の再実行に効かない | `module.yaml` の `execution.deliveryPolicy`（`redeliver` / `no-redeliver`）、`ActionDeliveryPolicy` | Action の再試行（`retry`）、work item の再配送とは別。`redeliver` は 2 回以上届くことがある |
+| 配送ポリシー | — | 停止の後に、結果の分からない Action をもう一度呼んでよいかの宣言。発行済みのまま残った Checkpoint から続けるときに効く（[execution-guarantees.md](../specifications/actions/execution-guarantees.md#3-配送ポリシー)） | `module.yaml` の `execution.deliveryPolicy`（`redeliver` / `no-redeliver`）、`ActionDeliveryPolicy` | Action の再試行（`retry`）、work item の再配送とは別。`redeliver` は 2 回以上届くことがある |
 | Publication | — | Action の表示名・入出力の schema・UI 情報 | `module.yaml` の `publication`、`ActionPublication` | 定義の公開（publish）とは別 |
 | Catalog | — | 登録済み Action の一覧。publish 時に Action ID を照合する | `IActionCatalog`、`ActionDescriptor` | — |
 | Action Binding | アクションバインディング | 独自の Action に渡す変数とシークレット。定義の外にテナント単位で保存する | `/v1/admin/action-bindings` | — |
@@ -137,7 +138,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | Worker | — | work item を取り、Engine で実行を動かすプロセスの役割。専用のプロセスのほか、既定の構成では Service API の中でも動く | `ExecutionWorkItemWorkerHostedService`、`Statevia.Service.Runtime.Worker`、設定は `Statevia:Runtime:Worker:*` | Scheduler（期限や時刻を見て work item を積む役割）と Action Host（Action の処理を動かすプロセス）とは別 |
 | ドレイン | — | 停止の合図を受けた Worker が、新しい work item を取るのをやめ、動かしている実行を待機か終端まで進めてから止まること | `WorkerDrainCoordinator`、ログ `70011`〜`70014` | 「グレースフルシャットダウン」は使わない。投影キューの書き込みを待つ処理（`DrainAsync` という名前のメソッド）とは別 |
 | ドレインの上限時間 | — | ドレインで待つ時間の上限。過ぎたら実行を打ち切って手放す | `Statevia:Runtime:Worker:DrainTimeout`（既定 5 分） | コンテナの実行環境が強制終了するまでの「停止の猶予」とは別。停止の猶予は、ドレインの上限時間より長くする |
-| 冪等キー | — | 同じ Command やイベント配送を二重に適用しないための記録 | `X-Idempotency-Key`、`command_dedup`、`event_delivery_dedup` | [Action の冪等キー](#engine-のライフサイクルと-checkpoint)（Engine が作る値）とは別 |
+| 冪等キー | — | 同じ Command やイベント配送を二重に適用しないための記録。`command_dedup` には、実行の中の Action の冪等キーも入る | `X-Idempotency-Key`、`command_dedup`、`event_delivery_dedup` | [Action の冪等キー](#engine-のライフサイクルと-checkpoint)（Engine が作る値）とは別 |
 | スキーマグループ | — | DB スキーマの文書で、テーブルをまとめて呼ぶ名前 | `KnowledgeSpace`（定義・Project など）/ `ExecutionSpace`（実行の記録など）。[database-schema.md](database-schema.md) の表の列 | コードの型・名前空間・DB スキーマではない |
 
 詳細は [durability.md](../concepts/durability.md) と [specifications/data-integration.md](../specifications/data-integration.md)。監査の正本は [specifications/platform/audit-trail.md](../specifications/platform/audit-trail.md)。

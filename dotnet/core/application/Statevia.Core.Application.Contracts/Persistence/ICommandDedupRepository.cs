@@ -30,6 +30,7 @@ public interface ICommandDedupRepository
         CancellationToken ct);
 
     /// <summary>冪等キーの記録をユニットオブワークに追加する。SaveChanges は呼び出し側。</summary>
+    /// <remarks>同じキーの期限切れの記録（<c>ExpiresAt</c> が新しい記録の <c>CreatedAt</c> 以前）は、同じトランザクションで消してから追加する。保持時間を過ぎたキーを使い直せるようにするため。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="row">保存する冪等キーの記録。</param>
     /// <param name="ct">キャンセル トークン。</param>

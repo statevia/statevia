@@ -9,7 +9,6 @@ using Statevia.Service.Api.Application.Actions.Resolution;
 using Statevia.Service.Api.Application.Actions.Validation;
 using Statevia.Service.Api.Application.Actions.Versioning;
 using Statevia.Service.Api.Application.Definition;
-using System.Diagnostics.CodeAnalysis;
 
 namespace Statevia.Service.Api.Hosting;
 
@@ -145,7 +144,7 @@ internal sealed class DefinitionCompilerService : IDefinitionCompilerService
     {
         foreach (var (stateName, binding) in bindings)
         {
-            if (!TryGetVersionedRegistration(binding, out var registration)
+            if (!_actionCatalog.TryGetBoundRegistration(binding, out var registration)
                 && !_actionCatalog.TryGetRegistration(binding.LogicalActionId, out registration))
             {
                 throw new ArgumentException(
@@ -166,21 +165,6 @@ internal sealed class DefinitionCompilerService : IDefinitionCompilerService
                     $"Action '{binding.LogicalActionId}' is not visible to the current tenant in state '{stateName}'.");
             }
         }
-    }
-
-    private bool TryGetVersionedRegistration(
-        Statevia.Core.Engine.Definition.StateActionBinding binding,
-        [NotNullWhen(true)] out ActionRegistration? registration)
-    {
-        registration = null;
-        if (binding.ResolvedModuleVersion is not { Length: > 0 } version
-            || binding.ModuleId is not { Length: > 0 } moduleId
-            || binding.ActionName is not { Length: > 0 } actionName)
-        {
-            return false;
-        }
-
-        return _actionCatalog.TryGetRegistration(moduleId, version, actionName, out registration);
     }
 
     /// <summary>各状態の input を、束縛した Action の input schema に照合する。</summary>

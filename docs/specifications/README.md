@@ -3,12 +3,14 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.3 |
-| 更新日 | 2026-12-04 |
+| Version | 1.4 |
+| 更新日 | 2026-12-31 |
 
 ---
 
 **契約・振る舞い** の Normative 正本（必須 / 推奨 / 任意 / 禁止）。背景の「なぜ」は [`../concepts/`](../concepts/) へ。
+
+**Version 1.4（2026-12-31）**: Action の実行の保証 [`actions/execution-guarantees.md`](actions/execution-guarantees.md) を追加。
 
 **Version 1.3（2026-12-04）**: 監査の正本 [`platform/audit-trail.md`](platform/audit-trail.md) を追加。
 
@@ -40,6 +42,7 @@
 | --- | --- |
 | [`actions/platform.md`](actions/platform.md) | Catalog / Policy / ModuleHost |
 | [`actions/module-zip-layout.md`](actions/module-zip-layout.md) | Module zip レイアウト |
+| [`actions/execution-guarantees.md`](actions/execution-guarantees.md) | Action の実行の保証（冪等キー・配送ポリシー・結果不明） |
 
 ## platform/
 

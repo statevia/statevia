@@ -79,7 +79,7 @@ public sealed class EventIngressServiceTests
         await SeedSubscriptionAsync(db, Guid.NewGuid(), starter.DefinitionId, "wait-a", "audit.publish", "k1", "statevia.event.subscribe.0", now);
 
         // Act
-        await harness.Service.PublishFromExecutionAsync(publishingExecution, "audit.publish", "k1", CancellationToken.None);
+        await harness.Service.PublishFromExecutionAsync(publishingExecution, "audit.publish", "k1", "v1:key", CancellationToken.None);
 
         // Assert
         var item = Assert.Single(harness.WorkQueue.Items);
@@ -322,7 +322,7 @@ public sealed class EventIngressServiceTests
         await SeedSubscriptionAsync(db, otherWait, otherProject.DefinitionId, "wait-b", "shared.topic", "k1", "statevia.event.subscribe.0", now.AddSeconds(1));
 
         // Act
-        await harness.Service.PublishFromExecutionAsync(publishingExecution, "shared.topic", "k1", CancellationToken.None);
+        await harness.Service.PublishFromExecutionAsync(publishingExecution, "shared.topic", "k1", "v1:key", CancellationToken.None);
 
         // Assert
         Assert.Equal(starterWait, Assert.Single(harness.WorkQueue.Items).ExecutionId);
@@ -345,7 +345,7 @@ public sealed class EventIngressServiceTests
         await SeedSubscriptionAsync(db, Guid.NewGuid(), starter.DefinitionId, "wait-a", "shared.topic", "k1", "statevia.event.subscribe.0", now);
 
         // Act
-        await harness.Service.PublishFromExecutionAsync(publishingExecution, "shared.topic", "k1", CancellationToken.None);
+        await harness.Service.PublishFromExecutionAsync(publishingExecution, "shared.topic", "k1", "v1:key", CancellationToken.None);
 
         // Assert
         Assert.Empty(harness.WorkQueue.Items);
@@ -369,14 +369,142 @@ public sealed class EventIngressServiceTests
         await SeedSubscriptionAsync(db, Guid.NewGuid(), starter.DefinitionId, "wait-a", "shared.topic", "k1", "statevia.event.subscribe.0", now);
 
         // Act
-        var act = () => harness.Service.PublishFromExecutionAsync(publishingExecution, "shared.topic", "k1", CancellationToken.None);
+        var act = () => harness.Service.PublishFromExecutionAsync(publishingExecution, "shared.topic", "k1", "v1:key", CancellationToken.None);
 
         // Assert
         await Assert.ThrowsAsync<InvalidOperationException>(act);
         Assert.Empty(harness.WorkQueue.Items);
     }
 
-    private sealed record Harness(EventIngressService Service, CapturingWorkQueue WorkQueue, ListLogger Logger);
+    /// <summary>event.publish の再発行（同じ冪等キー）は、Resume ワークを二重に積まない。キーが変われば（循環の次の回）もう一度積む。</summary>
+    [Theory]
+    [InlineData("v1:first", 1)]
+    [InlineData("v1:second", 2)]
+    public async Task PublishFromExecutionAsync_WhenPublishedAgain_EnqueuesOncePerIdempotencyKey(string secondKey, int expectedItems)
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var (harness, execution) = await ArrangePublisherWithWaitAsync(db);
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:first", CancellationToken.None);
+
+        // Act
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", secondKey, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedItems, harness.WorkQueue.Items.Count);
+    }
+
+    /// <summary>一致が 0 件だった配送も記録し、その後に始まった待機へ、再発行で遅れて配送しない。</summary>
+    [Fact]
+    public async Task PublishFromExecutionAsync_WhenFirstMatchedNothing_RedeliveryDoesNotReachLaterWait()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var starter = await SeedProjectMemberAsync(db, ProjectAccessRole.Executor);
+        var harness = CreateHarness(db, WorkerContext(), new FixedUserPrincipalDataAccess(starter.PrincipalId, TestTenantIds.T1TenantId));
+        var execution = Guid.NewGuid();
+        await SeedExecutionAsync(db, execution, starter.DefinitionId, DateTime.UtcNow, TestTenantIds.T1TenantId, starter.PrincipalId);
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:key", CancellationToken.None);
+        await SeedSubscriptionAsync(db, Guid.NewGuid(), starter.DefinitionId, "wait-a", "shared.topic", "k1", "statevia.event.subscribe.0", DateTime.UtcNow);
+
+        // Act
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:key", CancellationToken.None);
+
+        // Assert
+        Assert.Empty(harness.WorkQueue.Items);
+        Assert.Single(harness.Dedup.Rows);
+    }
+
+    /// <summary>重複の確認の後に別の Worker が先に配送していたら、例外にせず、何も積まない。</summary>
+    [Fact]
+    public async Task PublishFromExecutionAsync_WhenConcurrentDeliveryCommittedFirst_DoesNotEnqueue()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var (harness, execution) = await ArrangePublisherWithWaitAsync(db);
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:key", CancellationToken.None);
+        harness.Dedup.HideFromNextRead = true;
+
+        // Act
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:key", CancellationToken.None);
+
+        // Assert
+        Assert.Single(harness.WorkQueue.Items);
+    }
+
+    /// <summary>一意制約違反でも、同じ冪等キーの記録が無ければ、配送済みと見なさずに例外を伝える。</summary>
+    [Fact]
+    public async Task PublishFromExecutionAsync_WhenOtherConstraintViolated_Throws()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var (harness, execution) = await ArrangePublisherWithWaitAsync(db);
+        harness.Dedup.ViolateOtherConstraint = true;
+
+        // Act
+        var act = () => harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:key", CancellationToken.None);
+
+        // Assert
+        await Assert.ThrowsAsync<Microsoft.EntityFrameworkCore.DbUpdateException>(act);
+        Assert.Empty(harness.WorkQueue.Items);
+    }
+
+    /// <summary>別のテナントに同じ冪等キーの記録があっても、一致したと見なさない。</summary>
+    [Fact]
+    public async Task PublishFromExecutionAsync_WhenOtherTenantUsedSameKey_StillEnqueues()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var (harness, execution) = await ArrangePublisherWithWaitAsync(db);
+        var otherKey = new CommandDedupService().Create("other-tenant", "v1:key", "POST", "/internal/event-publish")!.Value;
+        harness.Dedup.Rows.Add(new CommandDedupRow
+        {
+            DedupKey = otherKey.DedupKey,
+            Endpoint = otherKey.Endpoint,
+            IdempotencyKey = otherKey.IdempotencyKey,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(24)
+        });
+
+        // Act
+        await harness.Service.PublishFromExecutionAsync(execution, "shared.topic", "k1", "v1:key", CancellationToken.None);
+
+        // Assert
+        Assert.Single(harness.WorkQueue.Items);
+    }
+
+    /// <summary>HTTP 入口は、同じ topic / key を続けて送っても抑えず、冪等キーの記録も残さない。</summary>
+    [Fact]
+    public async Task PublishAsync_WhenSentTwice_EnqueuesTwiceWithoutDedupRecord()
+    {
+        // Arrange
+        using var db = new InMemoryTestDatabase();
+        var member = await SeedProjectMemberAsync(db, ProjectAccessRole.Executor);
+        var harness = CreateHarness(db, CallerContext(member.PrincipalId));
+        await SeedSubscriptionAsync(db, Guid.NewGuid(), member.DefinitionId, "wait-a", "shared.topic", "k1", "statevia.event.subscribe.0", DateTime.UtcNow);
+
+        // Act
+        await harness.Service.PublishAsync("shared.topic", "k1", CancellationToken.None);
+        await harness.Service.PublishAsync("shared.topic", "k1", CancellationToken.None);
+
+        // Assert
+        Assert.Equal(2, harness.WorkQueue.Items.Count);
+        Assert.Empty(harness.Dedup.Rows);
+    }
+
+    /// <summary>発行する実行と、それに一致する待機を 1 つずつ作る。</summary>
+    private static async Task<(Harness Harness, Guid ExecutionId)> ArrangePublisherWithWaitAsync(InMemoryTestDatabase db)
+    {
+        var starter = await SeedProjectMemberAsync(db, ProjectAccessRole.Executor);
+        var harness = CreateHarness(db, WorkerContext(), new FixedUserPrincipalDataAccess(starter.PrincipalId, TestTenantIds.T1TenantId));
+        var now = DateTime.UtcNow;
+        var execution = Guid.NewGuid();
+        await SeedExecutionAsync(db, execution, starter.DefinitionId, now, TestTenantIds.T1TenantId, starter.PrincipalId);
+        await SeedSubscriptionAsync(db, Guid.NewGuid(), starter.DefinitionId, "wait-a", "shared.topic", "k1", "statevia.event.subscribe.0", now);
+        return (harness, execution);
+    }
+
+    private sealed record Harness(EventIngressService Service, CapturingWorkQueue WorkQueue, ListLogger Logger, InMemoryCommandDedupRepository Dedup);
 
     private sealed record ProjectMember(Guid ProjectId, Guid DefinitionId, Guid PrincipalId);
 
@@ -389,18 +517,21 @@ public sealed class EventIngressServiceTests
         var transactions = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory));
         var workQueue = new CapturingWorkQueue();
         var logger = new ListLogger();
+        var dedup = new InMemoryCommandDedupRepository();
         var service = new EventIngressService(
             transactions,
             new ExecutionWaitRepository(db.Factory, new DefaultIdGenerator()),
             new ExecutionRepository(),
             principals ?? new MissingPrincipalDataAccess(),
             workQueue,
+            new CommandDedupService(),
+            dedup,
             new DefaultIdGenerator(),
             runtimeAuth ?? new AllowAllRuntimePermissionAuthorization(),
             tenantContext,
             logger,
             new FixedAuditContext());
-        return new Harness(service, workQueue, logger);
+        return new Harness(service, workQueue, logger, dedup);
     }
 
     /// <summary>HTTP の呼び出し元として、T1 に Principal を持つ文脈。</summary>

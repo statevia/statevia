@@ -23,6 +23,9 @@ public sealed class BuiltinCapabilityStatesTests
     private static StateContext MakeContext(IEventProvider events) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = events,
             Store = new FakeStore(),
             ExecutionId = Guid.NewGuid().ToString("D"),

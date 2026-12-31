@@ -262,4 +262,54 @@ public sealed class CommandDedupRepositoryTests
         // Assert
         Assert.Null(conflict);
     }
+
+    /// <summary>
+    /// 保持時間を過ぎた記録が残っていても、同じキーを使い直せる（一意制約違反にならず、新しい記録に置き換わる）。
+    /// </summary>
+    [Fact]
+    public async Task SaveAsync_WhenSameKeyExpired_ReplacesRow()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executor = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory));
+        var repo = new CommandDedupRepository();
+        var now = DateTime.UtcNow;
+        await executor.ExecuteReadCommittedAsync((uow, ct) => repo.SaveAsync(uow, CreateRow(now.AddHours(-25), "old"), ct));
+
+        // Act
+        await executor.ExecuteReadCommittedAsync((uow, ct) => repo.SaveAsync(uow, CreateRow(now, "new"), ct));
+
+        // Assert
+        await using var ctx = new CoreDbContext(db.Options);
+        Assert.Equal("new", Assert.Single(await ctx.CommandDedup.ToListAsync()).ResponseBody);
+    }
+
+    /// <summary>有効な記録は消さず、同じキーの追加は一意制約違反になる。</summary>
+    [Fact]
+    public async Task SaveAsync_WhenSameKeyStillValid_ThrowsUniqueViolation()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executor = new TestCoreTransactionExecutor(new TestCoreUnitOfWorkFactory(db.Factory));
+        var repo = new CommandDedupRepository();
+        var now = DateTime.UtcNow;
+        await executor.ExecuteReadCommittedAsync((uow, ct) => repo.SaveAsync(uow, CreateRow(now.AddHours(-23), "old"), ct));
+
+        // Act
+        var act = () => executor.ExecuteReadCommittedAsync((uow, ct) => repo.SaveAsync(uow, CreateRow(now, "new"), ct));
+
+        // Assert
+        await Assert.ThrowsAsync<DbUpdateException>(act);
+    }
+
+    private static CommandDedupRow CreateRow(DateTime createdAt, string body) => new()
+    {
+        DedupKey = "default|POST /v1/executions:reused",
+        Endpoint = "POST /v1/executions",
+        IdempotencyKey = "reused",
+        StatusCode = 201,
+        ResponseBody = body,
+        CreatedAt = createdAt,
+        ExpiresAt = createdAt.AddHours(24)
+    };
 }

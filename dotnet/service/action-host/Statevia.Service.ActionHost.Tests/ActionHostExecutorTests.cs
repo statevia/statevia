@@ -22,6 +22,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-deadline",
                 StateName = "Echo",
                 ActionId = "test.module.echo",
@@ -46,6 +49,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-publish",
                 StateName = "Publish",
                 ActionId = "statevia.action.builtin.event.publish",
@@ -71,6 +77,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-future-deadline",
                 StateName = "Echo",
                 ActionId = "test.module.echo",
@@ -97,6 +106,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-json-element",
                 StateName = "Json",
                 ActionId = "test.module.json",
@@ -121,6 +133,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-unsupported",
                 StateName = "Unsupported",
                 ActionId = "test.module.unsupported",
@@ -145,6 +160,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-deadline-running",
                 StateName = "Slow",
                 ActionId = "test.module.slow",
@@ -170,6 +188,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-deadline-and-cancel",
                 StateName = "Slow",
                 ActionId = "test.module.slow",
@@ -180,6 +201,68 @@ public sealed class ActionHostExecutorTests
 
         // Assert
         Assert.Equal((false, "DeadlineExceeded"), (result.Success, result.ErrorCode));
+    }
+
+    /// <summary>識別情報の無い要求（古い版の呼び出し元）では、空のキーを渡さず、Action を呼ばずに失敗を返す。</summary>
+    [Theory]
+    [InlineData("", 1, 1)]
+    [InlineData("v1:abc", 0, 1)]
+    [InlineData("v1:abc", 1, 0)]
+    public async Task ExecuteAsync_WithoutDeliveryIdentity_DoesNotInvokeAction(string key, int occurrence, int deliveryCount)
+    {
+        // Arrange
+        var executor = CreateExecutor(CreateEchoRegistration("test.module.echo"));
+
+        // Act
+        var result = await executor.ExecuteAsync(
+            new ActionExecutionRequest
+            {
+                IdempotencyKey = key,
+                Occurrence = occurrence,
+                DeliveryCount = deliveryCount,
+                ExecutionId = "exec-old-caller",
+                StateName = "Echo",
+                ActionId = "test.module.echo",
+                TenantId = "00000000-0000-4000-8000-000000000001",
+            },
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal((false, "InvalidDeliveryIdentity"), (result.Success, result.ErrorCode));
+    }
+
+    /// <summary>別プロセスの Host でも、要求の冪等キー・Occurrence・DeliveryCount・所有の世代が Action の実装に届く。</summary>
+    [Fact]
+    public async Task ExecuteAsync_ExposesDeliveryIdentityToAction()
+    {
+        // Arrange
+        (string Key, int Occurrence, int DeliveryCount, long? OwnerGeneration)? seen = null;
+        var executor = CreateExecutor(new LoadedActionRegistration(
+            "test.module.identity",
+            () => new DefaultStateExecutor((context, _, _) =>
+            {
+                seen = (context.IdempotencyKey, context.Occurrence, context.DeliveryCount, ActionOwnershipScope.OwnerGeneration);
+                return Task.FromResult<object?>(null);
+            }),
+            "test.module"));
+
+        // Act
+        await executor.ExecuteAsync(
+            new ActionExecutionRequest
+            {
+                IdempotencyKey = "v1:abc",
+                Occurrence = 3,
+                DeliveryCount = 2,
+                OwnerGeneration = 7,
+                ExecutionId = "exec-identity",
+                StateName = "Identity",
+                ActionId = "test.module.identity",
+                TenantId = "00000000-0000-4000-8000-000000000001",
+            },
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(("v1:abc", 3, 2, 7L), seen);
     }
 
     /// <summary>期限より前に呼び出し側が取り消した Action は Cancelled を返す。</summary>
@@ -194,6 +277,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-cancel-before-deadline",
                 StateName = "Slow",
                 ActionId = "test.module.slow",
@@ -219,6 +305,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-cancel",
                 StateName = "Slow",
                 ActionId = "test.module.slow",
@@ -242,6 +331,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-fail",
                 StateName = "Fail",
                 ActionId = "test.module.fail",
@@ -266,6 +358,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-object",
                 StateName = "Object",
                 ActionId = "test.module.object",
@@ -290,6 +385,9 @@ public sealed class ActionHostExecutorTests
         var result = await executor.ExecuteAsync(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec-null",
                 StateName = "Null",
                 ActionId = "test.module.null",

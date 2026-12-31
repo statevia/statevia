@@ -190,7 +190,7 @@ ui                                       → service/api（HTTP のみ）
 | 依存 | 理由 | 解消の方針 |
 | --- | --- | --- |
 | `service/runtime` の Worker / Scheduler（`Statevia.Service.Runtime.Worker` / `.Scheduler`）→ `service/api`（`Statevia.Service.Api`） | 実行ランタイムの組み立て（`AddStateviaExecutionRuntime`。Module ホスト・Docker・各 Backend の登録）と、Action の Catalog / Policy / Backend の型が `Statevia.Service.Api` の中にある。分離した Worker / Scheduler はこれを使うため API のアセンブリを参照している | Catalog / Policy / Backend を HTTP のプロジェクトの外へ出し、Worker は Service.Api を参照しない（同 Spec の要件 1・2） |
-| `core/application`（`Statevia.Core.Application`）→ EF Core（`Microsoft.EntityFrameworkCore` のパッケージ） | 一意制約違反（重複キー）を見分けるため、ユースケースが `DbUpdateException` を捕捉している（`DefinitionService`、`ExecutionIdempotencyService`、`ExecutionScheduleDispatchService`、`SystemScheduleProvisioner`、`EventDeliveryRetryPolicy` の 5 ファイル）。Application.Contracts の行型も EF のエンティティと同じ形である | Contracts からテーブル行型をなくし、`DbUpdateException` の変換を Infrastructure（DbContext の `SaveChangesAsync`）へ移して、Application が EF の型を参照しないようにする（同 Spec の要件 6） |
+| `core/application`（`Statevia.Core.Application`）→ EF Core（`Microsoft.EntityFrameworkCore` のパッケージ） | 一意制約違反（重複キー）を見分けるため、ユースケースが `DbUpdateException` を捕捉している（`DefinitionService`、`EventIngressService`、`ExecutionIdempotencyService`、`ExecutionLifecycleCommandService`、`ExecutionScheduleDispatchService`、`ExecutionWaitEventService`、`SystemScheduleProvisioner`、`EventDeliveryRetryPolicy` の 8 ファイル）。Application.Contracts の行型も EF のエンティティと同じ形である | Contracts からテーブル行型をなくし、`DbUpdateException` の変換を Infrastructure（DbContext の `SaveChangesAsync`）へ移して、Application が EF の型を参照しないようにする（同 Spec の要件 6） |
 
 ---
 

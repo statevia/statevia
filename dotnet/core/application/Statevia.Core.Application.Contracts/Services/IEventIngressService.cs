@@ -40,10 +40,13 @@ public interface IEventIngressService
     /// <remarks>
     /// 開始者は発行した実行の Snapshot の <c>StartedByPrincipalId</c>（定期実行は run-as、子のワークフローは親の開始者）。
     /// 開始者が無効化・削除されていれば照合せず、警告ログだけを残して成功する。
+    /// 同じ <paramref name="idempotencyKey"/> の配送を 24 時間以内に受け付け済みなら、何も投入せずに成功する（Action の再発行で二重に配送しない）。
+    /// 一致が 0 件だった配送も受け付け済みとして扱う。24 時間を過ぎた再発行は、もう一度配送する。
     /// </remarks>
     /// <param name="publishingExecutionId">発行した実行（<c>StateContext.ExecutionId</c>）。</param>
     /// <param name="topic">トピック（必須。前後空白は trim）。</param>
     /// <param name="key">相関キー（未指定・空白は空文字）。</param>
+    /// <param name="idempotencyKey">Action の冪等キー（<c>StateContext.IdempotencyKey</c>）。</param>
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>Resume ワークの投入が終わると完了するタスク。</returns>
     /// <exception cref="InvalidOperationException">発行した実行の行か Snapshot が無いとき（データの不整合）。</exception>
@@ -51,5 +54,6 @@ public interface IEventIngressService
         Guid publishingExecutionId,
         string topic,
         string key,
+        string idempotencyKey,
         CancellationToken ct);
 }

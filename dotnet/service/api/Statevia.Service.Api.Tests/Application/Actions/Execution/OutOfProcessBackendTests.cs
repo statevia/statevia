@@ -28,6 +28,9 @@ public sealed class OutOfProcessBackendTests
         var sut = new OutOfProcessBackend(client);
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-oop-1",
             StateName = "Echo",
             ActionId = "test.module.echo",
@@ -113,6 +116,9 @@ public sealed class OutOfProcessBackendTests
         var sut = new OutOfProcessBackend(client, timeProvider: new FixedClock());
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-oop-deadline",
             StateName = "Echo",
             ActionId = "test.module.action",

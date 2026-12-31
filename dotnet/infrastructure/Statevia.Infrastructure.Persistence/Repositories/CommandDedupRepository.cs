@@ -36,9 +36,15 @@ internal sealed class CommandDedupRepository : ICommandDedupRepository
     }
 
     /// <inheritdoc />
-    public Task SaveAsync(ICoreUnitOfWork uow, CommandDedupRow row, CancellationToken ct)
+    /// <remarks>期限切れの削除は、同じキーの要求が同時に来ても 1 つだけが通るように、更新ではなく削除と追加に分ける。</remarks>
+    public async Task SaveAsync(ICoreUnitOfWork uow, CommandDedupRow row, CancellationToken ct)
     {
-        uow.GetDb().CommandDedup.Add(row);
-        return Task.CompletedTask;
+        ArgumentNullException.ThrowIfNull(row);
+        var db = uow.GetDb();
+        await db.CommandDedup
+            .Where(x => x.DedupKey == row.DedupKey && x.ExpiresAt <= row.CreatedAt)
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
+        db.CommandDedup.Add(row);
     }
 }

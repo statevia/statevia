@@ -76,6 +76,9 @@ public sealed class ActionHostGrpcInvokerTests
     private static ActionExecutionRequest CreateRequest(DateTimeOffset? deadline) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "Call",
             ActionId = "statevia.action.builtin.execution.noop",

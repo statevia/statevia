@@ -304,6 +304,9 @@ public sealed partial class TenantActionBindingTests
     private static ActionExecutionRequest Request(Guid tenantId, string actionId, ActionBindingReferences references) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec",
             StateName = "Query",
             ActionId = actionId,

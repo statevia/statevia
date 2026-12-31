@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Statevia.Core.Application.Infrastructure;
 
 namespace Statevia.Core.Application.Services;
 
@@ -13,12 +15,18 @@ namespace Statevia.Core.Application.Services;
 /// <see cref="EventIngressLogMessages.EventIngressSubscriptionsOutOfScope"/> に残す。
 /// </para>
 /// <para>topic / key は正規化後の厳密一致。配信者は遷移名（event）を指定しない。</para>
+/// <para>
+/// <c>event.publish</c> の配送は、Action の冪等キーの記録（<c>command_dedup</c>、24 時間）と Resume ワークを 1 つのトランザクションで書く。
+/// 記録だけ、またはワークだけが残ることはない。
+/// </para>
 /// </remarks>
-/// <param name="transactions">読み取りトランザクション実行。</param>
+/// <param name="transactions">トランザクション実行。</param>
 /// <param name="waits">Wait 購読照合。</param>
 /// <param name="executions">発行した実行の読み取り（<c>event.publish</c>）。</param>
 /// <param name="principals">開始者の有効性の確認（<c>event.publish</c>）。</param>
 /// <param name="workQueue">Resume ワーク投入。</param>
+/// <param name="dedupService">冪等キーの組み立て。</param>
+/// <param name="dedup">冪等キーの記録（<c>command_dedup</c>）。</param>
 /// <param name="idGenerator">ワーク ID 生成。</param>
 /// <param name="runtimeAuth">Runtime permission 認可。</param>
 /// <param name="tenantContext">現在テナント文脈。</param>
@@ -34,6 +42,8 @@ internal sealed class EventIngressService(
     IExecutionRepository executions,
     IPrincipalDataAccess principals,
     IExecutionWorkQueue workQueue,
+    ICommandDedupService dedupService,
+    ICommandDedupRepository dedup,
     IIdGenerator idGenerator,
     IRuntimePermissionAuthorization runtimeAuth,
     ITenantContextAccessor tenantContext,
@@ -45,6 +55,12 @@ internal sealed class EventIngressService(
 
     /// <summary><c>event.publish</c> 入口のログ上の名前。</summary>
     private const string ExecutionOrigin = "execution";
+
+    /// <summary><c>event.publish</c> の冪等キーの記録に使う内部の経路の名前。HTTP の経路と混ざらないようにする。</summary>
+    private const string PublishDedupPath = "/internal/event-publish";
+
+    /// <summary>記録に残す状態コード。応答の本文は無い。</summary>
+    private const int HttpStatus204NoContent = 204;
 
     /// <inheritdoc />
     public async Task PublishAsync(
@@ -79,9 +95,11 @@ internal sealed class EventIngressService(
         Guid publishingExecutionId,
         string topic,
         string key,
+        string idempotencyKey,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topic);
+        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
 
         await runtimeAuth
             .EnsurePermissionAsync(RuntimePermissionRequirements.ExecutionsWrite, ct)
@@ -89,6 +107,14 @@ internal sealed class EventIngressService(
 
         if (tenantContext.TenantId is not { } tenantId)
             return;
+
+        var dedupKey = dedupService.Create(
+            tenantContext.GetRequiredTenantKey(), idempotencyKey, "POST", PublishDedupPath);
+        if (dedupKey is { } lookupKey && await IsDispatchedAsync(lookupKey, ct).ConfigureAwait(false))
+        {
+            logger.EventPublishAlreadyDispatched(tenantId, publishingExecutionId);
+            return;
+        }
 
         var starterPrincipalId = await ResolveStarterPrincipalIdAsync(tenantId, publishingExecutionId, ct)
             .ConfigureAwait(false);
@@ -108,7 +134,8 @@ internal sealed class EventIngressService(
                     starterPrincipalId,
                     ExecutionOrigin,
                     AuditOrigin.System,
-                    publishingExecutionId),
+                    publishingExecutionId,
+                    dedupKey),
                 topic,
                 key,
                 ct)
@@ -141,12 +168,24 @@ internal sealed class EventIngressService(
     /// <param name="Origin">ログ上の入口の名前。</param>
     /// <param name="AuditOrigin">Resume ワークの列に写す Actor と相関 ID。</param>
     /// <param name="PublishingExecutionId"><c>event.publish</c> で発行した実行。HTTP 入口では null。</param>
+    /// <param name="DedupKey"><c>event.publish</c> の冪等キー。HTTP 入口では null（重複を抑えない）。</param>
     private sealed record DispatchScope(
         Guid TenantId,
         Guid EvaluatedPrincipalId,
         string Origin,
         AuditOrigin AuditOrigin,
-        Guid? PublishingExecutionId);
+        Guid? PublishingExecutionId,
+        CommandDedupKey? DedupKey = null);
+
+    /// <summary>同じ冪等キーの配送を受け付け済みか。</summary>
+    /// <param name="key">冪等キー。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>有効な記録があれば true。</returns>
+    private async Task<bool> IsDispatchedAsync(CommandDedupKey key, CancellationToken ct) =>
+        await transactions.ExecuteReadOnlyAsync(
+                (uow, innerCt) => dedup.FindValidAsync(uow, key.DedupKey, DateTime.UtcNow, innerCt),
+                ct)
+            .ConfigureAwait(false) is not null;
 
     /// <summary>判定する Principal の範囲に入る購読だけ Resume ワークを積む。</summary>
     /// <param name="scope">入口の情報。</param>
@@ -181,7 +220,8 @@ internal sealed class EventIngressService(
         if (outOfScopeCount > 0)
             logger.EventIngressSubscriptionsOutOfScope(tenantId, origin, matches.Count, outOfScopeCount);
 
-        if (inScope.Count == 0)
+        // 冪等キーがあるときは 0 件でも記録する。再発行までの間に始まった待機へ、遅れて配送しないため。
+        if (inScope.Count == 0 && scope.DedupKey is null)
             return;
 
         var now = DateTime.UtcNow;
@@ -207,7 +247,61 @@ internal sealed class EventIngressService(
             })
             .ToList();
 
-        await workQueue.EnqueueManyAsync(items, ct).ConfigureAwait(false);
+        if (scope.DedupKey is not { } dedupKey)
+        {
+            await workQueue.EnqueueManyAsync(items, ct).ConfigureAwait(false);
+            return;
+        }
+
+        await RecordAndEnqueueAsync(dedupKey, items, now, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>冪等キーの記録と Resume ワークを 1 つのトランザクションで書く。</summary>
+    /// <remarks>同じキーの配送が先に記録されていたら、何も書かずに終わる。</remarks>
+    /// <param name="dedupKey">冪等キー。</param>
+    /// <param name="items">積む Resume ワーク（0 件もある）。</param>
+    /// <param name="now">記録の作成日時。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>書き込みが終わると完了するタスク。</returns>
+    private async Task RecordAndEnqueueAsync(
+        CommandDedupKey dedupKey,
+        List<ExecutionWorkItemRow> items,
+        DateTime now,
+        CancellationToken ct)
+    {
+        try
+        {
+            await transactions.ExecuteReadCommittedAsync(
+                    async (uow, innerCt) =>
+                    {
+                        await dedup.SaveAsync(
+                                uow,
+                                new CommandDedupRow
+                                {
+                                    DedupKey = dedupKey.DedupKey,
+                                    Endpoint = dedupKey.Endpoint,
+                                    IdempotencyKey = dedupKey.IdempotencyKey,
+                                    RequestHash = null,
+                                    StatusCode = HttpStatus204NoContent,
+                                    ResponseBody = null,
+                                    CreatedAt = now,
+                                    ExpiresAt = now.Add(CommandDedupRetention.Duration)
+                                },
+                                innerCt)
+                            .ConfigureAwait(false);
+                        if (items.Count > 0)
+                            await workQueue.EnqueueManyAsync(uow, items, innerCt).ConfigureAwait(false);
+                    },
+                    ct)
+                .ConfigureAwait(false);
+        }
+        catch (DbUpdateException exception) when (EventDeliveryRetryPolicy.IsUniqueConstraintViolation(exception))
+        {
+            // 再発行と、止まったと見なされた元の Action が重なり、先にコミットした側が配送した。
+            // 記録が無ければ別の制約違反なので、配送したことにしない。
+            if (!await IsDispatchedAsync(dedupKey, ct).ConfigureAwait(false))
+                throw;
+        }
     }
 
     /// <summary>key 未指定・空白を空文字へ正規化する。</summary>

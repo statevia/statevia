@@ -105,6 +105,9 @@ public sealed class OutOfProcessExecutionIntegrationTests : IAsyncLifetime
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-oop-integration",
@@ -112,6 +115,9 @@ public sealed class OutOfProcessExecutionIntegrationTests : IAsyncLifetime
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-oop-integration",
             StateName = "Echo",
             ActionId = "test.module.echo",

@@ -14,10 +14,12 @@ internal interface IChildWorkflowRunner
 /// <param name="DefinitionId">定義 ID（display または UUID）。</param>
 /// <param name="Input">開始入力（任意）。</param>
 /// <param name="ParentExecutionId">workflow Action を実行中の親実行 ID。</param>
+/// <param name="IdempotencyKey">Action の冪等キー。同じキーの開始は、24 時間以内なら先に開始した子を返す。</param>
 internal sealed record ChildWorkflowRequest(
     string DefinitionId,
     object? Input,
-    Guid ParentExecutionId);
+    Guid ParentExecutionId,
+    string IdempotencyKey);
 
 /// <summary>子ワークフロー起動結果。</summary>
 /// <param name="WorkflowId">実行 UUID 文字列。</param>

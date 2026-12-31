@@ -1,4 +1,5 @@
 using Statevia.Core.Actions.Abstractions.Execution;
+using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Service.Api.Application.Actions.Execution;
 
@@ -17,13 +18,21 @@ public sealed class StateActionExecutorAdapterTests
             ActionExecutionRequest request,
             StateContext stateContext,
             object? runtimeInput,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(_result);
+            CancellationToken cancellationToken)
+        {
+            LastRequest = request;
+            return Task.FromResult(_result);
+        }
+
+        public ActionExecutionRequest? LastRequest { get; private set; }
     }
 
     private static StateContext CreateContext() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -44,7 +53,8 @@ public sealed class StateActionExecutorAdapterTests
             {
                 Success = true,
                 RuntimeOutput = expected,
-            }));
+            }),
+            new ExecutionOwnershipTracker());
         var ctx = CreateContext();
 
         // Act
@@ -69,7 +79,8 @@ public sealed class StateActionExecutorAdapterTests
                 Success = false,
                 ErrorCode = "SandboxTimeout",
                 ErrorMessage = internalMessage,
-            }));
+            }),
+            new ExecutionOwnershipTracker());
         var ctx = CreateContext();
 
         // Act
@@ -80,5 +91,43 @@ public sealed class StateActionExecutorAdapterTests
         Assert.Equal(NodeFailureCodes.ActionTimeout, ex.Failure.Code);
         Assert.DoesNotContain(internalMessage, ex.Message, StringComparison.Ordinal);
         Assert.Null(ex.InnerException);
+    }
+
+    /// <summary>冪等キー・Occurrence・DeliveryCount と、この Worker が持つ所有の世代を要求に載せる。所有の無い実行では世代を載せない。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_PassesDeliveryIdentityAndOwnerGeneration(bool owned)
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var ownership = new ExecutionOwnershipTracker();
+        if (owned)
+            ownership.Set(executionId, "worker-1", ownerGeneration: 7, checkpointSeq: 1);
+        var executor = new StubActionExecutor(new ActionExecutionResult { Success = true });
+        var sut = new StateActionExecutorAdapter(
+            "test.action",
+            resolvedModuleVersion: null,
+            ActionExecutionTestSupport.DefaultTenantId.ToString("D"),
+            executor,
+            ownership);
+        var ctx = new StateContext
+        {
+            IdempotencyKey = "v1:abc",
+            Occurrence = 3,
+            DeliveryCount = 2,
+            Events = null!,
+            Store = null!,
+            ExecutionId = executionId.ToString("D"),
+            StateName = "A",
+        };
+
+        // Act
+        await sut.ExecuteAsync(ctx, null, CancellationToken.None);
+
+        // Assert
+        var request = executor.LastRequest!;
+        Assert.Equal(("v1:abc", 3, 2), (request.IdempotencyKey, request.Occurrence, request.DeliveryCount));
+        Assert.Equal(owned ? 7L : null, request.OwnerGeneration);
     }
 }

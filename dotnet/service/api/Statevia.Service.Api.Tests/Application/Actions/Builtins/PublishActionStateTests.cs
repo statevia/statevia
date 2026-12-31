@@ -29,6 +29,7 @@ public sealed class PublishActionStateTests
         var result = await sut.ExecuteAsync(MakeContext(events, publishingExecutionId), input, CancellationToken.None);
 
         // Assert
+        Assert.Equal("v1:test", ingress.LastIdempotencyKey);
         var map = Assert.IsType<Dictionary<string, object?>>(result);
         Assert.Equal("payment.completed", map["topic"]);
         Assert.True(Assert.IsType<bool>(map["dispatched"]));
@@ -98,6 +99,9 @@ public sealed class PublishActionStateTests
         var input = JsonSerializer.SerializeToElement(new { topic = "payment.completed" });
         var context = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = new TrackingEventProvider(),
             Store = new NoopStore(),
             ExecutionId = "not-a-guid",
@@ -288,6 +292,8 @@ public sealed class PublishActionStateTests
             new ExecutionRepository(),
             new FixedUserPrincipalDataAccess(publisher.StarterPrincipalId, TestTenantIds.T1TenantId),
             workQueue,
+            new CommandDedupService(),
+            new InMemoryCommandDedupRepository(),
             new DefaultIdGenerator(),
             new AllowAllRuntimePermissionAuthorization(),
             workerContext,
@@ -306,6 +312,9 @@ public sealed class PublishActionStateTests
     private static StateContext MakeContext(IEventProvider events, Guid executionId) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = events,
             Store = new NoopStore(),
             ExecutionId = executionId.ToString("D"),
@@ -441,17 +450,19 @@ public sealed class PublishActionStateTests
         public Guid? LastPublishingExecutionId { get; private set; }
         public string? LastTopic { get; private set; }
         public string? LastKey { get; private set; }
+        public string? LastIdempotencyKey { get; private set; }
         public int CallCount { get; private set; }
 
         public Task PublishAsync(string topic, string key, CancellationToken ct) =>
             throw new InvalidOperationException("event.publish must not use the HTTP entry point.");
 
-        public Task PublishFromExecutionAsync(Guid publishingExecutionId, string topic, string key, CancellationToken ct)
+        public Task PublishFromExecutionAsync(Guid publishingExecutionId, string topic, string key, string idempotencyKey, CancellationToken ct)
         {
             CallCount++;
             LastPublishingExecutionId = publishingExecutionId;
             LastTopic = topic;
             LastKey = key;
+            LastIdempotencyKey = idempotencyKey;
             return Task.CompletedTask;
         }
     }

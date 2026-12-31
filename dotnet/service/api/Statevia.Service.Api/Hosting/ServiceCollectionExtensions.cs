@@ -163,6 +163,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DefinitionLoadStrategy>();
         services.AddSingleton<IDefinitionLoadStrategy>(sp => sp.GetRequiredService<DefinitionLoadStrategy>());
         services.AddSingleton<IDefinitionCompilerService, DefinitionCompilerService>();
+        services.AddSingleton<IActionDeliveryPolicyResolver, ActionDeliveryPolicyResolver>();
         AddEventDeliveryRetryOptions(services, configuration);
         AddForkChildExpansionOptions(services, configuration);
         services.AddHttpContextAccessor();
@@ -268,6 +269,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DefinitionLoadStrategy>();
         services.AddSingleton<IDefinitionLoadStrategy>(sp => sp.GetRequiredService<DefinitionLoadStrategy>());
         services.AddSingleton<IDefinitionCompilerService, DefinitionCompilerService>();
+        services.AddSingleton<IActionDeliveryPolicyResolver, ActionDeliveryPolicyResolver>();
         AddEventDeliveryRetryOptions(services, configuration);
         AddForkChildExpansionOptions(services, configuration);
         services.TryAddSingleton<IUnexpectedExceptionReporter>(NullUnexpectedExceptionReporter.Instance);

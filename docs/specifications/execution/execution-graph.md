@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.9 |
-| 更新日 | 2026-12-28 |
+| Version | 1.10 |
+| 更新日 | 2026-12-31 |
 | 関連 | [api-http.md](../api-http.md), [concepts/execution-model.md](../../concepts/execution-model.md), [fork-join.md](fork-join.md) |
 
 ---
+
+**Version 1.10（2026-12-31）**: 公開コードに `action.outcome_unknown`（結果不明）を足した（§4.1）。
 
 **Version 1.9（2026-12-28）**: 深すぎる `input` の失敗だけで同じ状態へ戻る定義は、2 回目の失敗で実行を `Failed` にすると決めた（§4.2）。
 
@@ -163,6 +165,7 @@
 | `action.timeout` | アクションの実行が時間切れになった | なし |
 | `action.not_found` | アクションが見つからない、または実行テナントから見えない | なし |
 | `action.sandbox.not_configured` | サンドボックスのランタイムが構成されていない | なし |
+| `action.outcome_unknown` | 結果不明。`no-redeliver` の Action を呼んだ後、結果を保存する前にプロセスが止まり、成功したか失敗したかが分からない。Action は呼び直さず、`on.Failed` へも進まない（[execution-guarantees.md](../actions/execution-guarantees.md)） | なし |
 | `action.failed` | 上記以外の Action の失敗（モジュールの任意コード、捕捉した一般例外を含む） | なし |
 | `execution.interrupted` | 実行を動かしていたプロセスが最初の待機より前に止まり、続きから再開できなかった（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Action の失敗ではなく、Action は成功する途中だったかもしれない。`completedAt` は中断と判定した時刻 | なし |
 | `execution.value.too_deep` | `input` / `output` / `vars` の値のネストが深すぎて、実行の記録に残せない（[§4.2](#42-値の深さの上限)） | なし |

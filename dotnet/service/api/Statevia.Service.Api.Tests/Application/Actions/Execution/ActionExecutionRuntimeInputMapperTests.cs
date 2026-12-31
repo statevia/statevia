@@ -14,6 +14,9 @@ public sealed class ActionExecutionRuntimeInputMapperTests
         // Arrange
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "Echo",
             ActionId = "test.module.echo",

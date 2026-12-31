@@ -75,12 +75,12 @@ internal sealed class ExecutionIdempotencyService(
     /// Start の command_dedup からキャッシュ応答を復元する。衝突ハッシュがあれば例外。
     /// </summary>
     /// <param name="dedupKey">command dedup キー。</param>
-    /// <param name="requestHash">今回のリクエストハッシュ。</param>
+    /// <param name="requestHash">今回のリクエストハッシュ。null のときは、本文の違いを競合として調べない（実行の中の Action からの開始）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>キャッシュされた Start 応答。無ければ null。</returns>
     public async Task<ExecutionResponse?> TryGetIdempotentStartResponseAsync(
         CommandDedupKey? dedupKey,
-        string requestHash,
+        string? requestHash,
         CancellationToken ct)
     {
         if (dedupKey is not { } key)
@@ -100,6 +100,11 @@ internal sealed class ExecutionIdempotencyService(
             {
                 return cached;
             }
+        }
+
+        if (requestHash is null)
+        {
+            return null;
         }
 
         var conflicting = await executor.ExecuteReadOnlyAsync(

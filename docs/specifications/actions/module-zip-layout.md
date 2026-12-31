@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 2.1 |
-| 更新日 | 2026-12-30 |
+| Version | 2.2 |
+| 更新日 | 2026-12-31 |
 | 関連 | [platform.md](platform.md), [guides/operations-docker.md](../../guides/operations-docker.md) |
 
 ---
+
+**Version 2.2（2026-12-31）**: `deliveryPolicy` が停止後の再発行に効くようになった（§1.2）。
 
 **Version 2.1（2026-12-30）**: `resources` が実行に効くようになった（§1.2）。
 
@@ -112,7 +114,7 @@ actions:
 - スキーマに無いキーは違反にする。綴りの誤りを見落とさないため。
 - UTF-8 で 1 MiB まで。YAML のエイリアスは使えない。
 - 起動口の型は、公開の引数なしコンストラクタを持つ。実行のたびに新しく生成するので、フィールドの値は次の実行に残らない。
-- `deliveryPolicy` はいまは宣言だけで、Service API の停止後の再実行にはまだ効かない。
+- `deliveryPolicy` は、発行済みのまま残った Checkpoint から続けるときに効く。待機から再開した後の停止のように、効かない場合がある（[execution-guarantees.md §3](execution-guarantees.md#3-配送ポリシー)）。
 - `resources` は推奨値で、テナントやデプロイの制限を広げない。Container では 3 つとも、OutOfProcess では `timeoutSeconds` だけが効き、InProcess では効かない（[platform.md §4.4](platform.md#44-作者が推奨するリソース)）。
 - 秘密は書かない。シークレットは Action Binding で渡す。
 

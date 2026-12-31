@@ -18,6 +18,7 @@ const fixedTextCodes = [
   ["action.timeout", "timeout"],
   ["action.not_found", "notFound"],
   ["action.sandbox.not_configured", "sandboxNotConfigured"],
+  ["action.outcome_unknown", "outcomeUnknown"],
   ["execution.interrupted", "executionInterrupted"],
   ["execution.value.too_deep", "executionValueTooDeep"],
 ] as const;

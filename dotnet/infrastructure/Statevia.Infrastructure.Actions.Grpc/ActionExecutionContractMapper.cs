@@ -23,7 +23,13 @@ public static class ActionExecutionContractMapper
             StateName = request.StateName,
             ActionId = request.ActionId,
             TenantId = request.TenantId,
+            IdempotencyKey = request.IdempotencyKey,
+            Occurrence = request.Occurrence,
+            DeliveryCount = request.DeliveryCount,
         };
+
+        if (request.OwnerGeneration is { } ownerGeneration)
+            rpc.OwnerGeneration = ownerGeneration;
 
         if (request.Input is { } input)
             rpc.InputJson = input.GetRawText();
@@ -70,6 +76,10 @@ public static class ActionExecutionContractMapper
             StateName = rpc.StateName,
             ActionId = rpc.ActionId,
             TenantId = rpc.TenantId,
+            IdempotencyKey = rpc.IdempotencyKey,
+            Occurrence = rpc.Occurrence,
+            DeliveryCount = rpc.DeliveryCount,
+            OwnerGeneration = rpc.HasOwnerGeneration ? rpc.OwnerGeneration : null,
             Input = ParseOptionalJson(rpc.InputJson),
             CorrelationId = string.IsNullOrWhiteSpace(rpc.CorrelationId) ? null : rpc.CorrelationId,
             Deadline = rpc.HasDeadlineUnixMs

@@ -15,6 +15,9 @@ public sealed class ActionExecutionContractMapperTests
         var deadline = new DateTimeOffset(2026, 6, 21, 12, 0, 0, TimeSpan.Zero);
         var original = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "SendMail",
             ActionId = "test.module.send",
@@ -50,6 +53,9 @@ public sealed class ActionExecutionContractMapperTests
         const string password = "smtp-secret-value";
         var original = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-smtp",
             StateName = "SendMail",
             ActionId = NotificationSmtpDispatch.ActionId,
@@ -77,6 +83,9 @@ public sealed class ActionExecutionContractMapperTests
         // Arrange
         var original = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-smtp-blank",
             StateName = "SendMail",
             ActionId = NotificationSmtpDispatch.ActionId,
@@ -102,6 +111,9 @@ public sealed class ActionExecutionContractMapperTests
         // Arrange
         var original = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-min",
             StateName = "noop",
             ActionId = "statevia.builtin.noop",
@@ -172,6 +184,9 @@ public sealed class ActionExecutionContractMapperTests
         const string secret = "binding-secret-value-9f3a";
         var original = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "Query",
             ActionId = "acme.order.query",
@@ -206,5 +221,32 @@ public sealed class ActionExecutionContractMapperTests
 
         // Assert
         Assert.NotNull(clientType);
+    }
+
+    /// <summary>冪等キー・Occurrence・DeliveryCount・所有の世代が往復で変わらない。世代が無いときは 0 ではなく null のままにする。</summary>
+    [Theory]
+    [InlineData(5L)]
+    [InlineData(null)]
+    public void Request_RoundTrip_PreservesDeliveryIdentity(long? ownerGeneration)
+    {
+        // Arrange
+        var original = new ActionExecutionRequest
+        {
+            IdempotencyKey = "v1:abc",
+            Occurrence = 3,
+            DeliveryCount = 2,
+            OwnerGeneration = ownerGeneration,
+            ExecutionId = "exec-1",
+            StateName = "Charge",
+            ActionId = "test.module.charge",
+            TenantId = "11111111-1111-1111-1111-111111111111",
+        };
+
+        // Act
+        var restored = ActionExecutionContractMapper.FromRpcRequest(ActionExecutionContractMapper.ToRpcRequest(original));
+
+        // Assert
+        Assert.Equal(("v1:abc", 3, 2), (restored.IdempotencyKey, restored.Occurrence, restored.DeliveryCount));
+        Assert.Equal(ownerGeneration, restored.OwnerGeneration);
     }
 }

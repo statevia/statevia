@@ -32,7 +32,7 @@ public sealed class ChildWorkflowRunnerTests
 
         // Act
         var result = await runner.RunAsync(
-            new ChildWorkflowRequest("def-1", Input: null, parentExecutionId),
+            new ChildWorkflowRequest("def-1", Input: null, parentExecutionId, "v1:child"),
             CancellationToken.None);
 
         // Assert
@@ -40,6 +40,7 @@ public sealed class ChildWorkflowRunnerTests
         Assert.Equal("wf-1", result.DisplayId);
         Assert.Equal("ACTIVE", result.Status);
         Assert.Equal("POST", executions.LastRequestContext?.Method);
+        Assert.Equal("v1:child", executions.LastIdempotencyKey);
         Assert.Equal(parentExecutionId, executions.LastRequestContext?.ParentExecutionId);
     }
 
@@ -56,7 +57,7 @@ public sealed class ChildWorkflowRunnerTests
 
         // Act / Assert
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            runner.RunAsync(new ChildWorkflowRequest("def-1", null, Guid.NewGuid()), CancellationToken.None));
+            runner.RunAsync(new ChildWorkflowRequest("def-1", null, Guid.NewGuid(), "v1:child"), CancellationToken.None));
     }
 
     /// <summary>親実行 ID が空なら開始しない。</summary>
@@ -74,7 +75,7 @@ public sealed class ChildWorkflowRunnerTests
 
         // Act / Assert
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            runner.RunAsync(new ChildWorkflowRequest("def-1", null, Guid.Empty), CancellationToken.None));
+            runner.RunAsync(new ChildWorkflowRequest("def-1", null, Guid.Empty, "v1:child"), CancellationToken.None));
     }
 
     /// <summary>JsonElement 入力はそのまま Start に渡る。</summary>
@@ -102,7 +103,7 @@ public sealed class ChildWorkflowRunnerTests
 
         // Act
         var result = await runner.RunAsync(
-            new ChildWorkflowRequest("def-1", doc.RootElement, Guid.NewGuid()),
+            new ChildWorkflowRequest("def-1", doc.RootElement, Guid.NewGuid(), "v1:child"),
             CancellationToken.None);
 
         // Assert
@@ -139,6 +140,8 @@ public sealed class ChildWorkflowRunnerTests
 
         public CommandRequestContext? LastRequestContext { get; private set; }
 
+        public string? LastIdempotencyKey { get; private set; }
+
         public Task<ExecutionResponse> StartAsync(
             StartExecutionRequest request,
             string? idempotencyKey,
@@ -146,6 +149,7 @@ public sealed class ChildWorkflowRunnerTests
             CancellationToken ct)
         {
             LastRequestContext = requestContext;
+            LastIdempotencyKey = idempotencyKey;
             return Task.FromResult(StartResult);
         }
 

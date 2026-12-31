@@ -346,6 +346,9 @@ public sealed class SandboxActionBackendTests
         {
             Request = new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = invocation.Request.ExecutionId,
                 StateName = invocation.Request.StateName,
                 ActionId = invocation.Request.ActionId,
@@ -409,6 +412,9 @@ public sealed class SandboxActionBackendTests
     {
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-sandbox-1",
             StateName = "A",
             ActionId = "test.module.action",

@@ -60,6 +60,9 @@ public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
         using var inputDocument = System.Text.Json.JsonDocument.Parse("""{"message":"ephemeral"}""");
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-ephemeral-1",
             StateName = "Echo",
             ActionId = "test.module.echo",
@@ -82,6 +85,9 @@ public sealed class GrpcEphemeralActionHostExecutorTests : IAsyncLifetime
         var sut = new GrpcEphemeralActionHostExecutor();
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-ephemeral-2",
             StateName = "Echo",
             ActionId = "test.module.echo",

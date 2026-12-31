@@ -342,10 +342,13 @@ public sealed class ExecutionServiceTests
         public void Run(string executionId, Func<string, ActionDeliveryPolicy>? deliveryPolicy = null)
         {
             _ = executionId;
-            _ = deliveryPolicy;
+            LastDeliveryPolicy = deliveryPolicy;
             RunCalls += 1;
             RuntimeCallOrder.Add("Run");
         }
+
+        /// <summary>最後の <see cref="Run"/> に渡された配送ポリシーの引き方。</summary>
+        public Func<string, ActionDeliveryPolicy>? LastDeliveryPolicy { get; private set; }
 
         /// <summary><see cref="Run"/> が呼ばれた回数。</summary>
         public int RunCalls { get; private set; }
@@ -533,6 +536,9 @@ public sealed class ExecutionServiceTests
     {
         public CommandDedupRow? NextFindValid { get; set; }
 
+        /// <summary>非 null のとき、記録のキーで引いた結果を <see cref="NextFindValid"/> の代わりに返す。</summary>
+        public Func<string, CommandDedupRow?>? FindValidByKey { get; set; }
+
         /// <summary>非 null のとき <see cref="FindValidConflictingRequestHashAsync"/> がこれを返す。</summary>
         public CommandDedupRow? NextConflictingRow { get; set; }
 
@@ -542,7 +548,7 @@ public sealed class ExecutionServiceTests
         {
             _ = uow;
             await Task.Yield(); // async boundary for coverage
-            return NextFindValid;
+            return FindValidByKey is null ? NextFindValid : FindValidByKey(dedupKey);
         }
 
         public async Task<CommandDedupRow?> FindValidConflictingRequestHashAsync(
@@ -562,9 +568,13 @@ public sealed class ExecutionServiceTests
         /// <summary>非 null のとき <see cref="SaveAsync"/> がこの例外を投げる（同じキーの同時の要求で一意制約に当たった場面）。</summary>
         public Exception? SaveException { get; set; }
 
+        /// <summary><see cref="SaveAsync"/> の最初に呼ぶ処理（同時の要求が先にコミットした場面を作る）。</summary>
+        public Action? OnSave { get; set; }
+
         public async Task SaveAsync(ICoreUnitOfWork uow, CommandDedupRow row, CancellationToken ct)
         {
             _ = uow;
+            OnSave?.Invoke();
             if (SaveException is not null)
                 throw SaveException;
             SavedRows.Add(row);
@@ -4978,6 +4988,7 @@ public sealed class ExecutionServiceTests
         public IPrincipalResourceGrantStore? ResourceGrants { get; init; }
         public IPrincipalDataAccess? Principals { get; init; }
         public IAuditContext? AuditContext { get; init; }
+        public IActionDeliveryPolicyResolver? DeliveryPolicies { get; init; }
     }
 
     /// <summary>テスト用の <see cref="ExecutionService"/> を組み立てる。</summary>
@@ -5047,6 +5058,7 @@ public sealed class ExecutionServiceTests
             definitions,
             checkpointStoreResolved,
             executor,
+            deps.DeliveryPolicies ?? new StubDeliveryPolicyResolver(),
             NullLogger<ExecutionEngineSession>.Instance);
         var query = new ExecutionQueryService(
             displayIds,
@@ -6075,6 +6087,34 @@ public sealed class ExecutionServiceTests
         Assert.Empty(executionRepo.Updates);
     }
 
+    /// <summary>発行済みの Action の結果不明で、Failed として載った親は、子がそろっていても合流を進めない（Completed で上書きしない）。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_ChildCompleted_WhenParentIsFailed_SkipsJoin()
+    {
+        // Arrange
+        var executionId = Guid.Parse("c8c8c8c8-c8c8-c8c8-c8c8-c8c8c8c8c8c8");
+        var engine = CreateRunningForkParentEngine(executionId, ForkParentGraphBeforeJoin);
+        engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = executionId.ToString(),
+            WorkflowName = "def",
+            ActiveStates = [],
+            IsCompleted = false,
+            IsCancelled = false,
+            IsFailed = true
+        };
+        var executionRepo = CreateRunningExecutionRepository(executionId);
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildChildCompletedService(sqlite, executionId, engine, executionRepo, CreateJoinSatisfiedCoordinator());
+
+        // Act
+        await ResumeChildCompletedAsync(sut, executionId);
+
+        // Assert
+        Assert.Equal(0, engine.CompletePhysicalJoinCalls);
+        Assert.Empty(executionRepo.Updates);
+    }
+
     /// <summary>
     /// 同じ親の child.completed が同時に 2 件処理されても、合流は 1 回だけ進め、後の 1 件は合流済みと判断して何もしない。
     /// </summary>
@@ -6322,6 +6362,368 @@ public sealed class ExecutionServiceTests
         Assert.Equal(expectedCalls, string.Join(',', engine.RuntimeCallOrder));
         Assert.NotEmpty(executionRepo.Updates);
     }
+
+    /// <summary>発行済みのまま残った Action の配送ポリシーを Run に渡す。待機と完了済みのノードの分は確かめない。</summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenActionWasDispatched_PassesDeclaredDeliveryPolicyToRun()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var engine = new FakeExecutionEngine { GraphJsonToReturn = """{"nodes":[],"edges":[]}""" };
+        var policies = new StubDeliveryPolicyResolver { Policy = ActionDeliveryPolicy.NoRedeliver };
+        var sut = BuildDispatchedRecoverService(sqlite, engine, policies, cancelRequested: false);
+
+        // Act
+        await sut.RecoverExecutionAsync(
+            DispatchedRecoverExecutionId,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["Charge"], policies.ResolvedStates);
+        Assert.Equal(ActionDeliveryPolicy.NoRedeliver, engine.LastDeliveryPolicy!("Charge"));
+    }
+
+    /// <summary>
+    /// 発行済みのまま止まった no-redeliver の Action は、回復しても呼ばれず、ノードは結果不明（action.outcome_unknown）の Failed、
+    /// 実行は Failed として保存される。本物の Engine で確かめる。
+    /// </summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenNoRedeliverActionWasDispatched_FailsWithoutInvokingAction()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        using var engine = new Statevia.Core.Engine.Engine.ExecutionEngine(
+            new Statevia.Core.Engine.Scheduler.DefaultScheduler(2),
+            new Statevia.Core.Engine.Engine.DefaultExecutionInstanceFactory(),
+            new Statevia.Core.Engine.Infrastructure.UuidV7ExecutionIdGenerator(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        var action = new CountingExecutorFactory();
+        var executions = new FakeExecutionRepository();
+        var baseline = DummyCompiledDefinition("def");
+        var definition = new CompiledWorkflowDefinition
+        {
+            Name = baseline.Name,
+            Transitions = baseline.Transitions,
+            ForkTable = baseline.ForkTable,
+            JoinTable = baseline.JoinTable,
+            WaitEventRouteTable = baseline.WaitEventRouteTable,
+            InitialState = "Charge",
+            StateExecutorFactory = action
+        };
+        var sut = BuildDispatchedRecoverService(
+            sqlite,
+            engine,
+            new StubDeliveryPolicyResolver { Policy = ActionDeliveryPolicy.NoRedeliver },
+            cancelRequested: false,
+            definition,
+            executions);
+
+        // Act
+        await sut.RecoverExecutionAsync(
+            DispatchedRecoverExecutionId,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, action.Calls);
+        var (_, status, graphJson) = executions.Updates[^1];
+        Assert.Equal(ExecutionProjectionStatuses.Failed, status);
+        Assert.Contains(NodeFailureCodes.ActionOutcomeUnknown, graphJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>呼ばれた回数を数える executor を、どの State にも返す。</summary>
+    private sealed class CountingExecutorFactory : IStateExecutorFactory, IStateExecutor
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public IStateExecutor? GetExecutor(string stateName) => this;
+
+        public Task<object?> ExecuteAsync(StateContext ctx, object? input, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _calls);
+            return Task.FromResult<object?>(null);
+        }
+    }
+
+    /// <summary>配送ポリシーを確かめられなければ、Engine に何も載せずに例外にする（後で試し直せる）。</summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenDeliveryPolicyUnavailable_ThrowsBeforeRestore()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var engine = new FakeExecutionEngine();
+        var sut = BuildDispatchedRecoverService(sqlite, engine, new StubDeliveryPolicyResolver { Policy = null }, cancelRequested: false);
+
+        // Act
+        var act = () => sut.RecoverExecutionAsync(
+            DispatchedRecoverExecutionId,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None);
+
+        // Assert
+        await Assert.ThrowsAsync<ActionDeliveryPolicyUnavailableException>(act);
+        Assert.Empty(engine.RuntimeCallOrder);
+    }
+
+    /// <summary>Cancel を受け付け済みの実行は、配送ポリシーを確かめられなくても取り消せる。</summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenCancelRequested_DoesNotNeedDeliveryPolicy()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var engine = new FakeExecutionEngine { GraphJsonToReturn = """{"nodes":[],"edges":[]}""" };
+        var sut = BuildDispatchedRecoverService(sqlite, engine, new StubDeliveryPolicyResolver { Policy = null }, cancelRequested: true);
+
+        // Act
+        await sut.RecoverExecutionAsync(
+            DispatchedRecoverExecutionId,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["Restore", "Cancel", "Run"], engine.RuntimeCallOrder);
+    }
+
+    private static readonly Guid DispatchedRecoverExecutionId = Guid.Parse("f7f7f7f7-f7f7-f7f7-f7f7-f7f7f7f7f7f7");
+
+    /// <summary>完了済みの Prepare、発行済みの Charge、待機中の Approve を持つ Checkpoint から回復する場面を組み立てる。</summary>
+    private static ExecutionService BuildDispatchedRecoverService(
+        SqliteTestDatabase sqlite,
+        IExecutionEngine engine,
+        IActionDeliveryPolicyResolver policies,
+        bool cancelRequested,
+        CompiledWorkflowDefinition? definition = null,
+        FakeExecutionRepository? executions = null)
+    {
+        var now = DateTime.UtcNow;
+        var definitionId = Guid.NewGuid();
+        var version = new DefinitionVersionRow
+        {
+            DefinitionVersionId = Guid.NewGuid(),
+            DefinitionId = definitionId,
+            Version = 1,
+            SourceYaml = "yaml",
+            CompiledJson = "{}",
+            CreatedAt = now
+        };
+        var baseline = CreateMinimalCheckpoint(DispatchedRecoverExecutionId.ToString());
+        var checkpoint = new ExecutionRuntimeCheckpoint
+        {
+            ExecutionId = baseline.ExecutionId,
+            DefinitionName = baseline.DefinitionName,
+            GraphHash = definition is null ? string.Empty : Statevia.Core.Engine.Definition.GraphHasher.Compute(definition),
+            ActiveStates = ["Charge"],
+            StateAttempts = new Dictionary<string, int> { ["Prepare"] = 1, ["Charge"] = 1, ["Approve"] = 1 },
+            StateOutputs = baseline.StateOutputs,
+            AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
+            AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
+            Context = baseline.Context,
+            Join = baseline.Join,
+            PendingWaits = baseline.PendingWaits,
+            Graph = new CheckpointGraphData
+            {
+                Nodes =
+                [
+                    new CheckpointGraphNode { NodeId = "n1", NodeName = "Prepare", NodeType = "Task", StartedAt = now, CompletedAt = now, Fact = "Completed", Attempt = 1, DeliveryCount = 1 },
+                    new CheckpointGraphNode { NodeId = "n2", NodeName = "Charge", NodeType = "Task", StartedAt = now, Attempt = 1, DeliveryCount = 1 },
+                    new CheckpointGraphNode { NodeId = "n3", NodeName = "Approve", NodeType = "Wait", StartedAt = now, Attempt = 1 },
+                ],
+                Edges = [new CheckpointGraphEdge { From = "n1", To = "n2", Type = "Next" }],
+            },
+        };
+        executions ??= new FakeExecutionRepository();
+        executions.ByIdResult = new ExecutionRow
+        {
+            ExecutionId = DispatchedRecoverExecutionId,
+            TenantId = TestTenantIds.T1TenantId,
+            DefinitionId = definitionId,
+            DefinitionVersionId = version.DefinitionVersionId,
+            Status = ExecutionProjectionStatuses.Running,
+            StartedAt = now,
+            CancelRequested = cancelRequested,
+            UpdatedAt = now
+        };
+        return BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = engine,
+                DisplayIds = new FakeDisplayIdService(),
+                Compiler = new StubDefinitionCompilerService((definition ?? DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(DispatchedRecoverExecutionId),
+                DedupService = new FakeCommandDedupService(null),
+                Executions = executions,
+                Definitions = new StubDefinitionRepository
+                {
+                    LatestDetail = new DefinitionDetail
+                    {
+                        Definition = new DefinitionRow
+                        {
+                            DefinitionId = definitionId,
+                            TenantId = TestTenantIds.T1TenantId,
+                            ProjectId = Guid.NewGuid(),
+                            Slug = "def",
+                            Name = "def",
+                            LatestVersion = 1,
+                            CreatedAt = now,
+                            UpdatedAt = now
+                        },
+                        Version = version
+                    },
+                    VersionById = version,
+                    VersionByNumber = version
+                },
+                Dedup = new FakeCommandDedupRepository(),
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                CheckpointStore = new FakeExecutionCheckpointStore
+                {
+                    DocumentById = new ExecutionCheckpointDocument
+                    {
+                        ExecutionId = DispatchedRecoverExecutionId,
+                        CheckpointJson = JsonSerializer.Serialize(
+                            checkpoint,
+                            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                        SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                        UpdatedAt = now
+                    }
+                },
+                DeliveryPolicies = policies,
+            });
+    }
+
+    /// <summary>決めた配送ポリシーを返し、確かめた State を記録する。</summary>
+    private sealed class StubDeliveryPolicyResolver : IActionDeliveryPolicyResolver
+    {
+        /// <summary>返す配送ポリシー。null のときは、確かめられない例外にする。</summary>
+        public ActionDeliveryPolicy? Policy { get; init; } = ActionDeliveryPolicy.Redeliver;
+
+        public List<string> ResolvedStates { get; } = [];
+
+        public ActionDeliveryPolicy Resolve(Guid tenantId, CompiledWorkflowDefinition definition, string stateName)
+        {
+            ResolvedStates.Add(stateName);
+            return Policy ?? throw new ActionDeliveryPolicyUnavailableException(stateName);
+        }
+    }
+
+    /// <summary>
+    /// 同じ冪等キーの開始が同時に届いて一意制約に当たったら、先に受け付けた実行の応答を返す。先の応答が読めなければ例外のままにする。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAsync_WhenConcurrentStartCommittedFirst_ReturnsAcceptedExecution(bool acceptedIsReadable)
+    {
+        // Arrange
+        var defUuid = Guid.NewGuid();
+        var accepted = new ExecutionResponse { DisplayId = "WF-FIRST", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow };
+        var dedupRepo = new FakeCommandDedupRepository
+        {
+            SaveException = new Microsoft.EntityFrameworkCore.DbUpdateException(
+                "duplicate",
+                new Microsoft.Data.Sqlite.SqliteException("UNIQUE constraint failed", 19)),
+        };
+        dedupRepo.OnSave = () => dedupRepo.NextFindValid = acceptedIsReadable
+            ? new CommandDedupRow
+            {
+                DedupKey = "start-dedup",
+                Endpoint = "POST /internal/workflow-action",
+                IdempotencyKey = "v1:child",
+                StatusCode = 201,
+                ResponseBody = JsonSerializer.Serialize(accepted, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(24)
+            }
+            : null;
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildChildStartService(sqlite, defUuid, dedupRepo, new FakeCommandDedupService(new CommandDedupKey
+        {
+            DedupKey = "start-dedup",
+            Endpoint = "POST /internal/workflow-action",
+            IdempotencyKey = "v1:child"
+        }));
+
+        // Act
+        var act = () => sut.StartAsync(
+            new StartExecutionRequest { DefinitionId = "def" },
+            "v1:child",
+            new CommandRequestContext("POST", "/internal/workflow-action"),
+            CancellationToken.None);
+
+        // Assert
+        if (acceptedIsReadable)
+            Assert.Equal(accepted.ResourceId, (await act()).ResourceId);
+        else
+            await Assert.ThrowsAsync<Microsoft.EntityFrameworkCore.DbUpdateException>(act);
+    }
+
+    /// <summary>
+    /// workflow Action のやり直しで入力が前と変わっても、本文の違いを競合にせず、先に開始した子を返す。二つ目は開始しない。
+    /// </summary>
+    [Fact]
+    public async Task StartAsync_WhenWorkflowActionRetriesWithDifferentInput_ReturnsFirstChild()
+    {
+        // Arrange
+        const string key = "v1:child";
+        var dedupService = new Statevia.Core.Application.Services.CommandDedupService();
+        var context = new CommandRequestContext("POST", "/internal/workflow-action", Guid.NewGuid());
+        var first = new ExecutionResponse { DisplayId = "WF-FIRST", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow };
+        var recorded = new CommandDedupRow
+        {
+            DedupKey = dedupService.Create("t1", key, context.Method, context.Path)!.Value.DedupKey,
+            Endpoint = "POST /internal/workflow-action",
+            IdempotencyKey = key,
+            StatusCode = 201,
+            ResponseBody = JsonSerializer.Serialize(first, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(24)
+        };
+        var dedupRepo = new FakeCommandDedupRepository { FindValidByKey = dedupKey => dedupKey == recorded.DedupKey ? recorded : null, NextConflictingRow = recorded };
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildChildStartService(sqlite, Guid.NewGuid(), dedupRepo, dedupService);
+
+        // Act
+        var response = await sut.StartAsync(
+            new StartExecutionRequest { DefinitionId = "def", Input = JsonSerializer.SerializeToElement(new { now = "2026-12-31T00:00:01Z" }) },
+            key,
+            context,
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(first.ResourceId, response.ResourceId);
+        Assert.Empty(dedupRepo.SavedRows);
+    }
+
+    private static ExecutionService BuildChildStartService(
+        SqliteTestDatabase sqlite,
+        Guid definitionId,
+        FakeCommandDedupRepository dedup,
+        ICommandDedupService dedupService) =>
+        BuildExecutionService(
+            sqlite,
+            new ExecutionServiceTestDeps
+            {
+                Engine = new FakeExecutionEngine(),
+                DisplayIds = new FakeDisplayIdService
+                {
+                    ResolveResultDefinition = definitionId,
+                    AllocateResultWorkflow = "WF-CHILD",
+                    GetDisplayIdResult = "def-disp"
+                },
+                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
+                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
+                DedupService = dedupService,
+                Executions = new FakeExecutionRepository(),
+                Definitions = StubDefinitionRepositoryFactory.ForDefinition(definitionId, TestTenantIds.T1TenantId, "def"),
+                Dedup = dedup,
+                EventStore = new FakeEventStoreRepository(),
+                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                WorkQueue = new CapturingWorkQueue(),
+            });
 
     /// <summary>HTTP の再開・イベント送信の受け付けを確かめる場面（実行 1 つ、待機の行、work queue、command_dedup）。</summary>
     private sealed record WaitAcceptScenario(

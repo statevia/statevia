@@ -422,7 +422,7 @@ internal sealed class ExecutionWaitEventService(
                                 StatusCode = HttpStatus204NoContent,
                                 ResponseBody = null,
                                 CreatedAt = now,
-                                ExpiresAt = now.AddHours(24)
+                                ExpiresAt = now.Add(CommandDedupRetention.Duration)
                             },
                             innerCt).ConfigureAwait(false);
                     }
@@ -529,7 +529,7 @@ internal sealed class ExecutionWaitEventService(
                             StatusCode = HttpStatus204NoContent,
                             ResponseBody = null,
                             CreatedAt = now,
-                            ExpiresAt = now.AddHours(24)
+                            ExpiresAt = now.Add(CommandDedupRetention.Duration)
                         },
                         ctInner).ConfigureAwait(false);
                 }

@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.37 |
-| 更新日 | 2026-12-22 |
+| Version | 1.38 |
+| 更新日 | 2026-12-31 |
+
+**Version 1.38（2026-12-31）**: `command_dedup` に `idempotency_key` の索引を足した（マイグレーション `AddCommandDedupIdempotencyKeyIndex`）。同じ表に、実行の中の Action（`workflow.invoke`・`event.publish`）の冪等キーも記録する。列は変えていない。
 
 **Version 1.37（2026-12-22）**: 書き手も読み手も無くなった `execution_cursors` を削除した（マイグレーション `DropExecutionCursors`）。Down は空のテーブルを作り直すだけ。古い版の Service API・Worker が残っているうちに当てない。
 
@@ -114,7 +116,7 @@ Service API（C#）の EF Core マイグレーションで管理する PostgreSQ
 | execution_work_items | ExecutionSpace | Start / Resume / Cancel を配送する lease 付き耐久キュー |
 | schedules | ExecutionSpace | 定義の定期 Start と、テナント API に出さない点検行。論理削除あり |
 | schedule_runs | ExecutionSpace | 枠または手動実行の結果（started / skipped_overlap / failed / completed） |
-| command_dedup | 信頼性 | コマンド冪等（Start 等の `X-Idempotency-Key`） |
+| command_dedup | 信頼性 | コマンド冪等（Start 等の `X-Idempotency-Key`）と、実行の中の Action（子の開始・`event.publish`）の重複の抑止 |
 | event_delivery_dedup | 信頼性 | イベント配送冪等（Publish / Cancel の client event id） |
 | tenants | Platform | テナントの truth（内部 UUID・外部 `tenant_key`・ライフサイクル） |
 | permission_definitions | Platform | グローバル権限定義（キー・表示ラベル） |
@@ -444,9 +446,9 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 | カラム | 型 | 制約 | 説明 |
 | --- | --- | --- | --- |
 | dedup_key | text | PK, NOT NULL | 冪等キー（テナント・エンドポイント・idempotency key 等の合成） |
-| endpoint | text | NOT NULL | HTTP メソッド + パス |
-| idempotency_key | text | NOT NULL | `X-Idempotency-Key` |
-| request_hash | text | NULL | リクエスト本文のハッシュ |
+| endpoint | text | NOT NULL | HTTP メソッド + パス。実行の中の Action は `POST /internal/workflow-action`・`POST /internal/event-publish` |
+| idempotency_key | text | NOT NULL, INDEX | `X-Idempotency-Key`。実行の中の Action は、Action の冪等キー（`v1:…`） |
+| request_hash | text | NULL | リクエスト本文のハッシュ。実行の中の Action では null（本文は比べない） |
 | status_code | int | NULL | キャッシュした HTTP ステータス |
 | response_body | text | NULL | キャッシュしたレスポンス本文 |
 | created_at | timestamptz | NOT NULL | 作成日時 |
@@ -1154,6 +1156,7 @@ erDiagram
 | `20261219105407_DeleteTerminalExecutionCheckpoints` | 終端の実行に残った、持ち主の無い `execution_runtime_checkpoints` の行を消す（データだけ。Down では戻さない） |
 | `20261219160311_AddProjectionSequenceColumns` | `execution_runtime_checkpoints.checkpoint_seq` と、`execution_graph_snapshots.projected_seq`・`owner_generation` を足す（いずれも bigint、既定 0） |
 | `20261222113300_DropExecutionCursors` | 書き手も読み手も無くなった `execution_cursors` を削除。Down は空のテーブルを作り直すだけ。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版は終端の記録で `execution_cursors` の行を消すので、表が無いと終端を記録できない） |
+| `20261231005404_AddCommandDedupIdempotencyKeyIndex` | `command_dedup.idempotency_key` に索引を足す |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

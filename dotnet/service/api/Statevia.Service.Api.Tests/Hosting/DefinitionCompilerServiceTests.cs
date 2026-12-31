@@ -2170,6 +2170,9 @@ public sealed class DefinitionCompilerServiceTests
         var yaml = await File.ReadAllTextAsync(samplePath);
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-bindings",
