@@ -70,6 +70,17 @@ internal sealed class ActionHostExecutor
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // 識別情報を送らない古い版の呼び出し元。空のキーを渡すと、無関係な実行どうしが重複に見えるので、Action を呼ばない。
+        if (string.IsNullOrWhiteSpace(request.IdempotencyKey) || request.Occurrence < 1 || request.DeliveryCount < 1)
+        {
+            return new ActionExecutionResult
+            {
+                Success = false,
+                ErrorCode = "InvalidDeliveryIdentity",
+                ErrorMessage = "The request does not carry the idempotency key, occurrence, and delivery count.",
+            };
+        }
+
         if (IsStopped)
         {
             return EnvironmentRestoreFailure();
@@ -161,12 +172,16 @@ internal sealed class ActionHostExecutor
             Store = EmptyStore,
             ExecutionId = request.ExecutionId,
             StateName = request.StateName,
+            IdempotencyKey = request.IdempotencyKey,
+            Occurrence = request.Occurrence,
+            DeliveryCount = request.DeliveryCount,
             Logger = NullLogger.Instance,
         };
 
         try
         {
             using (ActionBindingScope.Begin(request.Bindings))
+            using (ActionOwnershipScope.Begin(request.OwnerGeneration))
             using (NotificationSmtpDispatch.BeginScopeForAction(request))
             {
                 var runtimeOutput = await registration.CreateExecutor()

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.5 |
+| Version | 1.6 |
 | 更新日 | 2026-12-31 |
 | 関連 | [../specifications/actions/](../specifications/actions/), [durability.md](durability.md) |
 
 ---
+
+**Version 1.6（2026-12-31）**: Action に冪等キーが届くようになったので、「Action が 2 回動く場合」のキーの作り方を差し替えた。配送ポリシーが効く範囲を書いた。
 
 **Version 1.5（2026-12-31）**: 実行モードの下限が組み込み Action に掛からないことを書いた。
 
@@ -46,15 +48,15 @@ Engine はインメモリで動くので、実行を動かしているプロセ�
 
 Worker を計画的に止めるとき（デプロイなど）は、Worker が Action の終わりを待ってから止まるので、ふつうはこうなりません。待つ時間の上限（既定 5 分）より長い Action と、強制終了や障害では起こります。
 
-外部に副作用を残す Action（決済、メールの送信、外部 API の作成など）は、同じ入力で 2 回動いても結果が 1 回分になるように作ってください。外部のサービスの冪等キーに、実行 ID とノードの名前から作った値を渡すか、適用済みかを確かめてから処理します。
-
-ただし、ループなどで同じ State を 1 つの実行の中で 2 回以上通る定義では、実行 ID とノードの名前だけのキーは毎回同じ値になり、2 回目の正しい呼び出しも重複として扱われます。この場合は、注文番号や明細の番号のように、回ごとに変わり、同じ回をやり直しても変わらない値を Action の入力から取ってキーに足してください。ノード ID（`nodeId`）は、やり直すと別の値になるので使えません。
+外部に副作用を残す Action（決済、メールの送信、外部 API の作成など）は、2 回動いても結果が 1 回分になるように作ってください。Action には、もう一度動いても変わらない**冪等キー**（`StateContext.IdempotencyKey`）が届きます。外部のサービスの冪等キーに渡すか、適用済みかを確かめるために使います。ループで同じ State を通るたびに別の値になるので、2 回目の正しい呼び出しは重複になりません。
 
 経路ごとの扱いは [durability.md の「プロセスが止まったとき」](durability.md#プロセスが止まったとき) にあります。
 
 ### 配送ポリシーの宣言
 
-作者は `module.yaml` の `deliveryPolicy` に、結果の分からない Action をもう一度呼んでよいかを書けます（`redeliver` / `no-redeliver`）。いまは宣言だけで、Service API の停止後の再実行にはまだ効きません。`no-redeliver` と書いても、上に書いたとおり 2 回動くことがあります。
+作者は `module.yaml` の `deliveryPolicy` に、結果の分からない Action をもう一度呼んでよいかを書けます（`redeliver` / `no-redeliver`）。`no-redeliver` の Action は、発行済みのまま残った checkpoint から続けるときに呼び直さず、実行を結果不明（`action.outcome_unknown`）の `FAILED` にして、人に判断を返します。
+
+ただし、いまは checkpoint を待機と合流待ちの時点でしか保存しないので、待機から再開した後に止まると、`no-redeliver` の Action ももう一度動くことがあります。冪等キーで重複を見分けてください。詳しくは [execution-guarantees.md](../specifications/actions/execution-guarantees.md) にあります。
 
 ## 次に読むもの
 
@@ -62,5 +64,6 @@ Worker を計画的に止めるとき（デプロイなど）は、Worker が Ac
 | --- | --- |
 | zip レイアウト | [specifications/actions/module-zip-layout.md](../specifications/actions/module-zip-layout.md) |
 | Catalog / Policy / OCI | [specifications/actions/platform.md](../specifications/actions/platform.md) |
+| 実行の保証・冪等キー・配送ポリシー | [specifications/actions/execution-guarantees.md](../specifications/actions/execution-guarantees.md) |
 | Module 署名運用 | [guides/action-module-signing.md](../guides/action-module-signing.md) |
 | Action Host 起動 | [guides/action-host.md](../guides/action-host.md) |

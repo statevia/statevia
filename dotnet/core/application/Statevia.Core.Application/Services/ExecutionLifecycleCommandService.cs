@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
@@ -109,7 +110,9 @@ internal sealed class ExecutionLifecycleCommandService(
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
 
         var tenantKey = tenantContext.GetRequiredTenantKey();
-        var requestHash = ComputeStartRequestHash(request);
+        // 実行の中の Action からの開始は、Action の冪等キーだけで同じ呼び出しと決める。やり直しでは $.sys.now や
+        // 前の Action の出力が変わり、入力が前と違うことがあるため、本文は比べずに先に開始した子を返す。
+        var requestHash = requestContext.ParentExecutionId is null ? ComputeStartRequestHash(request) : null;
         var dedupKey = idempotency.CreateKey(tenantKey, idempotencyKey, requestContext.Method, requestContext.Path, requestHash);
 
         var cachedStart = await idempotency.TryGetIdempotentStartResponseAsync(dedupKey, requestHash, ct).ConfigureAwait(false);
@@ -138,20 +141,35 @@ internal sealed class ExecutionLifecycleCommandService(
         if (workQueue is not null
             && !string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
         {
-            return await AcceptStartAndEnqueueAsync(
-                    new AcceptStartArgs(
-                        request,
-                        requestHash,
-                        dedupKey,
-                        tenantId,
-                        defUuid.Value,
-                        versionRow,
-                        inherited)
-                    {
-                        AuditOrigin = auditOrigin
-                    },
-                    ct)
-                .ConfigureAwait(false);
+            try
+            {
+                return await AcceptStartAndEnqueueAsync(
+                        new AcceptStartArgs(
+                            request,
+                            requestHash,
+                            dedupKey,
+                            tenantId,
+                            defUuid.Value,
+                            versionRow,
+                            inherited)
+                        {
+                            AuditOrigin = auditOrigin
+                        },
+                        ct)
+                    .ConfigureAwait(false);
+            }
+            catch (DbUpdateException exception)
+                when (dedupKey is not null && EventDeliveryRetryPolicy.IsUniqueConstraintViolation(exception))
+            {
+                // 同じ冪等キーの開始が同時に届き、先にコミットした側が受け付けた。後の側には、その応答を返す。
+                var accepted = await idempotency
+                    .TryGetIdempotentStartResponseAsync(dedupKey, requestHash, ct)
+                    .ConfigureAwait(false);
+                if (accepted is null)
+                    throw;
+
+                return accepted;
+            }
         }
 
         return await ExecuteStartInProcessAsync(
@@ -287,7 +305,7 @@ internal sealed class ExecutionLifecycleCommandService(
                             StatusCode = HttpStatus201Created,
                             ResponseBody = responseJson,
                             CreatedAt = createdAt,
-                            ExpiresAt = createdAt.AddHours(24)
+                            ExpiresAt = createdAt.Add(CommandDedupRetention.Duration)
                         },
                         innerCt).ConfigureAwait(false);
                 }
@@ -452,7 +470,7 @@ internal sealed class ExecutionLifecycleCommandService(
                                     StatusCode = HttpStatus201Created,
                                     ResponseBody = responseJson,
                                     CreatedAt = createdAt,
-                                    ExpiresAt = createdAt.AddHours(24)
+                                    ExpiresAt = createdAt.Add(CommandDedupRetention.Duration)
                                 },
                                 innerCt).ConfigureAwait(false);
                         }
@@ -950,7 +968,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     StatusCode = HttpStatus204NoContent,
                     ResponseBody = null,
                     CreatedAt = now,
-                    ExpiresAt = now.AddHours(24)
+                    ExpiresAt = now.Add(CommandDedupRetention.Duration)
                 },
                 ct).ConfigureAwait(false);
         }
@@ -1014,7 +1032,7 @@ internal sealed class ExecutionLifecycleCommandService(
                             StatusCode = HttpStatus204NoContent,
                             ResponseBody = null,
                             CreatedAt = now,
-                            ExpiresAt = now.AddHours(24)
+                            ExpiresAt = now.Add(CommandDedupRetention.Duration)
                         },
                         innerCt).ConfigureAwait(false);
                 }
@@ -1580,7 +1598,7 @@ internal sealed class ExecutionLifecycleCommandService(
                             StatusCode = HttpStatus204NoContent,
                             ResponseBody = null,
                             CreatedAt = now,
-                            ExpiresAt = now.AddHours(24)
+                            ExpiresAt = now.Add(CommandDedupRetention.Duration)
                         },
                         innerCt).ConfigureAwait(false);
                 }
@@ -1806,7 +1824,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <remarks><see cref="AuditOrigin"/> は新規 Start の WorkflowStarted だけに使う。</remarks>
     private sealed record ExecuteStartInProcessArgs(
         StartExecutionRequest Request,
-        string RequestHash,
+        string? RequestHash,
         CommandDedupKey? DedupKey,
         Guid TenantId,
         Guid DefinitionId,
@@ -1826,7 +1844,7 @@ internal sealed class ExecutionLifecycleCommandService(
 
     /// <summary>キュー受理 Start の入力束。</summary>
     /// <param name="Request">開始リクエスト。</param>
-    /// <param name="RequestHash">冪等用リクエストハッシュ。</param>
+    /// <param name="RequestHash">冪等用リクエストハッシュ。実行の中の Action からの開始では null。</param>
     /// <param name="DedupKey">command_dedup キー（任意）。</param>
     /// <param name="TenantId">テナント ID。</param>
     /// <param name="DefinitionId">定義 UUID。</param>
@@ -1834,7 +1852,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="Inherited">親 snapshot 継承。HTTP Start では null。</param>
     private sealed record AcceptStartArgs(
         StartExecutionRequest Request,
-        string RequestHash,
+        string? RequestHash,
         CommandDedupKey? DedupKey,
         Guid TenantId,
         Guid DefinitionId,

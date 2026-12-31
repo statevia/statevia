@@ -44,4 +44,20 @@ internal static partial class EventIngressLogMessages
         this ILogger logger,
         Guid tenantId,
         Guid executionId);
+
+    /// <summary>
+    /// <c>event.publish</c> の再発行で、同じ冪等キーの配送を受け付け済みのため何も投入しなかった。
+    /// </summary>
+    /// <remarks>重複を抑えた正常な結果なので Information とする。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="tenantId">テナント。</param>
+    /// <param name="executionId">発行した実行。</param>
+    [LoggerMessage(
+        EventId = 30503,
+        Level = LogLevel.Information,
+        Message = "Event publish skipped because it was already dispatched. TenantId={tenantId} ExecutionId={executionId}")]
+    public static partial void EventPublishAlreadyDispatched(
+        this ILogger logger,
+        Guid tenantId,
+        Guid executionId);
 }

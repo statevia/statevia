@@ -145,6 +145,8 @@ export type ExecutionsFeatureUiText = {
       notFound: string;
       /** `action.sandbox.not_configured`。 */
       sandboxNotConfigured: string;
+      /** `action.outcome_unknown`。結果不明。二度届けない宣言の Action の結果を保存する前に、プロセスが止まった。 */
+      outcomeUnknown: string;
       /** `execution.interrupted`。実行を動かしていたプロセスが止まり、途中の状態から続けて動かせなかった。 */
       executionInterrupted: string;
       /** `execution.value.too_deep`。input / output / vars の値が深すぎて、実行の記録に残せなかった。 */

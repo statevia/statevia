@@ -24,6 +24,9 @@ public sealed class BuiltinActionStatesTests
     private static StateContext MakeContext(IEventProvider events, IReadOnlyStateStore store) =>
         new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = events,
             Store = store,
             ExecutionId = Guid.NewGuid().ToString("D"),

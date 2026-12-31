@@ -39,6 +39,9 @@ public sealed class InProcessBackendTests
     {
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = registration.Descriptor.ActionId,
@@ -49,6 +52,9 @@ public sealed class InProcessBackendTests
 
     private static StateContext CreateStateContext() => new()
     {
+        IdempotencyKey = "v1:test",
+        Occurrence = 1,
+        DeliveryCount = 1,
         Events = null!,
         Store = null!,
         ExecutionId = "exec-1",
@@ -111,6 +117,9 @@ public sealed class InProcessBackendTests
         var sut = new InProcessBackend(provider);
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "test.action",
@@ -133,6 +142,9 @@ public sealed class InProcessBackendTests
         var registration = CreateRegistration();
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = registration.Descriptor.ActionId,
@@ -143,5 +155,45 @@ public sealed class InProcessBackendTests
         // Act / Assert
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => sut.ExecuteAsync(invocation, CancellationToken.None));
+    }
+
+    /// <summary>Action の中では所有の世代を読め、終わった後は残らない。</summary>
+    [Fact]
+    public async Task ExecuteAsync_ExposesOwnerGenerationOnlyDuringAction()
+    {
+        // Arrange
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        var sut = new InProcessBackend(provider);
+        long? seen = null;
+        var descriptor = CreateRegistration().Descriptor;
+        var registration = new ActionRegistration(
+            descriptor,
+            new ActionCatalogEntry(InProcessFactory: _ => new DefaultStateExecutor((_, _, _) =>
+            {
+                seen = ActionOwnershipScope.OwnerGeneration;
+                return Task.FromResult<object?>(null);
+            })));
+        var invocation = new ActionBackendInvocation(
+            new ActionExecutionRequest
+            {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
+                OwnerGeneration = 9,
+                ExecutionId = "exec-1",
+                StateName = "A",
+                ActionId = descriptor.ActionId,
+                TenantId = ActionExecutionTestSupport.DefaultTenantId.ToString("D"),
+            },
+            null,
+            registration,
+            CreateStateContext());
+
+        // Act
+        await sut.ExecuteAsync(invocation, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(9, seen);
+        Assert.Null(ActionOwnershipScope.OwnerGeneration);
     }
 }

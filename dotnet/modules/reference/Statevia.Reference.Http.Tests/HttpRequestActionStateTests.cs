@@ -38,6 +38,56 @@ public sealed class HttpRequestActionStateTests
         Assert.Equal("key-1", Assert.Single(values));
     }
 
+    /// <summary>作者の指定が無い POST / PATCH だけに、Action の冪等キーを載せる。</summary>
+    [Theory]
+    [InlineData("POST", "v1:test")]
+    [InlineData("PATCH", "v1:test")]
+    [InlineData("GET", null)]
+    [InlineData("PUT", null)]
+    [InlineData("DELETE", null)]
+    public async Task ExecuteAsync_WithoutAuthorKey_SendsActionKeyOnlyForNonIdempotentMethods(string method, string? expected)
+    {
+        // Arrange
+        string? sent = null;
+        var state = CreateActionState(() => CreateClient((request, _) =>
+        {
+            sent = request.Headers.TryGetValues("Idempotency-Key", out var values) ? Assert.Single(values) : null;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+        var input = new Dictionary<string, object?> { ["url"] = "https://example.com/hook", ["method"] = method };
+
+        // Act
+        await state.ExecuteAsync(CreateContext(), input, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, sent);
+    }
+
+    /// <summary>作者が headers で指定した Idempotency-Key（大文字と小文字は区別しない）を、Action の冪等キーで上書きも追加もしない。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenAuthorSetsHeader_KeepsAuthorValue()
+    {
+        // Arrange
+        string[] sent = [];
+        var state = CreateActionState(() => CreateClient((request, _) =>
+        {
+            sent = [.. request.Headers.GetValues("Idempotency-Key")];
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+        var input = new Dictionary<string, object?>
+        {
+            ["url"] = "https://example.com/hook",
+            ["method"] = "POST",
+            ["headers"] = new Dictionary<string, object?> { ["idempotency-key"] = "author" },
+        };
+
+        // Act
+        await state.ExecuteAsync(CreateContext(), input, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["author"], sent);
+    }
+
     /// <summary>HTTP URL は拒否される。</summary>
     [Fact]
     public async Task ExecuteAsync_HttpUrl_Throws()
@@ -264,6 +314,9 @@ public sealed class HttpRequestActionStateTests
     private static StateContext CreateContext() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = new StubEventProvider(),
             Store = new StubStateStore(),
             ExecutionId = Guid.NewGuid().ToString("D"),

@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.17.0 |
-| 更新日 | 2026-12-27 |
+| Version | 1.17.1 |
+| 更新日 | 2026-12-31 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.17.1（2026-12-31）**: Action に届く冪等キーと、配送ポリシーの扱いへのリンクを足した。
 
 **Version 1.17.0（2026-12-27）**: ノードの完了の後の保存に失敗したときの扱い（やり直し、打ち切り、lease が切れた後の引き継ぎ）と、checkpoint から再開するときの検証を書いた。
 
@@ -115,7 +117,7 @@ Worker は、保存した checkpoint を確かめてから Engine に戻し（Re
 
 - checkpoint に完了と記録された Action はやり直しません。保存は待機と合流の時点なので、その後に終わった Action はもう一度動きます。
 - 遷移と、保存済みの入力は評価し直しません。`now` を使う条件でも、止まる前に決まった遷移は変わりません。
-- checkpoint に結果が無い Action は、保存した入力で呼び直します。
+- checkpoint に結果が無い Action は、保存した入力と同じ冪等キーで呼び直します。`no-redeliver` を宣言した Action は呼び直さず、結果不明（`action.outcome_unknown`）で実行を `Failed` にします（[execution-guarantees.md](../specifications/actions/execution-guarantees.md)）。
 
 次のどれかに当たる checkpoint は、内容を取り違えないように拒否します。
 

@@ -110,6 +110,9 @@ public sealed class NotificationSmtpActionExecutorTests
     private static ActionExecutionRequest Request(string actionId, string? tenantId = null) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = actionId,
@@ -119,6 +122,9 @@ public sealed class NotificationSmtpActionExecutorTests
     private static StateContext CreateContext() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",

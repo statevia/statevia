@@ -21,7 +21,7 @@ public sealed class HttpReferenceManifestTests
         Assert.True(result.IsValid, string.Join('\n', result.Violations));
         Assert.Empty(result.RejectedActions);
         Assert.Equal(
-            ("statevia.action.reference.http", "Statevia Reference HTTP", "1.0.0"),
+            ("statevia.action.reference.http", "Statevia Reference HTTP", "1.1.0"),
             (result.Manifest.ModuleId, result.Manifest.Name, result.Manifest.Version));
         var action = Assert.Single(result.Manifest.Actions);
         Assert.Equal("statevia.action.reference.http.request", action.ActionId);

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.28 |
-| 更新日 | 2026-12-29 |
+| Version | 1.5.29 |
+| 更新日 | 2026-12-31 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
 ---
@@ -30,6 +30,8 @@
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.29（2026-12-31）**: `http.request`（1.1.0）は、作者が `Idempotency-Key` を指定しない `POST` / `PATCH` に Action の冪等キーを載せる。`workflow.invoke` と `event.publish` は、停止後にもう一度動いても、24 時間以内なら子の開始と配送を重ねない。`http.request` の 1.0.0 で公開した定義は、Module を 1.1.0 に入れ替えると読み込めない。入れ替える前に待機中の実行を終わらせ、入れ替えた後に定義を公開し直す。
 
 **Version 1.5.28（2026-12-29）**: `workflow.invoke` の子の開始は、親の実行の開始者が有効で、子の定義の Project に executor 以上で所属し、実行リソース許可に入るときだけ通す。実行リソース許可は、これまでは見ない決まりだった。実装が Worker のテナント文脈の Principal（常に無い）で判定し、子の開始がいつも失敗していたのを直した。
 
@@ -228,7 +230,7 @@ states:
   | `headers` | いいえ | 文字列値の map → リクエストヘッダ |
   | `body` | いいえ | 文字列または JSON オブジェクト/配列。上限 **1 MiB** |
   | `timeout` | いいえ | 秒（整数）。省略時 **30** |
-  | `idempotencyKey` | いいえ | 指定時 `Idempotency-Key` ヘッダに送出 |
+  | `idempotencyKey` | いいえ | `Idempotency-Key` ヘッダの値。省略し、`headers` にも書かなければ、`POST` と `PATCH` に Action の冪等キー（[execution-guarantees.md §2](actions/execution-guarantees.md#2-action-に届く識別情報)）を載せる。ほかのメソッドには載せない |
 
 - **output**: `{ statusCode, headers, body }` — `body` は文字列（上限 1 MiB で切り詰め）
 

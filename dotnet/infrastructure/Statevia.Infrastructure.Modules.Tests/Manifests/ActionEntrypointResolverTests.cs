@@ -186,7 +186,7 @@ public sealed class ActionEntrypointResolverTests
     private static Task<object?> ExecuteAsync(ActionEntrypointResolution resolution, object? input)
     {
         Assert.True(resolution.IsResolved, resolution.Rejection?.ToString());
-        var context = new StateContext { Events = null!, Store = null!, ExecutionId = "execution", StateName = "state" };
+        var context = new StateContext { IdempotencyKey = "v1:test", Occurrence = 1, DeliveryCount = 1, Events = null!, Store = null!, ExecutionId = "execution", StateName = "state" };
         return resolution.ExecutorFactory(null!).ExecuteAsync(context, input, CancellationToken.None);
     }
 }

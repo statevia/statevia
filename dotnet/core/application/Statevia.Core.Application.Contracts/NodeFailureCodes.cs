@@ -38,6 +38,14 @@ public static class NodeFailureCodes
     /// <summary>サンドボックスのランタイムが構成されていない。</summary>
     public const string ActionSandboxNotConfigured = "action.sandbox.not_configured";
 
+    /// <summary>
+    /// 結果不明。Action を呼んだ後、結果を保存する前に止まり、成功したか失敗したかが分からない（<see cref="CheckpointFailureCodes.ActionOutcomeUnknown"/> と同じ値）。
+    /// </summary>
+    /// <remarks>
+    /// 配送ポリシーが <c>no-redeliver</c> の Action だけに付く。Action は再発行せず、<c>on.Failed</c> へも進まずに実行を Failed で終える。引数は無い。
+    /// </remarks>
+    public const string ActionOutcomeUnknown = CheckpointFailureCodes.ActionOutcomeUnknown;
+
     /// <summary>上記以外の Action の失敗。理由を特定できない失敗もこのコードにする（<see cref="NodeFailure.GenericCode"/> と同じ値）。</summary>
     public const string ActionFailed = NodeFailure.GenericCode;
 

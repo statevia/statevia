@@ -147,6 +147,8 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
       timeout: "The action timed out.",
       notFound: "The action was not found or is not available to this tenant.",
       sandboxNotConfigured: "No sandbox is configured to run the action in isolation.",
+      outcomeUnknown:
+        "Outcome unknown. The process stopped after calling the action and before saving its result. The action is declared not to run twice, so it was not called again. Check in the external system whether it succeeded. If it did not, start a new execution. If it did, do not simply start a new execution, because it may repeat the same operation. Complete the remaining steps another way, for example manually.",
       executionInterrupted:
         "The process running this execution stopped, so it was interrupted and cannot continue from where it was. If the action leaves side effects outside Statevia, check their results before starting a new execution.",
       executionValueTooDeep:

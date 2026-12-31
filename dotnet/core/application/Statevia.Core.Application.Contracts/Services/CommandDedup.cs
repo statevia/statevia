@@ -11,7 +11,7 @@ public readonly struct CommandDedupKey : IEquatable<CommandDedupKey>
     /// <summary>HTTP メソッドとパスから組み立てたエンドポイント識別子。</summary>
     public string Endpoint { get; init; }
 
-    /// <summary>クライアントが送った <c>X-Idempotency-Key</c>（未送信時は空文字列などの正規化値）。</summary>
+    /// <summary>クライアントが送った <c>X-Idempotency-Key</c>（未送信時は空文字列などの正規化値）。実行の中の Action では Action の冪等キー。</summary>
     public string IdempotencyKey { get; init; }
 
     /// <inheritdoc />
@@ -36,6 +36,17 @@ public readonly struct CommandDedupKey : IEquatable<CommandDedupKey>
     /// <param name="left">左辺。</param>
     /// <param name="right">右辺。</param>
     public static bool operator !=(CommandDedupKey left, CommandDedupKey right) => !left.Equals(right);
+}
+
+/// <summary><c>command_dedup</c> の記録の保持時間。</summary>
+/// <remarks>
+/// HTTP の冪等キーと、実行の中の Action（子の開始・<c>event.publish</c>）で同じ長さを使う。
+/// 過ぎたキーは使い直せるので、それより後の再送・再発行は重複として扱わない。
+/// </remarks>
+public static class CommandDedupRetention
+{
+    /// <summary>保持時間（24 時間）。公開の契約（data-integration の「Idempotency-Key の保持期間」）と同じ値。</summary>
+    public static readonly TimeSpan Duration = TimeSpan.FromHours(24);
 }
 
 /// <summary>

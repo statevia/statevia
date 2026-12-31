@@ -25,6 +25,14 @@ message ActionExecutionRpcRequest {
   optional NotificationSmtpConnection notification_smtp = 8;
   // 解決済みスロット。input_json と notification_smtp には入れない。空なら省略する。
   map<string, string> bindings = 9;
+  // Action の冪等キー。同じ論理的な呼び出しなら、再発行でも変わらない。
+  string idempotency_key = 10;
+  // 同じ実行の中で、同じ State に何回目に到達したか（1 始まり）。
+  int32 occurrence = 11;
+  // この論理的な呼び出しを届けた回数（1 始まり、下限の値）。
+  int32 delivery_count = 12;
+  // 発行した Worker の所有の世代。所有を持たない経路では省略する。
+  optional int64 owner_generation = 13;
 }
 
 // 1 回の notification.send に渡す SMTP 接続。マスター鍵は含まない。

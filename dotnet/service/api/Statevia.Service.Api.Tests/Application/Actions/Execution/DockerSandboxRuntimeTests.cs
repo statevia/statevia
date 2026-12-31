@@ -568,6 +568,9 @@ public sealed class DockerSandboxRuntimeTests
     private static ActionExecutionRequest CreateRequest() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-docker-1",
             StateName = "A",
             ActionId = "test.module.action",

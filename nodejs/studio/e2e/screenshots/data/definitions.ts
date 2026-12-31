@@ -104,7 +104,7 @@ export const screenshotActionSchemaIndex: ActionSchemaIndexResponse = {
     { actionId: "statevia.action.builtin.execution.noop", displayName: "No-op", version: "1.0.0" },
     { actionId: "statevia.action.builtin.execution.sleep", displayName: "Sleep", version: "1.0.0" },
     { actionId: "statevia.action.builtin.workflow.invoke", displayName: "Workflow", version: "1.0.0" },
-    { actionId: "statevia.action.reference.http.request", displayName: "HTTP Request", version: "1.0.0" },
+    { actionId: "statevia.action.reference.http.request", displayName: "HTTP Request", version: "1.1.0" },
     { actionId: "statevia.action.reference.notification.send", displayName: "Notification", version: "1.0.0" }
   ]
 };

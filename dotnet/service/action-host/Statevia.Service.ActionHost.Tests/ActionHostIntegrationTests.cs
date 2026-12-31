@@ -22,6 +22,9 @@ public sealed class ActionExecutionGrpcIntegrationTests : IClassFixture<ActionHo
         var request = new ActionExecutionRpcRequest
         {
             ExecutionId = "exec-grpc-1",
+            IdempotencyKey = "v1:grpc",
+            Occurrence = 1,
+            DeliveryCount = 1,
             StateName = "Echo",
             ActionId = "test.module.echo",
             TenantId = "00000000-0000-4000-8000-000000000001",
@@ -46,6 +49,9 @@ public sealed class ActionExecutionGrpcIntegrationTests : IClassFixture<ActionHo
         var request = new ActionExecutionRpcRequest
         {
             ExecutionId = "exec-grpc-2",
+            IdempotencyKey = "v1:grpc",
+            Occurrence = 1,
+            DeliveryCount = 1,
             StateName = "Missing",
             ActionId = "missing.module.action",
             TenantId = "00000000-0000-4000-8000-000000000001",
@@ -69,6 +75,9 @@ public sealed class ActionExecutionGrpcIntegrationTests : IClassFixture<ActionHo
         var request = new ActionExecutionRpcRequest
         {
             ExecutionId = "exec-grpc-deadline",
+            IdempotencyKey = "v1:grpc",
+            Occurrence = 1,
+            DeliveryCount = 1,
             StateName = "Echo",
             ActionId = "test.module.echo",
             TenantId = "00000000-0000-4000-8000-000000000001",

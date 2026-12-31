@@ -23,6 +23,19 @@ public sealed record ActionExecutionRequest
     /// <summary><c>tenants.tenant_id</c> UUID 文字列。</summary>
     public required string TenantId { get; init; }
 
+    /// <summary>Action の冪等キー（<see cref="Statevia.Core.Engine.Abstractions.StateContext.IdempotencyKey"/> と同じ値）。</summary>
+    public required string IdempotencyKey { get; init; }
+
+    /// <summary>同じ実行の中で、同じ State に何回目に到達したか（1 始まり）。</summary>
+    public required int Occurrence { get; init; }
+
+    /// <summary>この論理的な呼び出しを届けた回数（1 始まり）。下限の値で、1 でも「初めて届いた」とは断定できない。</summary>
+    public required int DeliveryCount { get; init; }
+
+    /// <summary>この呼び出しを発行した Worker の所有の世代。所有を持たない経路では null。</summary>
+    /// <remarks>Engine は知らない値で、Host が付ける。Action の実装からは <see cref="ActionOwnershipScope"/> で読む。</remarks>
+    public long? OwnerGeneration { get; init; }
+
     /// <summary>入力（OutOfProcess 向け。InProcess は StateContext 経由でも可）。</summary>
     public JsonElement? Input { get; init; }
 

@@ -230,6 +230,9 @@ public sealed class NotificationSendActionStateTests
     private static StateContext CreateContext() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = new StubEventProvider(),
             Store = new StubStateStore(),
             ExecutionId = Guid.NewGuid().ToString("D"),

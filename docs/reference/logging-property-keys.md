@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.22 |
-| 更新日 | 2026-12-30 |
+| Version | 1.23 |
+| 更新日 | 2026-12-31 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.23（2026-12-31）**: 集合配送のログに、`event.publish` の再発行で同じ冪等キーの配送を受け付け済みなので何も投入しなかった（`30503`、Information）を足した。
 
 **Version 1.22（2026-12-30）**: Module の読込のログを `module.yaml` に合わせて変えた。Service API に、`module.yaml` の違反（`60014` Module、`60015` Action）と起動口を使えない（`60016`）を足し、`60005`・`60006`・`60008`・`60010`・`60011`・`60102`・`60202`・`60302`・`60403` を廃止した。Action Host は `62001`・`62002`・`62004`・`62005` の文言を変え、`62006` を足し、`62102` を廃止した。キー `EntryAssemblyPath` を `ModuleDirectory`（Module ディレクトリの絶対パス）に変え、`Location`（`module.yaml` のキーの位置）と `Detail`（直し方。値は含まない）を足した。
 

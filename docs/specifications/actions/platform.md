@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.14 |
+| Version | 1.15 |
 | 更新日 | 2026-12-31 |
 | Scope | Service API / ModuleHost / Action 実行 |
 | 関連 | [module-zip-layout.md](module-zip-layout.md), [../../concepts/actions.md](../../concepts/actions.md), [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md) |
@@ -11,6 +11,8 @@
 ---
 
 Action Module の発見・登録・可視性・実行ポリシー・dispatch の Normative 概要。実装は `dotnet/core/actions/Statevia.Core.Actions.Abstractions` と Service API の composition root にある。
+
+**Version 1.15（2026-12-31）**: Action に冪等キー・Occurrence・DeliveryCount・所有の世代を渡し、配送ポリシーを停止後の再発行に使うようにした（[execution-guarantees.md](execution-guarantees.md)）。
 
 **Version 1.14（2026-12-31）**: 組み込み Action を実行モードの下限の対象外にした（§4）。
 
@@ -220,11 +222,13 @@ Module の作者は、`module.yaml` の `execution.resources` に `cpu`・`memor
 - **MUST**: 認可済みでもテナント境界を跨いで Action / Module メタデータを返してはならない
 - **MUST**: Policy で要求された実行モードを満たせない場合、安全側に失敗する（例: ActionHostNotConfigured）
 - **MUST**: 定義 publish 時に参照 actionId が Catalog に存在すること（Compiler 照合）
+- **MUST**: どの実行モードでも、Action に同じ冪等キー・Occurrence・DeliveryCount・所有の世代を渡す（[execution-guarantees.md §2](execution-guarantees.md#2-action-に届く識別情報)）
 - **SHOULD**: 運用環境では Community Module を InProcess で実行しない（OutOfProcess 以上を Policy で強制）
 
 ## 6. 関連ドキュメント
 
 - zip レイアウト: [module-zip-layout.md](module-zip-layout.md)
+- 実行の保証: [execution-guarantees.md](execution-guarantees.md)
 - 署名運用: [../../guides/action-module-signing.md](../../guides/action-module-signing.md)
 - Action Host: [../../guides/action-host.md](../../guides/action-host.md)
 - テナント上限の上書きの手順: [../../guides/operations-tenant-bootstrap.md](../../guides/operations-tenant-bootstrap.md)

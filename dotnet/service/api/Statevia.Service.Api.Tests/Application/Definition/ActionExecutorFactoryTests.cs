@@ -116,6 +116,9 @@ public sealed class ActionExecutorFactoryTests
         var executor = sut.GetExecutor("A");
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",

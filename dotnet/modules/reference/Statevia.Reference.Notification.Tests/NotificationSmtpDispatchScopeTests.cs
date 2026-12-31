@@ -156,6 +156,9 @@ public sealed class NotificationSmtpDispatchScopeTests
     private static ActionExecutionRequest Request(string actionId, NotificationSmtpDispatch? connection) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "Notify",
             ActionId = actionId,
@@ -176,6 +179,9 @@ public sealed class NotificationSmtpDispatchScopeTests
     private static StateContext CreateContext() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = new StubEventProvider(),
             Store = new StubStateStore(),
             ExecutionId = Guid.NewGuid().ToString("D"),

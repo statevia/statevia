@@ -56,6 +56,9 @@ public class DefaultStateExecutorTests
 
     private static StateContext CreateContext() => new()
     {
+        IdempotencyKey = "v1:test",
+        Occurrence = 1,
+        DeliveryCount = 1,
         Events = new NullEventProvider(),
         Store = new NullStateStore(),
         ExecutionId = "test",

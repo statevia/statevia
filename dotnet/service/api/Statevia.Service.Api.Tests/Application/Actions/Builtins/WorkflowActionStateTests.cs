@@ -35,6 +35,7 @@ public sealed class WorkflowActionStateTests
         Assert.Equal("ACTIVE", map["status"]);
         Assert.Equal("def-1", runner.LastRequest!.DefinitionId);
         Assert.NotEqual(Guid.Empty, runner.LastRequest.ParentExecutionId);
+        Assert.Equal("v1:test", runner.LastRequest.IdempotencyKey);
     }
 
     /// <summary>入力がオブジェクトでないとき ArgumentException。</summary>
@@ -76,6 +77,9 @@ public sealed class WorkflowActionStateTests
     private static StateContext MakeContext(string? executionId = null) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = new NoopEvents(),
             Store = new NoopStore(),
             ExecutionId = executionId ?? Guid.NewGuid().ToString("D"),

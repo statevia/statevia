@@ -31,6 +31,9 @@ internal sealed class ActionDispatcher(IScheduler scheduler, ExecutionEngine.Exe
             ExecutionId = instance.ExecutionId,
             StateName = dispatch.StateName,
             NodeId = dispatch.NodeId,
+            IdempotencyKey = dispatch.IdempotencyKey,
+            Occurrence = dispatch.Occurrence,
+            DeliveryCount = dispatch.DeliveryCount,
             Logger = log.CreateStateContextLogger(instance.ExecutionId, dispatch.StateName)
         };
 

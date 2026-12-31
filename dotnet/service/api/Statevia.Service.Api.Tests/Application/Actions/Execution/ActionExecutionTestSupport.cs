@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Services;
 using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Actions.Abstractions.Visibility;
@@ -43,6 +44,7 @@ internal static class ActionExecutionTestSupport
         services.AddSingleton<IActionExecutionBackendSelector, ActionExecutionBackendSelector>();
         services.AddSingleton<IHostEnvironment, TestHostEnvironment>();
         services.AddSingleton<IActionExecutor, DispatchingActionExecutor>();
+        services.AddSingleton<ExecutionOwnershipTracker>();
 
         var accessor = new TenantContextAccessor();
         if (tenantId is not null)

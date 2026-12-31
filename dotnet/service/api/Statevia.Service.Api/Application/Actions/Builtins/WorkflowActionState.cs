@@ -8,6 +8,7 @@ namespace Statevia.Service.Api.Application.Actions.Builtins;
 /// <remarks>
 /// 親実行 ID は <see cref="StateContext.ExecutionId"/> から取る。子 Start は親 security snapshot を継承する。
 /// 開始は常に非同期（開始直後の status を返す）。子の終端待ちは Wait / Resume で行う。
+/// 再発行されても、24 時間以内なら先に開始した子を返す。
 /// </remarks>
 internal sealed class WorkflowActionState : IState<object?, object?>
 {
@@ -39,7 +40,7 @@ internal sealed class WorkflowActionState : IState<object?, object?>
         using var scope = _scopeFactory.CreateScope();
         var runner = scope.ServiceProvider.GetRequiredService<IChildWorkflowRunner>();
         var result = await runner
-            .RunAsync(new ChildWorkflowRequest(definitionId, childInput, parentExecutionId), ct)
+            .RunAsync(new ChildWorkflowRequest(definitionId, childInput, parentExecutionId, ctx.IdempotencyKey), ct)
             .ConfigureAwait(false);
 
         return new Dictionary<string, object?>

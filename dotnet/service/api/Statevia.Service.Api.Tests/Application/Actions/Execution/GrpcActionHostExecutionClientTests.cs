@@ -176,6 +176,9 @@ public sealed class GrpcActionHostExecutionClientTests
     private static ActionExecutionRequest Request() =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-pool",
             StateName = "Call",
             ActionId = "statevia.action.reference.http.request",

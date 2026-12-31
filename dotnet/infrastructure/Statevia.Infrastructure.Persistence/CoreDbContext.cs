@@ -541,6 +541,9 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.CreatedAt).HasColumnName(Columns.CreatedAt);
             e.Property(x => x.ExpiresAt).HasColumnName(Columns.ExpiresAt);
 
+            // 開始のたびに、同じ冪等キーで本文が違う記録を探す（FindValidConflictingRequestHashAsync）。
+            e.HasIndex(x => x.IdempotencyKey);
+
             // Note: ExpiresAt の DB デフォルト値（created_at + interval '24 hours'）はマイグレーションで設定する。
         });
 

@@ -2,6 +2,7 @@ using Statevia.Core.Actions.Abstractions.Catalog;
 using Statevia.Core.Actions.Abstractions.Execution;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Definition;
+using Statevia.Service.Api.Application.Actions.Catalog;
 using Statevia.Service.Api.Application.Actions.Execution;
 
 namespace Statevia.Service.Api.Application.Definition;
@@ -15,6 +16,7 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
     private readonly IActionCatalog _catalog;
     private readonly IActionExecutor _actionExecutor;
     private readonly ITenantContextAccessor _tenantContext;
+    private readonly ExecutionOwnershipTracker _ownership;
     private readonly IReadOnlyDictionary<string, ActionBindingReferences> _nodeBindings;
 
     /// <summary>
@@ -37,6 +39,7 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
         _catalog = catalog;
         _actionExecutor = serviceProvider.GetRequiredService<IActionExecutor>();
         _tenantContext = serviceProvider.GetRequiredService<ITenantContextAccessor>();
+        _ownership = serviceProvider.GetRequiredService<ExecutionOwnershipTracker>();
         _nodeBindings = nodeBindings ?? new Dictionary<string, ActionBindingReferences>(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -53,7 +56,7 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
             return null;
         }
 
-        if (!CatalogRegistrationExists(binding))
+        if (!_catalog.TryGetBoundRegistration(binding, out _))
         {
             return null;
         }
@@ -67,18 +70,7 @@ internal sealed class ActionExecutorFactory : IStateExecutorFactory
             binding.ResolvedModuleVersion,
             tenantId,
             _actionExecutor,
+            _ownership,
             nodeBindings);
-    }
-
-    private bool CatalogRegistrationExists(StateActionBinding binding)
-    {
-        if (binding.ResolvedModuleVersion is { Length: > 0 } version
-            && binding.ModuleId is { Length: > 0 } moduleId
-            && binding.ActionName is { Length: > 0 } actionName)
-        {
-            return _catalog.TryGetRegistration(moduleId, version, actionName, out _);
-        }
-
-        return _catalog.Exists(binding.LogicalActionId);
     }
 }

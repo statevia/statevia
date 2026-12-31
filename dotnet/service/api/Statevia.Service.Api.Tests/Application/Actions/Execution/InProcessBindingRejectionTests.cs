@@ -16,6 +16,9 @@ public sealed class InProcessBindingRejectionTests
         var invocation = new ActionBackendInvocation(
             new ActionExecutionRequest
             {
+                IdempotencyKey = "v1:test",
+                Occurrence = 1,
+                DeliveryCount = 1,
                 ExecutionId = "exec",
                 StateName = "Query",
                 ActionId = "acme.order.query",

@@ -60,7 +60,7 @@ public sealed class EventsControllerTests
             return Task.CompletedTask;
         }
 
-        public Task PublishFromExecutionAsync(Guid publishingExecutionId, string topic, string key, CancellationToken ct) =>
+        public Task PublishFromExecutionAsync(Guid publishingExecutionId, string topic, string key, string idempotencyKey, CancellationToken ct) =>
             throw new InvalidOperationException("The HTTP controller must not use the event.publish entry point.");
     }
 }

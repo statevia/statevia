@@ -50,6 +50,7 @@ internal sealed class InProcessBackend : IActionExecutionBackend
         }
 
         var executor = factory(_serviceProvider);
+        using var ownershipScope = ActionOwnershipScope.Begin(invocation.Request.OwnerGeneration);
         using var smtpScope = NotificationSmtpDispatch.BeginScopeForAction(invocation.Request);
         var output = await executor
             .ExecuteAsync(stateContext, invocation.RuntimeInput, cancellationToken)

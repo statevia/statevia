@@ -40,7 +40,7 @@ internal sealed class HttpRequestActionState : IState<object?, object?>
     /// <inheritdoc />
     public async Task<object?> ExecuteAsync(StateContext ctx, object? input, CancellationToken ct)
     {
-        _ = ctx;
+        ArgumentNullException.ThrowIfNull(ctx);
         if (!ActionInputReader.TryReadObject(input, out var fields))
         {
             throw new ArgumentException("http.request action requires input.url and input.method.");
@@ -52,7 +52,7 @@ internal sealed class HttpRequestActionState : IState<object?, object?>
 
         using var httpClient = _httpClientFactory();
         httpClient.Timeout = TimeSpan.FromSeconds(ResolveTimeoutSeconds(fields));
-        using var request = HttpRequestBuilder.Build(fields, url, method);
+        using var request = HttpRequestBuilder.Build(fields, url, method, ctx.IdempotencyKey);
         using var response = await httpClient.SendAsync(request, ct).ConfigureAwait(false);
         return await HttpResponseMapper.MapAsync(response, ct).ConfigureAwait(false);
     }

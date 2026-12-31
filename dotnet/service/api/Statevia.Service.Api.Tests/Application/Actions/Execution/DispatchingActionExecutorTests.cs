@@ -39,6 +39,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -47,6 +50,9 @@ public sealed class DispatchingActionExecutorTests
 
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "statevia.action.builtin.execution.noop",
@@ -70,6 +76,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -77,6 +86,9 @@ public sealed class DispatchingActionExecutorTests
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "missing.action",
@@ -113,6 +125,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -120,6 +135,9 @@ public sealed class DispatchingActionExecutorTests
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "tenant.only.action",
@@ -172,6 +190,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -179,6 +200,9 @@ public sealed class DispatchingActionExecutorTests
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "community.action",
@@ -222,6 +246,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -229,6 +256,9 @@ public sealed class DispatchingActionExecutorTests
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "statevia.action.builtin.execution.noop",
@@ -264,6 +294,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -271,6 +304,9 @@ public sealed class DispatchingActionExecutorTests
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "statevia.action.builtin.execution.noop",
@@ -309,6 +345,9 @@ public sealed class DispatchingActionExecutorTests
         var sut = provider.GetRequiredService<IActionExecutor>();
         var ctx = new StateContext
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             Events = null!,
             Store = null!,
             ExecutionId = "exec-1",
@@ -316,6 +355,9 @@ public sealed class DispatchingActionExecutorTests
         };
         var request = new ActionExecutionRequest
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-1",
             StateName = "A",
             ActionId = "statevia.action.builtin.execution.noop",

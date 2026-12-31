@@ -5,7 +5,7 @@ namespace Statevia.Core.Engine.Abstractions;
 /// </summary>
 /// <remarks>
 /// <para>冪等キー（<see cref="IdempotencyKey"/>）は同じ論理的な呼び出しなら、再発行しても変わらない。Action は標準では少なくとも 1 回届き、2 回以上届くことがある。</para>
-/// <para>Action の実装者への受け渡し（<c>StateContext</c> への追加）は別の作業で行う。</para>
+/// <para>冪等キー・Occurrence・DeliveryCount は、<see cref="StateContext"/> に載せて Action の実装へ渡す。</para>
 /// </remarks>
 /// <param name="ExecutionId">実行 ID。</param>
 /// <param name="NodeId">発行済みのノードの ID。</param>

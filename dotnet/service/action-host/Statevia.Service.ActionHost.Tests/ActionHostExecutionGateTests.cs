@@ -191,6 +191,9 @@ public sealed class ActionHostExecutionGateTests
     private static ActionExecutionRequest Request(string actionId) =>
         new()
         {
+            IdempotencyKey = "v1:test",
+            Occurrence = 1,
+            DeliveryCount = 1,
             ExecutionId = "exec-gate",
             StateName = "Gate",
             ActionId = actionId,
