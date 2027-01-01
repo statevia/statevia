@@ -458,7 +458,7 @@ public sealed class ForkChildExecutionCoordinator(
                 {
                     if (!await executions.TryLockActiveAsync(uow, request.ParentExecutionId, innerCt).ConfigureAwait(false)
                         || await executions.GetByExecutionIdAsync(uow, request.ParentExecutionId, innerCt).ConfigureAwait(false)
-                            is not { CancelRequested: false })
+                            is not { CancelRequested: false } parent)
                     {
                         return [];
                     }
@@ -486,6 +486,7 @@ public sealed class ForkChildExecutionCoordinator(
                             TenantId = request.TenantId,
                             DefinitionId = request.DefinitionId,
                             DefinitionVersionId = request.DefinitionVersionId,
+                            GraphHash = parent.GraphHash,
                             Status = ExecutionProjectionStatuses.Running,
                             StartedAt = now,
                             UpdatedAt = now,

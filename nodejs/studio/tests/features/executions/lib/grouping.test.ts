@@ -9,7 +9,7 @@ function execNodes(ids: string[]): ExecutionNodeDTO[] {
     nodeId,
     nodeType: "TASK",
     status: "IDLE" as const,
-    attempt: 0,
+    occurrence: 0,
     workerId: null,
     waitKey: null,
     canceledByExecution: false

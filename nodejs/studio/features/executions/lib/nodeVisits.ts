@@ -4,8 +4,8 @@ import type { ExecutionNodeDTO } from "../types";
 export type NodeVisitNavigationState = {
   /** 訪問が 2 件以上で、選択がその中にあるときだけ true。 */
   visible: boolean;
-  /** 選択中訪問の attempt。ナビに出すメタはこれだけ。 */
-  attempt: number;
+  /** 選択中訪問の occurrence。ナビに出すメタはこれだけ。 */
+  occurrence: number;
   /** 最新へ移せるか。すでに最新なら false。 */
   canJumpToLatest: boolean;
   /** 最新側へ 1 件移せるか。 */
@@ -35,9 +35,9 @@ function normalizeNodeName(value: string | null | undefined): string {
 }
 
 /**
- * 同一 nodeName の訪問を attempt 昇順で返す。
+ * 同一 nodeName の訪問を occurrence 昇順で返す。
  *
- * 同一 attempt は、渡された配列の後ろを新しい側にする。代表選択はここでは行わない。
+ * 同一 occurrence は、渡された配列の後ろを新しい側にする。代表選択はここでは行わない。
  *
  * @param nodes 実行 View の nodes。
  * @param nodeNameKey 状態名。空なら空配列。
@@ -55,7 +55,7 @@ export function listNodeVisits(
     .filter(({ node }) => normalizeNodeName(node.nodeName) === key);
 
   indexed.sort((left, right) => {
-    if (left.node.attempt !== right.node.attempt) return left.node.attempt - right.node.attempt;
+    if (left.node.occurrence !== right.node.occurrence) return left.node.occurrence - right.node.occurrence;
     return left.index - right.index;
   });
 
@@ -165,7 +165,7 @@ export function canvasNodeShowsSelection(
 /**
  * 訪問配列と選択中 ID から、四ボタンの可否と移動先を返す。
  *
- * @param visits attempt 昇順の訪問。
+ * @param visits occurrence 昇順の訪問。
  * @param selectedNodeId 選択中の実行ノード ID。
  * @returns 2 件未満、または選択が配列に無いときは visible が false。
  */
@@ -180,7 +180,7 @@ export function buildNodeVisitNavigation(
 
   return {
     visible,
-    attempt: index >= 0 ? visits[index].attempt : 0,
+    occurrence: index >= 0 ? visits[index].occurrence : 0,
     canJumpToLatest: visible && !atLatest,
     canStepNewer: visible && !atLatest,
     canStepOlder: visible && !atFirst,

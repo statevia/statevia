@@ -18,7 +18,7 @@ export type NodeListGroup = {
   nodeName: string;
   /** 畳んだ行に出す代表。WAITING を優先する既存の代表選択。 */
   representative: ExecutionNodeDTO;
-  /** attempt 昇順の訪問。1 件のときは代表と同じノード。 */
+  /** occurrence 昇順の訪問。1 件のときは代表と同じノード。 */
   visits: ExecutionNodeDTO[];
 };
 

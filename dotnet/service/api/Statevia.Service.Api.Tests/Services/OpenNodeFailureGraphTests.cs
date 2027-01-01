@@ -9,10 +9,10 @@ public sealed class OpenNodeFailureGraphTests
     private static readonly DateTime ClosedAt = new(2026, 12, 9, 1, 2, 3, DateTimeKind.Utc);
 
     private const string StartNode =
-        """{"nodeId":"n1","nodeName":"flow.start","nodeType":"Start","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:01Z","fact":"Completed","output":{"ok":true},"attempt":1}""";
+        """{"nodeId":"n1","nodeName":"flow.start","nodeType":"Start","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:01Z","fact":"Completed","output":{"ok":true},"occurrence":1}""";
 
     private const string OpenTaskNode =
-        """{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:01Z","completedAt":null,"fact":null,"input":{"duration":"40s"},"attempt":1,"workerId":"w1","futureKey":"kept"}""";
+        """{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:01Z","completedAt":null,"fact":null,"input":{"duration":"40s"},"occurrence":1,"workerId":"w1","futureKey":"kept"}""";
 
     private const string OpenSecondTaskNode =
         """{"nodeId":"n3","nodeName":"flow.other","nodeType":"Task","startedAt":"2026-12-09T00:00:01Z"}""";
@@ -52,7 +52,7 @@ public sealed class OpenNodeFailureGraphTests
         var root = JsonNode.Parse(result.GraphJson)!;
         var node = root["nodes"]![0]!;
         Assert.Equal("40s", node["input"]!["duration"]!.GetValue<string>());
-        Assert.Equal(1, node["attempt"]!.GetValue<int>());
+        Assert.Equal(1, node["occurrence"]!.GetValue<int>());
         Assert.Equal("w1", node["workerId"]!.GetValue<string>());
         Assert.Equal("kept", node["futureKey"]!.GetValue<string>());
         Assert.Equal(1, root["extra"]!["keep"]!.GetValue<int>());

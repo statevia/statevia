@@ -22,7 +22,7 @@ function node(overrides: Partial<ExecutionNodeDTO> = {}): ExecutionNodeDTO {
     nodeId: "n-1",
     nodeType: "TASK",
     status: "WAITING",
-    attempt: 1,
+    occurrence: 1,
     workerId: null,
     waitKey: "wk-1",
     canceledByExecution: false,
@@ -163,10 +163,10 @@ describe("getResumeDisabledReason (境界値)", () => {
     expect(result).toBeNull();
   });
 
-  it("attempt 0 で WAITING なら null を返す", () => {
+  it("occurrence 0 で WAITING なら null を返す", () => {
     // Arrange
     const exec = execution();
-    const n = node({ attempt: 0 });
+    const n = node({ occurrence: 0 });
 
     // Act
     const result = getResumeDisabledReason(exec, n);

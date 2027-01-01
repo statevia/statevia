@@ -45,8 +45,8 @@ public sealed class ExecutionNode
     public NodeFailure? Failure { get; set; }
     /// <summary>状態の入力（状態実行時に渡された値）。</summary>
     public object? Input { get; set; }
-    /// <summary>試行回数（現時点では 1 固定）。</summary>
-    public int Attempt { get; set; } = 1;
+    /// <summary>同じ実行の中で、この State に何回目に到達したか（1 始まり）。再発行では増えない。</summary>
+    public int Occurrence { get; set; } = 1;
 
     /// <summary>
     /// 同じ論理的な呼び出しを Action に届けた回数。発行済み（Action を呼ぶ）ノードは 1 から数え、Wait と未発行のノードは 0。

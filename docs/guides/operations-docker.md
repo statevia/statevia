@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.28 |
-| 更新日 | 2026-12-31 |
+| Version | 1.29 |
+| 更新日 | 2027-01-01 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.29（2027-01-01）**: Checkpoint の形式の版が 4 になった。終わっていない実行をすべて終わらせてから更新する手順は変わらない。
 
 **Version 1.28（2026-12-31）**: Checkpoint の形式の版が 3 になった。終わらせずに更新した実行の扱いと、列を消すマイグレーションの当て方を書いた。
 
@@ -57,6 +59,7 @@
 - リポジトリルートに **`.env`** があること（初回は `cp .env.example .env`）。`POSTGRES_*` は compose の `postgres` / `service-api` で共有する
 - 初回は **EF Core マイグレーション**で DB スキーマを作成する（`service-api` コンテナ起動前または起動後にホストから実行する運用が一般的）
 - 既存の DB を更新するとき、表や列を消すマイグレーション（例: `DropExecutionCursors`、`DropExecutionRestartLost`）は、Service API と Worker をすべて新しい版に入れ替えてから当てる。古い版が残っていると、消した表や列を使う処理が失敗する
+- 反対に、列を足すマイグレーション（例: `AddExecutionGraphHash`）は、新しい版の Service API と Worker を起動する前に当てる。先に起動すると、まだ無い列を読み書きする処理が失敗する
 
 ## 起動
 
@@ -142,7 +145,7 @@ docker compose up -d
 
 ## Checkpoint の形式が変わる版へ更新する
 
-Checkpoint（実行を続きから再開するための記録）の形式の版は、2026-12 に 1 から 2、続けて 2 から 3 へ変わりました。新しい Worker は古い版を読めず、変換する仕組みもありません。**版 2 以前の Checkpoint を書く版から更新するときは、先に、終わっていない実行をすべて終わらせてください。**
+Checkpoint（実行を続きから再開するための記録）の形式の版は、2026-12 に 1 から 2、続けて 2 から 3、2027-01 に 3 から 4 へ変わりました。新しい Worker は古い版を読めず、変換する仕組みもありません。**版 3 以前の Checkpoint を書く版から更新するときは、先に、終わっていない実行をすべて終わらせてください。**
 
 終わらせずに更新すると、待機などで止まっていた実行は、再開したときに失敗理由 `execution.restore_failed` で `Failed` になります。キャンセルすれば `Cancelled` になります。
 
@@ -154,7 +157,13 @@ Checkpoint（実行を続きから再開するための記録）の形式の版�
    SELECT count(*) FROM executions WHERE status NOT IN ('Completed', 'Failed', 'Cancelled');
    ```
 
-4. Service API と Worker をすべて止めてから、新しい版で起動する。古い Worker と新しい Worker を同時に動かさない。
+   続けて、最後のグラフがすべて書き終わったことも確かめる。0 件になるまで、古い版を動かしたまま待つ。残したまま更新すると、その実行のグラフは最後まで反映されない。
+
+   ```sql
+   SELECT count(*) FROM execution_runtime_checkpoints WHERE checkpoint_seq > 0;
+   ```
+
+4. Service API と Worker をすべて止め、列を足すマイグレーションを当ててから、新しい版で起動する。古い Worker と新しい Worker を同時に動かさない。
 5. 止めた定期実行を有効に戻す。
 
 実行を残さなくてよい開発環境では、代わりに DB を作り直せます。定義・ユーザー・監査記録も含めて、DB のデータはすべて消えます。

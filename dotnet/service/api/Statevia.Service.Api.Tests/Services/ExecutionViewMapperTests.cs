@@ -33,7 +33,7 @@ public sealed class ExecutionViewMapperTests
                   "completedAt": null,
                   "fact": null,
                   "input": { "seed": true },
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "w-9",
                   "waitKey": null,
                   "canceledByExecution": false
@@ -77,7 +77,7 @@ public sealed class ExecutionViewMapperTests
                   "startedAt": "2020-01-01T00:00:00Z",
                   "completedAt": null,
                   "fact": null,
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "w-9",
                   "waitKey": null,
                   "canceledByExecution": false
@@ -114,7 +114,7 @@ public sealed class ExecutionViewMapperTests
                   "startedAt": "2020-01-01T00:00:00Z",
                   "completedAt": null,
                   "fact": null,
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "w-1",
                   "waitKey": null,
                   "allowedEvents": [" approve ", "reject", ""],

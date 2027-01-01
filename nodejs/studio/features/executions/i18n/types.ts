@@ -102,7 +102,7 @@ export type ExecutionsFeatureUiText = {
       type: (nodeType: string) => string;
       nodeName: (nodeName: string) => string;
       nodeId: (id: string) => string;
-      attempt: (attempt: number) => string;
+      occurrence: (occurrence: number) => string;
       waitKey: (waitKey: string) => string;
       /** 受付イベント一覧の表示（カンマ区切り文字列）。 */
       allowedEvents: (events: string) => string;
@@ -279,7 +279,7 @@ export type ExecutionsFeatureUiText = {
     /** 同じ状態への訪問数。 */
     visitCount: (count: number) => string;
     /** 展開行の表示名。例: cycle.work.a (1) */
-    visitLabel: (nodeName: string, attempt: number) => string;
+    visitLabel: (nodeName: string, occurrence: number) => string;
     expandVisits: (nodeName: string) => string;
     collapseVisits: (nodeName: string) => string;
     columns: {
@@ -301,7 +301,7 @@ export type ExecutionsFeatureUiText = {
   nodeGraph: {
     meta: {
       type: (nodeType: string) => string;
-      attempt: (attempt: number) => string;
+      occurrence: (occurrence: number) => string;
       waitKey: (waitKey: string) => string;
     };
     aria: {

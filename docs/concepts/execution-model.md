@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.2 |
-| 更新日 | 2026-12-22 |
+| Version | 1.3 |
+| 更新日 | 2027-01-01 |
 | 関連 | [../specifications/execution/](../specifications/execution/), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md) |
 
 ---
@@ -37,7 +37,7 @@ EventWait など durable な待機は実行の記録（`execution_waits`）で�
 
 ### 6. 実行グラフの可視化
 
-Engine は実行時グラフ（ノード ID、状態名、attempt、waitKey 等）をエクスポートします。HTTP GET の read-model は DB projection を正とし、in-process スナップショットと一致しない場合がある点に注意してください。親の物理 Fork がある場合、GET graph は合成後の論理見え方を返します（合成ノードの `workerId` は子から引き継ぎ）。
+Engine は実行時グラフ（ノード ID、状態名、occurrence、waitKey 等）をエクスポートします。HTTP GET の read-model は DB projection を正とし、in-process スナップショットと一致しない場合がある点に注意してください。親の物理 Fork がある場合、GET graph は合成後の論理見え方を返します（合成ノードの `workerId` は子から引き継ぎ）。
 
 ## Specification への対応
 

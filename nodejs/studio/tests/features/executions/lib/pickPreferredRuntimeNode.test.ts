@@ -3,7 +3,7 @@ import { pickPreferredRuntimeNode } from "@/features/executions/lib/pickPreferre
 import type { ExecutionNodeDTO } from "@/features/executions/types";
 
 function node(
-  overrides: Partial<ExecutionNodeDTO> & Pick<ExecutionNodeDTO, "nodeId" | "status" | "attempt">
+  overrides: Partial<ExecutionNodeDTO> & Pick<ExecutionNodeDTO, "nodeId" | "status" | "occurrence">
 ): ExecutionNodeDTO {
   return {
     nodeName: "cycle.decide",
@@ -20,8 +20,8 @@ describe("pickPreferredRuntimeNode", () => {
   it("同名の完了 Wait と WAITING があるとき WAITING を選ぶ", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "decide-1", status: "SUCCEEDED", attempt: 1 }),
-      node({ nodeId: "decide-2", status: "WAITING", attempt: 2 })
+      node({ nodeId: "decide-1", status: "SUCCEEDED", occurrence: 1 }),
+      node({ nodeId: "decide-2", status: "WAITING", occurrence: 2 })
     ];
 
     // Act
@@ -35,9 +35,9 @@ describe("pickPreferredRuntimeNode", () => {
   it("WAITING が配列先頭でも優先する（find 先頭勝ちの回帰防止）", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "decide-1", status: "SUCCEEDED", attempt: 1 }),
-      node({ nodeId: "decide-2", status: "SUCCEEDED", attempt: 2 }),
-      node({ nodeId: "decide-3", status: "WAITING", attempt: 3 })
+      node({ nodeId: "decide-1", status: "SUCCEEDED", occurrence: 1 }),
+      node({ nodeId: "decide-2", status: "SUCCEEDED", occurrence: 2 }),
+      node({ nodeId: "decide-3", status: "WAITING", occurrence: 3 })
     ];
 
     // Act
@@ -47,12 +47,12 @@ describe("pickPreferredRuntimeNode", () => {
     expect(preferred?.nodeId).toBe("decide-3");
   });
 
-  it("すべて完了なら attempt 最大を選ぶ", () => {
+  it("すべて完了なら occurrence 最大を選ぶ", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "decide-1", status: "SUCCEEDED", attempt: 1 }),
-      node({ nodeId: "decide-3", status: "SUCCEEDED", attempt: 3 }),
-      node({ nodeId: "decide-2", status: "SUCCEEDED", attempt: 2 })
+      node({ nodeId: "decide-1", status: "SUCCEEDED", occurrence: 1 }),
+      node({ nodeId: "decide-3", status: "SUCCEEDED", occurrence: 3 }),
+      node({ nodeId: "decide-2", status: "SUCCEEDED", occurrence: 2 })
     ];
 
     // Act
@@ -64,7 +64,7 @@ describe("pickPreferredRuntimeNode", () => {
 
   it("該当 nodeName が無ければ undefined", () => {
     // Arrange
-    const nodes = [node({ nodeId: "decide-1", status: "WAITING", attempt: 1 })];
+    const nodes = [node({ nodeId: "decide-1", status: "WAITING", occurrence: 1 })];
 
     // Act / Assert
     expect(pickPreferredRuntimeNode(nodes, "cycle.fork")).toBeUndefined();

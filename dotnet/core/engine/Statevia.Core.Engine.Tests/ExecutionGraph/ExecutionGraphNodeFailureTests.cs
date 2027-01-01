@@ -103,7 +103,7 @@ public sealed class ExecutionGraphNodeFailureTests
                     StartedAt = DateTime.UtcNow,
                     CompletedAt = DateTime.UtcNow,
                     Fact = Fact.Failed,
-                    Attempt = 1
+                    Occurrence = 1
                 }
             ],
             Edges = []

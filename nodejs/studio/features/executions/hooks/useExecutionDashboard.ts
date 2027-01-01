@@ -197,7 +197,7 @@ export type ExecutionDashboardModel = {
    */
   nodeVisitNavigation: {
     visible: boolean;
-    attempt: number;
+    occurrence: number;
     canJumpToLatest: boolean;
     canStepNewer: boolean;
     canStepOlder: boolean;
@@ -409,7 +409,7 @@ export function useExecutionDashboard({
     );
     return {
       visible: navigation.visible,
-      attempt: navigation.attempt,
+      occurrence: navigation.occurrence,
       canJumpToLatest: navigation.canJumpToLatest,
       canStepNewer: navigation.canStepNewer,
       canStepOlder: navigation.canStepOlder,

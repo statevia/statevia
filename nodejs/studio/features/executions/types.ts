@@ -52,8 +52,8 @@ export type ExecutionGraphNodeDTO = {
   input?: unknown;
   /** ノードの出力。 */
   output?: unknown;
-  /** 試行回数。 */
-  attempt?: number;
+  /** 同じ実行の中で、同じ State に何回目に到達したか（1 始まり）。 */
+  occurrence?: number;
   /** 処理した Worker の ID。無ければ null。 */
   workerId?: string | null;
   /** Wait の待機キー。無ければ null。 */
@@ -117,8 +117,8 @@ export type ExecutionNodeDTO = {
   nodeType: string;
   /** ノードのステータス。 */
   status: NodeStatus;
-  /** 試行回数。 */
-  attempt: number;
+  /** 同じ実行の中で、同じ State に何回目に到達したか（1 始まり。未到達は 0）。 */
+  occurrence: number;
   /** 処理した Worker の ID。無ければ null。 */
   workerId: string | null;
   /** Wait の待機キー。無ければ null。 */
@@ -176,8 +176,8 @@ export type GraphPatchNode = {
   nodeType?: string;
   /** ノードのステータス。 */
   status?: NodeStatus;
-  /** 試行回数。 */
-  attempt?: number;
+  /** 同じ実行の中で、同じ State に何回目に到達したか（1 始まり）。 */
+  occurrence?: number;
   /** 処理した Worker の ID。無ければ null。 */
   workerId?: string | null;
   /** Wait の待機キー。無ければ null。 */

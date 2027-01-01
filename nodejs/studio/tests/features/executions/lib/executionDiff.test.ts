@@ -11,7 +11,7 @@ function node(
     nodeId,
     nodeType,
     status,
-    attempt: 1,
+    occurrence: 1,
     workerId: null,
     waitKey: null,
     canceledByExecution: false

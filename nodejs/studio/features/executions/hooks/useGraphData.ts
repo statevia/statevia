@@ -38,7 +38,7 @@ export const WAITING_RESUME_LAYOUT_HEIGHT = 320;
  * ノード名、辺の from / to、WAITING のノード名、保存レイアウトの有無だけを含む。
  *
  * @param input マージ後の構造。
- * @returns 比較用の文字列。status と attempt は含まない。
+ * @returns 比較用の文字列。status と occurrence は含まない。
  */
 export function buildGraphStructureKey(input: {
   nodeNames: readonly string[];
@@ -185,7 +185,7 @@ export function getNodeWithFallback(
     nodeName: mergedNode.nodeName,
     nodeType: mergedNode.nodeType,
     status: mergedNode.status,
-    attempt: mergedNode.attempt,
+    occurrence: mergedNode.occurrence,
     workerId: mergedNode.workerId,
     waitKey: mergedNode.waitKey,
     allowedEvents: mergedNode.allowedEvents ?? null,

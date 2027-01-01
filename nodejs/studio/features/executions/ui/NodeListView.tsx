@@ -170,7 +170,7 @@ function NodeListGroupRows({
         <NodeListDataRow
           key={visit.nodeId}
           node={visit}
-          nodeName={uiText.nodeList.visitLabel(name, visit.attempt)}
+          nodeName={uiText.nodeList.visitLabel(name, visit.occurrence)}
           selected={selectedNodeId === visit.nodeId}
           onSelect={() => onSelectNode(visit.nodeId)}
         />

@@ -29,7 +29,7 @@ const node = (
   nodeId,
   nodeType: "Task",
   status,
-  attempt: 1,
+  occurrence: 1,
   workerId: null,
   waitKey: null,
   canceledByExecution: false

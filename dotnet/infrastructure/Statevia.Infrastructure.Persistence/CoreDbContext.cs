@@ -34,6 +34,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string Status = "status";
         public const string StartedAt = "started_at";
         public const string CancelRequested = "cancel_requested";
+        public const string GraphHash = "graph_hash";
         public const string EventId = "event_id";
         public const string Seq = "seq";
         public const string Type = "type";
@@ -341,6 +342,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.TenantId).HasColumnName(Columns.TenantId);
             e.Property(x => x.DefinitionId).HasColumnName(Columns.DefinitionId);
             e.Property(x => x.DefinitionVersionId).HasColumnName(Columns.DefinitionVersionId);
+            e.Property(x => x.GraphHash).HasMaxLength(64).HasDefaultValue(string.Empty).HasColumnName(Columns.GraphHash);
             e.Property(x => x.Status).HasMaxLength(64).HasColumnName(Columns.Status);
             e.HasOne<DefinitionVersionRow>()
                 .WithMany()

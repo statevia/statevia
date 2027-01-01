@@ -347,7 +347,7 @@ public sealed class ExecutionProjectionCatchUpTests
                 ExecutionId = Guid.NewGuid().ToString(),
                 DefinitionName = "def",
                 ActiveStates = [],
-                StateAttempts = new Dictionary<string, int>(),
+                StateOccurrences = new Dictionary<string, int>(),
                 AppliedPublishClientEventIds = [],
                 AppliedCancelClientEventIds = [],
                 Context = new CheckpointContextData { States = new Dictionary<string, JsonElement?>() },

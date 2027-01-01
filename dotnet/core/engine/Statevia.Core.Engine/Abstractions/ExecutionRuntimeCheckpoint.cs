@@ -9,8 +9,8 @@ namespace Statevia.Core.Engine.Abstractions;
 /// <remarks>
 /// <para>Engine は永続化を知らない。ホストが JSON 等で保存し、<see cref="IExecutionEngine.Restore"/> に渡して復元する。</para>
 /// <para>
-/// 形式の版は 3。<see cref="CheckpointSeq"/>（実行ごとに単調増加する Engine の連番）、<see cref="GraphHash"/>（定義の要約）、
-/// <see cref="Phase"/> と、ノードごとの状態（<see cref="CheckpointGraphNode.State"/>）を持つ。版 2 以前は読まない。
+/// 形式の版は 4。<see cref="CheckpointSeq"/>（実行ごとに単調増加する Engine の連番）、<see cref="GraphHash"/>（定義の要約）、
+/// <see cref="Phase"/> と、ノードごとの状態（<see cref="CheckpointGraphNode.State"/>）を持つ。版 3 以前は読まない。
 /// </para>
 /// <para>
 /// State の出力は、グラフのノード（<see cref="CheckpointGraphNode.Output"/>）だけに持つ。Context からはノードの ID で指す
@@ -20,8 +20,8 @@ namespace Statevia.Core.Engine.Abstractions;
 /// </remarks>
 public sealed class ExecutionRuntimeCheckpoint
 {
-    /// <summary>チェックポイント JSON スキーマ版（現行は 3）。</summary>
-    public const int CurrentSchemaVersion = 3;
+    /// <summary>チェックポイント JSON スキーマ版（現行は 4）。</summary>
+    public const int CurrentSchemaVersion = 4;
 
     /// <summary>スキーマ版。</summary>
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
@@ -59,8 +59,8 @@ public sealed class ExecutionRuntimeCheckpoint
     /// <summary>アクティブ状態名。</summary>
     public required IReadOnlyList<string> ActiveStates { get; init; }
 
-    /// <summary>状態試行回数（stateName → attempt）。</summary>
-    public required IReadOnlyDictionary<string, int> StateAttempts { get; init; }
+    /// <summary>State ごとに、何回到達したか（State 名 → 最後に割り当てた Occurrence）。</summary>
+    public required IReadOnlyDictionary<string, int> StateOccurrences { get; init; }
 
     /// <summary>Publish 冪等に使った clientEventId。</summary>
     public required IReadOnlyList<Guid> AppliedPublishClientEventIds { get; init; }
@@ -256,8 +256,8 @@ public sealed class CheckpointGraphNode
     /// </summary>
     public CheckpointNodeFailure? Failure { get; init; }
 
-    /// <summary>試行回数（Occurrence。同じ State を何回目に通るか。1 始まり）。</summary>
-    public int Attempt { get; init; }
+    /// <summary>Occurrence（同じ実行の中で、この State に何回目に到達したか。1 始まり）。</summary>
+    public int Occurrence { get; init; }
 
     /// <summary>
     /// 同じ論理的な呼び出しを Action に届けた回数。Action を呼ぶノードは 1 以上で、再発行のたびに 1 増える。完了したノードは最後の値を保つ。Wait のノードは 0。

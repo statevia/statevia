@@ -147,7 +147,7 @@ public sealed class StopAndRestoreTests
         // 片方の枝は Join に到着し、もう片方の Action は発行済みのまま。
         "branch-in-flight" => ArrivedBranches(checkpoint) == 1 && HasDispatched(checkpoint, "B1"),
         "both-waiting" => checkpoint.PendingWaits.Count == 2,
-        "second-visit" => checkpoint.Graph.Nodes.Any(node => node is { NodeName: "Again", Attempt: 2 })
+        "second-visit" => checkpoint.Graph.Nodes.Any(node => node is { NodeName: "Again", Occurrence: 2 })
             && ArrivedBranches(checkpoint) == 1
             && HasDispatched(checkpoint, "R"),
         // 内側の片方だけが InnerJoin に到着している。外側の枝の進み具合は問わない。

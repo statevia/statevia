@@ -23,7 +23,7 @@ describe("mergeGraph", () => {
     // Arrange
     const def = getGraphDefinition("hello")!;
     const exec = execution(
-      [{ nodeId: "start", nodeType: "Start", status: "RUNNING", attempt: 1, workerId: "w-1", waitKey: null, canceledByExecution: false }],
+      [{ nodeId: "start", nodeType: "Start", status: "RUNNING", occurrence: 1, workerId: "w-1", waitKey: null, canceledByExecution: false }],
       "hello"
     );
 
@@ -37,7 +37,7 @@ describe("mergeGraph", () => {
     expect(result.edges).toHaveLength(def.edges.length);
     const startNode = result.nodes.find((n) => n.name === "start");
     expect(startNode?.status).toBe("RUNNING");
-    expect(startNode?.attempt).toBe(1);
+    expect(startNode?.occurrence).toBe(1);
     expect(startNode?.workerId).toBe("w-1");
     expect(startNode?.nodeId).toBe("start");
   });
@@ -51,14 +51,14 @@ describe("mergeGraph", () => {
     const result = mergeGraph(exec, def);
 
     // Assert
-    expect(result.nodes.every((n) => n.status === "IDLE" && n.attempt === 0)).toBe(true);
+    expect(result.nodes.every((n) => n.status === "IDLE" && n.occurrence === 0)).toBe(true);
     expect(result.nodes.some((n) => n.name === "task-a" && n.label === "Task A")).toBe(true);
   });
 
   it("definition が null のとき execution のみのマージを返す", () => {
     // Arrange
     const exec = execution([
-      { nodeId: "n-1", nodeType: "TASK", status: "RUNNING", attempt: 1, workerId: "w-1", waitKey: null, canceledByExecution: false }
+      { nodeId: "n-1", nodeType: "TASK", status: "RUNNING", occurrence: 1, workerId: "w-1", waitKey: null, canceledByExecution: false }
     ]);
 
     // Act
@@ -118,7 +118,7 @@ describe("mergeGraph", () => {
           nodeName: "start",
           nodeType: "Start",
           status: "SUCCEEDED",
-          attempt: 1,
+          occurrence: 1,
           workerId: null,
           waitKey: null,
           canceledByExecution: false
@@ -128,7 +128,7 @@ describe("mergeGraph", () => {
           nodeName: "task-a",
           nodeType: "Task",
           status: "RUNNING",
-          attempt: 1,
+          occurrence: 1,
           workerId: null,
           waitKey: null,
           canceledByExecution: false
@@ -175,7 +175,7 @@ describe("mergeGraph", () => {
           nodeName: "startStateApi",
           nodeType: "Start",
           status: "RUNNING",
-          attempt: 1,
+          occurrence: 1,
           workerId: null,
           waitKey: null,
           canceledByExecution: false
@@ -190,7 +190,7 @@ describe("mergeGraph", () => {
   });
 
   it("循環で同名 Wait が複数あるとき WAITING のランタイム行を定義ノードへマージする", () => {
-    // Arrange: 定義グラフは 1 ノードだが実行は attempt 1 完了 + attempt 2 待機
+    // Arrange: 定義グラフは 1 ノードだが実行は occurrence 1 完了 + occurrence 2 待機
     const def: GraphDefinition = {
       graphId: "cyclic-wait",
       nodes: [{ nodeName: "cycle.decide", nodeType: "Wait", label: "Decide" }],
@@ -203,7 +203,7 @@ describe("mergeGraph", () => {
           nodeName: "cycle.decide",
           nodeType: "Wait",
           status: "SUCCEEDED",
-          attempt: 1,
+          occurrence: 1,
           workerId: null,
           waitKey: null,
           allowedEvents: ["Again", "Finish"],
@@ -214,7 +214,7 @@ describe("mergeGraph", () => {
           nodeName: "cycle.decide",
           nodeType: "Wait",
           status: "WAITING",
-          attempt: 2,
+          occurrence: 2,
           workerId: null,
           waitKey: null,
           allowedEvents: ["Again", "Finish"],
@@ -232,7 +232,7 @@ describe("mergeGraph", () => {
     expect(result.nodes).toHaveLength(1);
     expect(decide?.status).toBe("WAITING");
     expect(decide?.nodeId).toBe("decide-new");
-    expect(decide?.attempt).toBe(2);
+    expect(decide?.occurrence).toBe(2);
   });
 });
 

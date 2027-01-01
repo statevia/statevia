@@ -233,7 +233,7 @@ public interface IExecutionEngine
     /// <param name="executionId">復元しようとしている実行の ID。チェックポイントの中の ID と違えば拒否する（別の実行の取り違え）。</param>
     /// <param name="definition">チェックポイントの定義名と一致するコンパイル済み定義。</param>
     /// <param name="checkpoint">保存済みチェックポイント。</param>
-    /// <exception cref="CheckpointInvalidException">再試行しても直らない理由（取り違え・版 1 以前・不変条件の違反）で拒否したとき。</exception>
+    /// <exception cref="CheckpointInvalidException">再試行しても直らない理由（取り違え・古い版・不変条件の違反）で拒否したとき。</exception>
     /// <exception cref="CheckpointVersionNewerException">形式の版がこの Engine より新しいとき。</exception>
     void Restore(string executionId, CompiledWorkflowDefinition definition, ExecutionRuntimeCheckpoint checkpoint);
 

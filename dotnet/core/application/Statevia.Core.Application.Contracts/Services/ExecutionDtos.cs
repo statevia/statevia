@@ -207,7 +207,7 @@ public sealed class ExecutionViewDto
 /// <summary>実行ビュー上の 1 ノード。</summary>
 public sealed class ExecutionViewNodeDto
 {
-    /// <summary>ExecutionGraph が付与するノード識別子（試行単位）。定義キャンバスのノードキーとは別。</summary>
+    /// <summary>ExecutionGraph が付与するノード識別子（State への到達ごと）。定義キャンバスのノードキーとは別。</summary>
     public string NodeId { get; init; } = string.Empty;
 
     /// <summary>ノード名。定義上の StateName と同値（<see cref="NodeId"/> とは別）。</summary>
@@ -219,8 +219,8 @@ public sealed class ExecutionViewNodeDto
     /// <summary>ノードの実行状態。</summary>
     public string Status { get; init; } = string.Empty;
 
-    /// <summary>試行番号（1 始まり）。</summary>
-    public int Attempt { get; init; }
+    /// <summary>同じ実行の中で、同じ State に何回目に到達したか（1 始まり）。</summary>
+    public int Occurrence { get; init; }
 
     /// <summary>ワーカー識別子（任意）。</summary>
     public string? WorkerId { get; init; }
@@ -352,8 +352,8 @@ public sealed class GraphPatchNodeDto
     /// <summary>ノード状態（任意）。</summary>
     public string? Status { get; init; }
 
-    /// <summary>試行番号（任意）。</summary>
-    public int? Attempt { get; init; }
+    /// <summary>同じ実行の中で、同じ State に何回目に到達したか（任意。1 始まり）。</summary>
+    public int? Occurrence { get; init; }
 
     /// <summary>ワーカー ID（任意）。</summary>
     public string? WorkerId { get; init; }

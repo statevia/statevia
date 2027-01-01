@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.23 |
+| Version | 1.24 |
 | 更新日 | 2027-01-01 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.24（2027-01-01）**: **破壊的変更。** ノードの `attempt` を `occurrence` に改名した。値と意味は変わらない。旧名は併記しない。
 
 **Version 1.23（2027-01-01）**: 投影の元を、保存済みの Checkpoint だけにした。古いグラフを書かない条件は保存の連番だけになり、追いつきは Worker が動かしている実行も対象にする。
 
@@ -147,7 +149,7 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
       "nodeName": "ApproveTask",
       "nodeType": "Task|Wait|Fork|Join|...",
       "status": "IDLE|READY|RUNNING|WAITING|SUCCEEDED|FAILED|CANCELED",
-      "attempt": 1,
+      "occurrence": 1,
       "workerId": "w1|null",
       "waitKey": "approval-1|null",
       "allowedEvents": ["approve","reject"]|"null",

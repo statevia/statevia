@@ -9,15 +9,15 @@ using Xunit;
 namespace Statevia.Core.Engine.Tests.Engine;
 
 /// <summary>
-/// Checkpoint v2 の書き出しと、Restore の入口の検証（<see cref="CheckpointFactory"/>）を確かめる。
+/// Checkpoint の書き出しと、Restore の入口の検証（<see cref="CheckpointFactory"/>）を確かめる。
 /// </summary>
 public sealed class CheckpointFactoryTests
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    /// <summary>Wait に到着した実行の Checkpoint は、版 2・GraphHash・連番・休止のフェーズを持つ。</summary>
+    /// <summary>Wait に到着した実行の Checkpoint は、版 4・GraphHash・連番・休止のフェーズを持つ。</summary>
     [Fact]
-    public async Task ExportCheckpoint_AtWait_ReturnsVersion2WithHashSeqAndParkedPhase()
+    public async Task ExportCheckpoint_AtWait_ReturnsCurrentVersionWithHashSeqAndParkedPhase()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
@@ -26,7 +26,7 @@ public sealed class CheckpointFactoryTests
         var checkpoint = await WaitForWaitingCheckpointAsync(engine, executionId);
 
         // Assert
-        Assert.Equal(3, checkpoint.SchemaVersion);
+        Assert.Equal(4, checkpoint.SchemaVersion);
         Assert.Equal(GraphHasher.Compute(definition), checkpoint.GraphHash);
         Assert.True(checkpoint.CheckpointSeq > 0);
         Assert.Equal(ExecutionPhase.Parked, checkpoint.Phase);
@@ -121,7 +121,7 @@ public sealed class CheckpointFactoryTests
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
-        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = 2);
+        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = ExecutionRuntimeCheckpoint.CurrentSchemaVersion - 1);
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
@@ -137,7 +137,7 @@ public sealed class CheckpointFactoryTests
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
-        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = 4);
+        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = ExecutionRuntimeCheckpoint.CurrentSchemaVersion + 1);
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act

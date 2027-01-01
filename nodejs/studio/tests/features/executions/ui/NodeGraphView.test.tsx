@@ -13,7 +13,7 @@ const positionedNode = (overrides: Partial<PositionedNode<MergedGraphNode>> = {}
   nodeType: "Task",
   label: "Task 1",
   status: "RUNNING",
-  attempt: 1,
+  occurrence: 1,
   workerId: null,
   waitKey: null,
   canceledByExecution: false,

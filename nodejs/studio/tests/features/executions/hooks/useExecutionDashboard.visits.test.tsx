@@ -30,7 +30,7 @@ function decideGraph(includeOld: boolean): ExecutionGraphDTO {
     nodeId: "latest",
     nodeName: "cycle.decide",
     nodeType: "Wait",
-    attempt: 2,
+    occurrence: 2,
     completedAt: null,
     allowedEvents: ["Again"]
   };
@@ -40,7 +40,7 @@ function decideGraph(includeOld: boolean): ExecutionGraphDTO {
           nodeId: "old",
           nodeName: "cycle.decide",
           nodeType: "Wait",
-          attempt: 1,
+          occurrence: 1,
           completedAt: "2026-01-01T00:00:01Z",
           allowedEvents: ["Again"]
         },

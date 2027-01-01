@@ -44,7 +44,7 @@ type ExecutionNodeData = {
   label: string;
   nodeType: string;
   status: NodeStatus;
-  attempt: number;
+  occurrence: number;
   waitKey: string | null;
   allowedEvents?: string[] | null;
   selected: boolean;
@@ -107,7 +107,7 @@ function ExecutionNodeComponent({ data }: NodeProps<ExecutionNodeData>) {
       <div className={`space-y-1 text-xs ${isGateway ? "mt-1" : "mt-2"}`}>
         <div className="break-all font-mono">{data.label}</div>
         <div className="text-md-on-surface-variant">{uiText.nodeGraph.meta.type(toDisplayValue(data.nodeType))}</div>
-        <div className="text-md-on-surface-variant">{uiText.nodeGraph.meta.attempt(data.attempt)}</div>
+        <div className="text-md-on-surface-variant">{uiText.nodeGraph.meta.occurrence(data.occurrence)}</div>
         {data.waitKey && <div className="text-md-on-surface-variant">{uiText.nodeGraph.meta.waitKey(data.waitKey)}</div>}
       </div>
     </>
@@ -296,7 +296,7 @@ export function NodeGraphView({
           label: node.label,
           nodeType: node.nodeType,
           status: node.status,
-          attempt: node.attempt,
+          occurrence: node.occurrence,
           waitKey: node.waitKey,
           allowedEvents: node.allowedEvents ?? null,
           selected: false,

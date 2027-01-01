@@ -83,7 +83,7 @@ public sealed class CheckpointWaitRowsTests
             ExecutionId = "x",
             DefinitionName = "def",
             ActiveStates = [],
-            StateAttempts = new Dictionary<string, int>(),
+            StateOccurrences = new Dictionary<string, int>(),
             AppliedPublishClientEventIds = [],
             AppliedCancelClientEventIds = [],
             Context = new CheckpointContextData { States = new Dictionary<string, System.Text.Json.JsonElement?>() },

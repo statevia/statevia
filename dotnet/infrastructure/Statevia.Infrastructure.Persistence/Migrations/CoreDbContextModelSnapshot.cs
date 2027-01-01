@@ -451,6 +451,14 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("definition_version_id");
 
+                    b.Property<string>("GraphHash")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("")
+                        .HasColumnName("graph_hash");
+
                     b.Property<string>("SecuritySnapshotJson")
                         .HasColumnType("text")
                         .HasColumnName("security_snapshot_json");

@@ -17,7 +17,7 @@ function node(
   return {
     nodeName: "cycle.decide",
     nodeType: "Wait",
-    attempt: 1,
+    occurrence: 1,
     workerId: null,
     waitKey: null,
     canceledByExecution: false,
@@ -29,9 +29,9 @@ describe("buildNodeListGroups", () => {
   it("同じ状態名の訪問を 1 行にまとめ、代表は待機中を優先する", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "decide-1", status: "SUCCEEDED", attempt: 1 }),
-      node({ nodeId: "start-1", nodeName: "cycle.start", nodeType: "Start", status: "SUCCEEDED", attempt: 1 }),
-      node({ nodeId: "decide-2", status: "WAITING", attempt: 2 })
+      node({ nodeId: "decide-1", status: "SUCCEEDED", occurrence: 1 }),
+      node({ nodeId: "start-1", nodeName: "cycle.start", nodeType: "Start", status: "SUCCEEDED", occurrence: 1 }),
+      node({ nodeId: "decide-2", status: "WAITING", occurrence: 2 })
     ];
 
     // Act

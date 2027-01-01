@@ -67,7 +67,7 @@ public sealed class ExecutionInstance : IDisposable
 
     // 合流していない Hosted の Fork。親は合流まで進まないので、同時に 1 つだけ。
     private readonly List<PendingFork> _pendingForks = [];
-    private readonly Dictionary<string, int> _stateAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _stateOccurrences = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activeStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ExecutionLock _sync = new();
     private readonly ConcurrentDictionary<Guid, byte> _appliedPublishClientEventIds = new();
@@ -521,15 +521,15 @@ public sealed class ExecutionInstance : IDisposable
     /// <returns>出力が存在するとき true。</returns>
     public bool TryGetOutput(string stateName, out object? output) { using (_sync.Enter()) { return _stateOutputs.TryGetValue(stateName, out output); } }
 
-    /// <summary>状態の試行回数をインクリメントし、次の試行番号（1 始まり）を返す。</summary>
+    /// <summary>State への到達を数え、次の Occurrence（1 始まり）を返す。</summary>
     /// <param name="stateName">状態名。</param>
-    /// <returns>次の試行番号。</returns>
-    public int NextAttempt(string stateName)
+    /// <returns>次の Occurrence。</returns>
+    public int NextOccurrence(string stateName)
     {
         using (_sync.Enter())
         {
-            var next = _stateAttempts.TryGetValue(stateName, out var current) ? current + 1 : 1;
-            _stateAttempts[stateName] = next;
+            var next = _stateOccurrences.TryGetValue(stateName, out var current) ? current + 1 : 1;
+            _stateOccurrences[stateName] = next;
             return next;
         }
     }
@@ -716,7 +716,7 @@ public sealed class ExecutionInstance : IDisposable
                 IsCancelled = IsCancelled,
                 IsFailed = IsFailed,
                 ActiveStates = _activeStates.Order(StringComparer.Ordinal).ToList(),
-                StateAttempts = _stateAttempts
+                StateOccurrences = _stateOccurrences
                     .OrderBy(kv => kv.Key, StringComparer.Ordinal)
                     .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase),
                 AppliedPublishClientEventIds = _appliedPublishClientEventIds.Keys.Order().ToList(),
@@ -902,10 +902,10 @@ public sealed class ExecutionInstance : IDisposable
                 _activeStates.Add(state);
             }
 
-            _stateAttempts.Clear();
-            foreach (var (name, attempt) in checkpoint.StateAttempts)
+            _stateOccurrences.Clear();
+            foreach (var (name, occurrence) in checkpoint.StateOccurrences)
             {
-                _stateAttempts[name] = attempt;
+                _stateOccurrences[name] = occurrence;
             }
 
             ImportStateOutputsUnlocked(checkpoint.Graph);
