@@ -20,10 +20,10 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IOptions<ModuleHostOptions> _options;
     private readonly ILogger<ModuleLoadHostedService> _logger;
-    private readonly object _watcherSync = new();
+    private readonly Lock _watcherSync = new();
     private FileSystemWatcher? _watcher;
     private Timer? _debounceTimer;
-    private readonly object _debounceSync = new();
+    private readonly Lock _debounceSync = new();
     private string? _pendingReloadPath;
     private string? _configuredOwnerTenantId;
     private bool _disposed;

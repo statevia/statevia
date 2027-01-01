@@ -23,6 +23,10 @@ namespace Statevia.Core.Application.Services;
 /// <param name="ownership">所有の世代と、復元した時点の進み具合の控え。</param>
 /// <param name="restoreOptions">復元の連続回数の上限。</param>
 /// <param name="logger">構造化ログ。</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Major Code Smell",
+    "S107:Methods should not have too many parameters",
+    Justification = "DI による明示的コンストラクタ注入。")]
 internal sealed class ExecutionEngineSession(
     IExecutionEngine engine,
     IDefinitionCompilerService compiler,
