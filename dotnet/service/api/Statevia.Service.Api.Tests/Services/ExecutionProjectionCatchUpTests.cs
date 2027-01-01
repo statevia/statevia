@@ -333,7 +333,6 @@ public sealed class ExecutionProjectionCatchUpTests
                 DefinitionName = "def",
                 ActiveStates = [],
                 StateAttempts = new Dictionary<string, int>(),
-                StateOutputs = new Dictionary<string, JsonElement?>(),
                 AppliedPublishClientEventIds = [],
                 AppliedCancelClientEventIds = [],
                 Context = new CheckpointContextData { States = new Dictionary<string, JsonElement?>() },

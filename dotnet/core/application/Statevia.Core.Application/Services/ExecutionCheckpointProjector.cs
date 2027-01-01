@@ -87,6 +87,22 @@ public sealed class ExecutionCheckpointProjector(
         }
     }
 
+    /// <summary>Checkpoint のグラフを JSON にする。読めなければ <see langword="null"/>。</summary>
+    /// <remarks>復元できない実行を終えるときに、最後に分かっているグラフを得るために使う。読めないこと自体は、実行を終える側が記録する。</remarks>
+    /// <param name="document">保存済みの Checkpoint。</param>
+    /// <returns>実行グラフ JSON。読めないか、グラフとして組み立てられなければ <see langword="null"/>。</returns>
+    internal static string? TryBuildGraphJson(ExecutionCheckpointDocument document)
+    {
+        try
+        {
+            return BuildGraphJson(document);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Checkpoint のグラフを、Engine が書き出すのと同じ形の JSON にする。</summary>
     /// <remarks>辺の種類などの書き方がずれないように、Engine のグラフへ復元してから、同じ書き出しを使う。</remarks>
     private static string BuildGraphJson(ExecutionCheckpointDocument document)

@@ -50,14 +50,22 @@ public static class NodeFailureCodes
     public const string ActionFailed = NodeFailure.GenericCode;
 
     /// <summary>
-    /// 実行を動かしていたプロセスが止まり、続きから再開できなかった。
+    /// 保存済みの実行の記録（Checkpoint か、開始したときの定義の版）を読み戻せず、続きを動かせなかった。
     /// </summary>
     /// <remarks>
-    /// 最初の待機（Wait）に達する前の実行は runtime checkpoint の本体を持たないので、動かしていた Worker が止まると続きが分からない。
-    /// 開始の work item を取り直した Worker が、開始をやり直さずに実行を Failed にし、途中だったノードにこのコードを残す。
-    /// Action の失敗ではない（Action は成功する途中だったかもしれない）。引数は無い。
+    /// Action の失敗ではない。途中だったノードに残し、実行を Failed で終える。引数は無い。
+    /// Checkpoint の形式の版が Worker より新しいときは、失敗にせずに新しい Worker に任せるので、このコードにはならない。
     /// </remarks>
-    public const string ExecutionInterrupted = "execution.interrupted";
+    public const string ExecutionRestoreFailed = "execution.restore_failed";
+
+    /// <summary>
+    /// 続きを動かし直しても進まず、上限に達した。
+    /// </summary>
+    /// <remarks>
+    /// 新しく完了したノードが無いままの Restore の連続回数か、work item の試行回数が上限に達したとき。呼ぶたびに Worker を落とす Action などで起きる。
+    /// 途中だったノードに残し、実行を Failed で終える。そのノードの Action が原因とは限らない。引数は無い。
+    /// </remarks>
+    public const string ExecutionRestoreLimitExceeded = "execution.restore_limit_exceeded";
 
     /// <summary>input / output / vars の値が深すぎて、実行の記録に残せない（<see cref="NodeFailure.ValueTooDeepCode"/> と同じ値）。引数は無い。</summary>
     public const string ExecutionValueTooDeep = NodeFailure.ValueTooDeepCode;

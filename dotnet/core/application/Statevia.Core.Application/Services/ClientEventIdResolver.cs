@@ -25,7 +25,18 @@ internal static class ClientEventIdResolver
         if (Guid.TryParse(trimmed, out var parsed))
             return parsed;
 
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(trimmed));
+        return FromText(trimmed);
+    }
+
+    /// <summary>再開の work item から、適用済みの記録のキーを決める。同じ work item からは、取り直しても同じ値になる。</summary>
+    /// <remarks>専用の接頭辞を付けてハッシュにする。利用者が冪等キーに指定した GUID と重ならないようにするため。</remarks>
+    /// <param name="workItemId">再開の work item の ID。</param>
+    /// <returns>適用済みの記録のキー。</returns>
+    public static Guid FromResumeWorkItem(Guid workItemId) => FromText($"resume-work-item:{workItemId:D}");
+
+    private static Guid FromText(string text)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
         Span<byte> bytes = stackalloc byte[16];
         hash.AsSpan(0, 16).CopyTo(bytes);
         bytes[6] = (byte)((bytes[6] & 0x0F) | 0x50);

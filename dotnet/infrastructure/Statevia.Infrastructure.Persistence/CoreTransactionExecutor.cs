@@ -51,6 +51,12 @@ internal sealed class CoreTransactionExecutor : ICoreTransactionExecutor
     }
 
     /// <inheritdoc />
+    public Task<T> ExecuteSingleStatementAsync<T>(
+        Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default) =>
+        RunWithoutTransactionAsync(work, cancellationToken);
+
+    /// <inheritdoc />
     public Task ExecuteReadOnlyAsync(
         Func<ICoreUnitOfWork, CancellationToken, Task> work,
         CancellationToken cancellationToken = default) =>
@@ -63,9 +69,14 @@ internal sealed class CoreTransactionExecutor : ICoreTransactionExecutor
             cancellationToken);
 
     /// <inheritdoc />
-    public async Task<T> ExecuteReadOnlyAsync<T>(
+    public Task<T> ExecuteReadOnlyAsync<T>(
         Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunWithoutTransactionAsync(work, cancellationToken);
+
+    private async Task<T> RunWithoutTransactionAsync<T>(
+        Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken)
     {
         await using var uow = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
         return await work(uow, cancellationToken).ConfigureAwait(false);

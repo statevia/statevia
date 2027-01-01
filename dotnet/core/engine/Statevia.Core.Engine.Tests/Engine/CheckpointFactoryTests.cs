@@ -26,7 +26,7 @@ public sealed class CheckpointFactoryTests
         var checkpoint = await WaitForWaitingCheckpointAsync(engine, executionId);
 
         // Assert
-        Assert.Equal(2, checkpoint.SchemaVersion);
+        Assert.Equal(3, checkpoint.SchemaVersion);
         Assert.Equal(GraphHasher.Compute(definition), checkpoint.GraphHash);
         Assert.True(checkpoint.CheckpointSeq > 0);
         Assert.Equal(ExecutionPhase.Parked, checkpoint.Phase);
@@ -115,13 +115,13 @@ public sealed class CheckpointFactoryTests
         Assert.Equal(waiting.CheckpointSeq, restored.CheckpointSeq);
     }
 
-    /// <summary>版 1 の Checkpoint は、専用の経路を作らず、恒久的な失敗として拒否する。</summary>
+    /// <summary>古い版の Checkpoint は、専用の経路を作らず、恒久的な失敗として拒否する。</summary>
     [Fact]
-    public async Task Restore_SchemaVersion1_ThrowsInvalidCheckpoint()
+    public async Task Restore_OlderSchemaVersion_ThrowsInvalidCheckpoint()
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
-        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = 1);
+        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = 2);
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act
@@ -137,7 +137,7 @@ public sealed class CheckpointFactoryTests
     {
         // Arrange
         var definition = CreateSingleWaitDefinition();
-        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = 3);
+        var checkpoint = await CreateWaitingCheckpointAsync(definition, node => node["schemaVersion"] = 4);
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 2);
 
         // Act

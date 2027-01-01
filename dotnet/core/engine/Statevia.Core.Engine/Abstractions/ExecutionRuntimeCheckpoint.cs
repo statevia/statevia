@@ -9,15 +9,19 @@ namespace Statevia.Core.Engine.Abstractions;
 /// <remarks>
 /// <para>Engine は永続化を知らない。ホストが JSON 等で保存し、<see cref="IExecutionEngine.Restore"/> に渡して復元する。</para>
 /// <para>
-/// 形式の版は 2。<see cref="CheckpointSeq"/>（実行ごとに単調増加する Engine の連番）、<see cref="GraphHash"/>（定義の要約）、
-/// <see cref="Phase"/> と、ノードごとの状態（<see cref="CheckpointGraphNode.State"/>）を持つ。版 1 は読まない。
+/// 形式の版は 3。<see cref="CheckpointSeq"/>（実行ごとに単調増加する Engine の連番）、<see cref="GraphHash"/>（定義の要約）、
+/// <see cref="Phase"/> と、ノードごとの状態（<see cref="CheckpointGraphNode.State"/>）を持つ。版 2 以前は読まない。
+/// </para>
+/// <para>
+/// State の出力は、グラフのノード（<see cref="CheckpointGraphNode.Output"/>）だけに持つ。Context からはノードの ID で指す
+/// （<see cref="CheckpointContextData.StateNodeIds"/>）。同じ出力を何度も書くと、ステップごとの保存の量が増えるため。
 /// </para>
 /// <para>所有の世代・Worker ID・Unload の有無のような Host の都合は入れない（所有は Checkpoint と同じテーブルの列に置く）。</para>
 /// </remarks>
 public sealed class ExecutionRuntimeCheckpoint
 {
-    /// <summary>チェックポイント JSON スキーマ版（現行は 2）。</summary>
-    public const int CurrentSchemaVersion = 2;
+    /// <summary>チェックポイント JSON スキーマ版（現行は 3）。</summary>
+    public const int CurrentSchemaVersion = 3;
 
     /// <summary>スキーマ版。</summary>
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
@@ -57,9 +61,6 @@ public sealed class ExecutionRuntimeCheckpoint
 
     /// <summary>状態試行回数（stateName → attempt）。</summary>
     public required IReadOnlyDictionary<string, int> StateAttempts { get; init; }
-
-    /// <summary>状態出力（stateName → JSON）。</summary>
-    public required IReadOnlyDictionary<string, JsonElement?> StateOutputs { get; init; }
 
     /// <summary>Publish 冪等に使った clientEventId。</summary>
     public required IReadOnlyList<Guid> AppliedPublishClientEventIds { get; init; }
@@ -101,6 +102,36 @@ public sealed class ExecutionRuntimeCheckpoint
     /// </summary>
     /// <remarks>最初のステップを始めた後の Checkpoint では null。受け付け済みの Checkpoint では必須。</remarks>
     public CheckpointStart? Start { get; init; }
+
+    /// <summary>
+    /// 合流していない Hosted の Fork。Host へ展開を通知した（またはこれから通知する）が、合流のステップがまだ無いもの。
+    /// </summary>
+    /// <remarks>
+    /// Restore の後の Run は、これを基に展開をもう一度通知する。保存してから子を作るまでの間に止まっても、枝を失わないため。
+    /// 遷移も枝の input も評価し直さない。子を作った後にも通知が出るので、Host の展開は何度呼ばれても子を増やさないこと。
+    /// </remarks>
+    public IReadOnlyList<CheckpointPendingFork>? PendingForks { get; init; }
+}
+
+/// <summary>合流していない Hosted の Fork の 1 件。</summary>
+/// <remarks>枝へ引き継ぐ親の Context は、同じ Checkpoint の <see cref="ExecutionRuntimeCheckpoint.Context"/> から作る（親は合流まで進まないので、Fork に着いたときと同じ）。</remarks>
+public sealed class CheckpointPendingFork
+{
+    /// <summary>Fork に到達したノードの ID。</summary>
+    public required string NodeId { get; init; }
+
+    /// <summary>枝の一覧（定義の順）。</summary>
+    public required IReadOnlyList<CheckpointPendingForkBranch> Branches { get; init; }
+}
+
+/// <summary>合流していない Hosted の Fork の枝。</summary>
+public sealed class CheckpointPendingForkBranch
+{
+    /// <summary>枝の先頭の State 名。</summary>
+    public required string BranchState { get; init; }
+
+    /// <summary>評価済みの枝の input。</summary>
+    public JsonElement? Input { get; init; }
 }
 
 /// <summary>受け付け済みの実行が、Run で最初に置く State と入力。</summary>
@@ -155,8 +186,16 @@ public sealed class CheckpointContextData
     /// <summary>vars。</summary>
     public JsonElement? Vars { get; init; }
 
-    /// <summary>states（stateName → { output }）。</summary>
+    /// <summary>states（stateName → { output }）のうち、この実行のグラフにノードが無いもの。</summary>
+    /// <remarks>Fork のときに親から引き継いだ値と、Hosted の合流で子から取り込んだ値。それ以外は <see cref="StateNodeIds"/> にある。</remarks>
     public required IReadOnlyDictionary<string, JsonElement?> States { get; init; }
+
+    /// <summary>states のうち、この実行のノードの出力であるもの（stateName → ノード ID）。</summary>
+    /// <remarks>
+    /// 値は、指したノードの出力（Join のノードでは input。Join の出力は、集めた枝の出力そのもの）。
+    /// 同じ State を何度も通ったときは、Context に最後に書いたノードを指す。
+    /// </remarks>
+    public IReadOnlyDictionary<string, string>? StateNodeIds { get; init; }
 
     /// <summary>
     /// <c>$.sys.execution.id</c> に見せる論理実行 ID。null のときは実行インスタンス ID。
@@ -224,6 +263,11 @@ public sealed class CheckpointGraphNode
     /// 同じ論理的な呼び出しを Action に届けた回数。Action を呼ぶノードは 1 以上で、再発行のたびに 1 増える。完了したノードは最後の値を保つ。Wait のノードは 0。
     /// </summary>
     public int DeliveryCount { get; init; }
+
+    /// <summary>このノードが State の出力として Context に残す値。Join では input（集めた枝の出力）、それ以外では出力。</summary>
+    /// <returns>State の出力。</returns>
+    internal JsonElement? GetStateOutput() =>
+        string.Equals(NodeType, "Join", StringComparison.OrdinalIgnoreCase) ? Input : Output;
 
     /// <summary>
     /// ノードの状態。完了時刻の有無とノード種別から決まる（保存する値ではない）。

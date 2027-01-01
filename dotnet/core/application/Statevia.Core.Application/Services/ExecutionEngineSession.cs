@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Configuration;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
 using System.Text.Json;
@@ -18,6 +20,8 @@ namespace Statevia.Core.Application.Services;
 /// <param name="checkpointStore">runtime checkpoint 永続化。</param>
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="deliveryPolicies">結果の分からない Action の配送ポリシーの解決。</param>
+/// <param name="ownership">所有の世代と、復元した時点の進み具合の控え。</param>
+/// <param name="restoreOptions">復元の連続回数の上限。</param>
 /// <param name="logger">構造化ログ。</param>
 internal sealed class ExecutionEngineSession(
     IExecutionEngine engine,
@@ -26,8 +30,24 @@ internal sealed class ExecutionEngineSession(
     IExecutionCheckpointStore checkpointStore,
     ICoreTransactionExecutor executor,
     IActionDeliveryPolicyResolver deliveryPolicies,
+    ExecutionOwnershipTracker ownership,
+    IOptions<ExecutionRestoreOptions> restoreOptions,
     ILogger<ExecutionEngineSession> logger)
 {
+    /// <summary>保存済みのステップがあるか。あれば実行は始まっていて、続きは復元から進める。</summary>
+    /// <remarks>
+    /// 連番で見分け、JSON の中身は読まない。壊れた Checkpoint を「まだ始まっていない」と取り違えて、最初からやり直さないため。
+    /// 所有の獲得が作った空の文書の連番は 0。
+    /// </remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>保存済みのステップがあれば <see langword="true"/>。</returns>
+    public async Task<bool> HasSavedStepAsync(Guid executionId, CancellationToken ct) =>
+        await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt),
+                ct)
+            .ConfigureAwait(false) is { CheckpointSeq: > 0 };
+
     /// <summary>
     /// ミューテーション前に Engine インスタンスを保証する（未ロードなら checkpoint から hydrate）。
     /// </summary>
@@ -38,13 +58,21 @@ internal sealed class ExecutionEngineSession(
     /// <para>発行済みのまま残った Action は、Module の作者が宣言した配送ポリシーに従う。<c>no-redeliver</c> なら呼ばずに、
     /// 結果不明（<c>action.outcome_unknown</c>）として実行を Failed で終える。配送ポリシーは Engine へ載せる前に確かめ、
     /// 確かめられなければ載せずに例外にする（後で試し直せるように、Engine に何も残さない）。</para>
+    /// <para>載せる前に、復元の連続回数を数えて保存する。載せた後に Worker のプロセスが落ちても、回数に残すため。
+    /// 上限に達していれば載せない。取り消すときと、待機か合流待ちしか残っていないときは、Action を呼ばないので数えない
+    /// （同じ待機への重なった再開や、済んだ合流への子の終了の通知が続いても、待っているだけの実行を失敗にしないため）。</para>
     /// </remarks>
     /// <param name="executionId">実行 UUID。</param>
     /// <param name="execution">投影行（テナント・定義バージョン・status）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <param name="cancelBeforeRun">呼び出し元がこれから Cancel を適用するか。新しく載せるときだけ効く。</param>
-    /// <exception cref="ArgumentException">終端未ロード、checkpoint 欠落、または二重 hydrate。</exception>
-    /// <exception cref="InvalidOperationException">定義バージョン欠落または checkpoint 不正。</exception>
+    /// <exception cref="ArgumentException">終端未ロード、保存済みのステップが無い、または二重 hydrate。</exception>
+    /// <exception cref="NotFoundException">開始したときの定義の版が無いとき。</exception>
+    /// <exception cref="InvalidOperationException">開始したときの定義の版を復元できないとき。</exception>
+    /// <exception cref="CheckpointInvalidException">保存済みの Checkpoint を読めないか、定義と合わないとき。</exception>
+    /// <exception cref="CheckpointVersionNewerException">Checkpoint の形式の版が、この Worker より新しいとき。</exception>
+    /// <exception cref="ExecutionRestoreLimitExceededException">進まない復元が、連続回数の上限に達していたとき。</exception>
+    /// <exception cref="ExecutionOwnershipLostException">所有を持っていないか、失っていたとき。</exception>
     /// <exception cref="ActionDeliveryPolicyUnavailableException">発行済みのまま残った Action の配送ポリシーを確かめられないとき。</exception>
     /// <returns>Engine にランタイムが載ると完了するタスク。</returns>
     public async Task EnsureEngineRuntimeLoadedForMutationAsync(
@@ -66,10 +94,16 @@ internal sealed class ExecutionEngineSession(
         var checkpointDocument = await executor.ExecuteReadOnlyAsync(
             (uow, innerCt) => checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt),
             ct).ConfigureAwait(false);
-        if (checkpointDocument is null)
+        if (checkpointDocument is not { CheckpointSeq: > 0 })
         {
             throw new ArgumentException(
                 "The execution state is not loaded in this API process and no runtime checkpoint was found.");
+        }
+
+        if (checkpointDocument.SchemaVersion > ExecutionRuntimeCheckpoint.CurrentSchemaVersion)
+        {
+            throw new CheckpointVersionNewerException(
+                $"Stored runtime checkpoint for execution '{executionId:D}' has schema version {checkpointDocument.SchemaVersion}, newer than supported {ExecutionRuntimeCheckpoint.CurrentSchemaVersion}.");
         }
 
         var versionRow = await executor.ExecuteReadOnlyAsync(
@@ -80,10 +114,7 @@ internal sealed class ExecutionEngineSession(
                 innerCt),
             ct).ConfigureAwait(false);
         if (versionRow is null)
-        {
-            throw new InvalidOperationException(
-                $"Definition version '{execution.DefinitionVersionId}' was not found for execution '{executionId}'.");
-        }
+            throw new NotFoundException(ExecutionValidationMessages.DefinitionNotFound);
 
         var compiled = RestoreCompiledDefinitionFromVersion(versionRow);
         if (!TryParseRuntimeCheckpoint(checkpointDocument.CheckpointJson, out var checkpoint, out var parseError))
@@ -95,13 +126,16 @@ internal sealed class ExecutionEngineSession(
             if (parseError is not null)
                 logger.RuntimeCheckpointDeserializeFailed(parseError, executionId, execution.TenantId);
 
-            throw new InvalidOperationException(
+            throw new CheckpointInvalidException(
                 $"Stored runtime checkpoint for execution '{executionId:D}' is empty or invalid and cannot be hydrated.");
         }
 
         var cancelled = cancelBeforeRun || execution.CancelRequested;
         // 取り消された実行は何も再発行しないので、確かめない（Module が無くても取り消せるようにする）。
         var policies = cancelled ? [] : ResolveDispatchedDeliveryPolicies(execution.TenantId, compiled, checkpoint);
+        if (!cancelled)
+            await CountRestoreAsync(executionId, checkpointDocument, checkpoint, ct).ConfigureAwait(false);
+
         var engineExecutionId = executionId.ToString();
         try
         {
@@ -112,11 +146,50 @@ internal sealed class ExecutionEngineSession(
             engine.Run(engineExecutionId, stateName => policies[stateName]);
         }
         catch (InvalidOperationException ex)
+            when (ex is not (CheckpointInvalidException or CheckpointVersionNewerException))
         {
             // 二重 hydrate 等はクライアント向け 422（ArgumentException）へ写像する。
             throw new ArgumentException(ex.Message, ex);
         }
     }
+
+    /// <summary>これから復元することを数え、進み具合の比べる元を控える。上限に達していれば載せない。</summary>
+    private async Task CountRestoreAsync(
+        Guid executionId,
+        ExecutionCheckpointDocument document,
+        ExecutionRuntimeCheckpoint checkpoint,
+        CancellationToken ct)
+    {
+        var completedNodeCount = ExecutionOwnershipTracker.CountCompletedNodes(checkpoint);
+        if (IsParked(checkpoint))
+        {
+            // 前に数えた回数が残っていることがある。この後に進んだら 0 に戻せるように、比べる元だけは控える。
+            ownership.SetRestoredProgress(executionId, completedNodeCount);
+            return;
+        }
+
+        var limit = restoreOptions.Value.MaxConsecutiveRestores;
+        if (document.RestoreCount >= limit)
+        {
+            throw new ExecutionRestoreLimitExceededException(
+                $"Execution '{executionId:D}' was restored {document.RestoreCount} times in a row without completing a node (limit {limit}).");
+        }
+
+        var generation = ownership.RequireEngineGeneration(executionId);
+        var counted = await executor.ExecuteReadCommittedAsync(
+                (uow, innerCt) => checkpointStore.TryCountRestoreAsync(uow, executionId, generation, innerCt),
+                ct)
+            .ConfigureAwait(false);
+        if (counted is null)
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, generation);
+
+        ownership.SetRestoredProgress(executionId, completedNodeCount);
+    }
+
+    /// <summary>載せても待機か合流待ちに戻るだけで、Action を呼ばない断面か。</summary>
+    private static bool IsParked(ExecutionRuntimeCheckpoint checkpoint) =>
+        checkpoint.Phase is ExecutionPhase.Parked
+        && checkpoint.Graph.Nodes.All(node => node.State is not NodeState.Dispatched);
 
     /// <summary>発行済みのまま残った Action の State だけ、配送ポリシーを確かめる。</summary>
     /// <param name="tenantId">実行のテナント ID。</param>

@@ -321,7 +321,6 @@ public sealed class PlatformDataAccessTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             });
             await seed.SaveChangesAsync();
         }

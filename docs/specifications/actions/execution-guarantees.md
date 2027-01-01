@@ -3,12 +3,14 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.0 |
+| Version | 1.1 |
 | 更新日 | 2026-12-31 |
 | Scope | Service API / Worker / Action Host / Action Module |
 | 関連 | [../../concepts/actions.md](../../concepts/actions.md), [../../concepts/durability.md](../../concepts/durability.md), [module-zip-layout.md](module-zip-layout.md) |
 
 ---
+
+**Version 1.1（2026-12-31）**: Checkpoint をステップごとに保存するようにしたので、`no-redeliver` の限界の節を、範囲の節に置き換えた。`DeliveryCount` の意味を直した。
 
 Statevia が Action の実行について約束することと、Action の作者・利用者が受け持つこと。
 
@@ -19,7 +21,7 @@ Statevia が Action の実行について約束することと、Action の作�
 - **MUST**: `no-redeliver` の Action が発行済みのまま残った Checkpoint から続けるときは、呼び直さず、失敗理由 `action.outcome_unknown`（結果不明）で実行を `Failed` にする。
 - **MUST**: 配送ポリシーを確かめられないときは、Action を呼ばず、どちらのポリシーにも倒さない。
 - **MUST**: 外部に副作用を残す Action は、2 回届いても結果が 1 回分になるように作る（作者の責任）。
-- **MUST NOT**: Action の実装は `DeliveryCount` が 1 であることを、初めて呼ばれた証拠にしない。
+- **MUST NOT**: Action の実装は、重複の判定に `DeliveryCount` を使わない（冪等キーを使う）。
 
 ## 1. 保証の分担
 
@@ -39,11 +41,11 @@ Statevia が Action の実行について約束することと、Action の作�
 | --- | --- | --- |
 | `IdempotencyKey` | 実行 ID・State 名・Occurrence から決まる値（`v1:` で始まる文字列）。値の中身を解釈しない | 変わらない |
 | `Occurrence` | 同じ実行の中で、その State に何回目に到達したか（1 始まり）。ループで通るたびに増える | 変わらない |
-| `DeliveryCount` | 同じ呼び出しを届けた回数（1 始まり） | 増える。ただし記録に残った分だけを数えるので、実際の回数の**下限**である |
+| `DeliveryCount` | 同じ呼び出しを届けると決めた回数（1 始まり） | 増える。呼ぶ前に止まった分も数えるので、実際に動いた回数より多いことがある |
 
 実行の所有の世代は `ActionOwnershipScope.OwnerGeneration` で読む（`long?`。所有を持たない構成では `null`）。別の Worker が実行を引き継ぐと増える。古い Worker の書き込みを拒否できる外部の保存先で使う。
 
-`DeliveryCount` を判定に使うと重複を見落とす。待機から再開した後に止まった Action は、Checkpoint に発行の記録が無いので、もう一度届くときも `DeliveryCount` は 1 になる。冪等キーは同じ値になる。
+`DeliveryCount` を判定に使わない。発行の記録を保存した後、Action を呼ぶ前に止まると、初めて呼ばれるのに `DeliveryCount` は 2 になる。逆に、古い Worker がまだ動かしている間に別の Worker が呼ぶこともある。冪等キーは同じ値になる。
 
 ### 冪等キーの使い方
 
@@ -64,17 +66,13 @@ Statevia が Action の実行について約束することと、Action の作�
 - 実行のキャンセルを受け付けていれば、どちらでも呼び直さずに `Cancelled` にする。
 - 固定した版の Action が Catalog に見つからず、ポリシーを確かめられないときは、呼ばずに work item を戻して試し直す。
 
-### `no-redeliver` のいまの限界
+### `no-redeliver` の範囲
 
-Service API が Checkpoint を保存するのは、待機と、分岐の合流待ちに着いた時点だけである。このため `no-redeliver` を宣言しても、次の停止では止められない。
+Service API は、Action を呼ぶ前に、発行済みの記録を Checkpoint に保存する。このため `no-redeliver` の扱いは、実行のどこで止まっても同じになる（最初の待機の前、待機や合流の後、分岐の枝の中）。
 
-| 止まった時点 | いまの扱い |
-| --- | --- |
-| 開始から最初の待機まで | 呼び直さない。結果不明ではなく `execution.interrupted` で `Failed` になる |
-| 待機から再開した後、または合流の後 | 途中だった Action は発行の記録が無い。最後の Checkpoint から進め直すので、`no-redeliver` でも**もう一度呼ばれることがある** |
-| 分岐の枝や別の待機と並んで動いていて、発行済みの記録が Checkpoint に入った後 | §3 の表のとおり |
-
-二度動くと困る Action は、宣言だけに頼らず、冪等キーで重複を見分ける。
+- 記録を保存した後、Action を呼ぶ前に止まったときも、呼んだかどうかを見分けられないので、結果不明にする。
+- 止まったと見なされた Worker が、まだ Action を動かしていることがある。`no-redeliver` が防ぐのは Statevia からの二度目の呼び出しで、動いている Action を外から止めることではない。
+- Action の内部の再試行（HTTP の再送など）は数えない。
 
 ## 4. 標準の Action の重複
 

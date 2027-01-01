@@ -114,7 +114,6 @@ public sealed class EventSubscriptionQueryServiceTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false,
             });
             ctx.ExecutionWaitSubscriptions.Add(new ExecutionWaitSubscriptionRow
             {

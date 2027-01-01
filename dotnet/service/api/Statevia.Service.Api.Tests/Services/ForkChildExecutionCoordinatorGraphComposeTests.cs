@@ -140,7 +140,6 @@ public sealed class ForkChildExecutionCoordinatorGraphComposeTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             },
             new ExecutionRow
             {
@@ -152,7 +151,6 @@ public sealed class ForkChildExecutionCoordinatorGraphComposeTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
         ctx.ExecutionGraphSnapshots.AddRange(
             new ExecutionGraphSnapshotRow

@@ -47,8 +47,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public Task<ApplyResult> CancelAsync(string executionId, Guid clientEventId) =>
             throw new NotSupportedException();
 
-        public ExecutionSnapshot? GetSnapshot(string executionId) =>
-            throw new NotSupportedException();
+        public ExecutionSnapshot? GetSnapshot(string executionId) => null;
 
         public string ExportExecutionGraph(string executionId) =>
             throw new NotSupportedException();
@@ -97,6 +96,12 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public Task ParkAsync(string executionId, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
 
+        public Task WaitForIdleAsync(string executionId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task WaitForSettledAsync(string executionId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
         public void Abort(string executionId)
         {
         }
@@ -107,9 +112,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         internal bool HasAllHandlers =>
             _checkpointSink is not null && _suspendHandler is not null && _forkExpansionHandler is not null;
 
-        // 3 つのハンドラのどれかが登録されたまま残っているか。
+        // 停止で外す通知のハンドラが残っているか。Checkpoint の渡し先は、停止の後も残す。
         internal bool HasAnyHandler =>
-            _checkpointSink is not null || _suspendHandler is not null || _forkExpansionHandler is not null;
+            _suspendHandler is not null || _forkExpansionHandler is not null;
 
         internal Task EmitNodeCompletedAsync(Guid executionId) =>
             _checkpointSink?.AcceptAsync(CreateCheckpoint(executionId), CancellationToken.None).AsTask() ?? Task.CompletedTask;
@@ -122,7 +127,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
                 DefinitionName = "def",
                 ActiveStates = [],
                 StateAttempts = new Dictionary<string, int>(),
-                StateOutputs = new Dictionary<string, System.Text.Json.JsonElement?>(),
                 AppliedPublishClientEventIds = [],
                 AppliedCancelClientEventIds = [],
                 Context = new CheckpointContextData { States = new Dictionary<string, System.Text.Json.JsonElement?>() },
@@ -178,7 +182,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
         public bool HasStepSaveFailure(Guid executionId) => false;
         public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct)
         {
@@ -266,7 +272,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
         public bool HasStepSaveFailure(Guid executionId) => false;
         public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) => Task.CompletedTask;
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
@@ -346,7 +354,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
         public bool HasStepSaveFailure(Guid executionId) => false;
         public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) => Task.CompletedTask;
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
@@ -433,7 +443,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             });
             await seed.SaveChangesAsync();
         }
@@ -769,7 +778,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
     }
 
     /// <summary>
-    /// 登録役の StopAsync でハンドラが外れ、その後の通知は投影の更新を積まないことを確認する。
+    /// 登録役の StopAsync で、待機と Fork 展開の通知のハンドラが外れることを確認する。
     /// </summary>
     [Fact]
     public async Task EngineHandlerRegistration_StopAsync_UnregistersEngineHandlers()
@@ -787,11 +796,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         // Act
         await pipeline.Registrar.StopAsync(CancellationToken.None);
-        await executionEngine.EmitNodeCompletedAsync(Guid.NewGuid());
 
         // Assert
         Assert.False(executionEngine.HasAnyHandler);
-        Assert.Equal(0, executionService.UpdateProjectionCallCount);
         await pipeline.Queue.StopAsync(CancellationToken.None);
         await pipeline.Registrar.StoppedAsync(CancellationToken.None);
     }
@@ -1041,9 +1048,9 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         }
     }
 
-    /// <summary>テナント欠落の ForkExpansion は HostHandler を呼ばない。</summary>
+    /// <summary>テナント欠落の ForkExpansion は HostHandler を呼ばず、展開できたことにせずに例外にする。</summary>
     [Fact]
-    public async Task EmitForkExpansionAsync_WhenTenantMissing_SkipsHandler()
+    public async Task EmitForkExpansionAsync_WhenTenantMissing_ThrowsWithoutHandler()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -1066,15 +1073,16 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         try
         {
             // Act
-            await executionEngine.EmitForkExpansionAsync(new ForkExpansionEvent(
+            var exception = await Record.ExceptionAsync(() => executionEngine.EmitForkExpansionAsync(new ForkExpansionEvent(
                 executionId.ToString("D"),
                 "fork1",
                 "n1",
                 [new ForkBranchExpansionPlan("branchA", null)],
                 WorkflowInput: null,
-                ParentContext: new ForkParentContext(null, null, executionId.ToString("D"))));
+                ParentContext: new ForkParentContext(null, null, executionId.ToString("D")))));
 
             // Assert
+            Assert.IsType<ExecutionOwnershipLostException>(exception);
             Assert.Equal(0, forkHandler.HandleCallCount);
         }
         finally

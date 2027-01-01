@@ -118,12 +118,12 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         var generation = await AcquireAndCommitAsync(executionId, "worker-b");
         var staleSaved = await WithCommittedUnitOfWorkAsync(uow => _store.TryUpsertRuntimeWithGenerationAsync(
             uow,
-            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, """{"stale":true}""", 1, DateTime.UtcNow),
+            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, 1, """{"stale":true}""", 1, DateTime.UtcNow),
             CancellationToken.None));
 
         // Assert
         Assert.Equal(ReleasedGeneration + 1, generation);
-        Assert.False(staleSaved);
+        Assert.Equal(ExecutionCheckpointSaveResult.OwnershipLost, staleSaved);
         var row = await ReadCheckpointAsync(executionId);
         Assert.Equal("worker-b", row.OwnerWorkerId);
         Assert.Equal("{}", row.CheckpointJson);
@@ -163,14 +163,14 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
             uow, executionId, ReleasedGeneration, DateTime.UtcNow.AddMinutes(5), CancellationToken.None));
         var saved = await WithCommittedUnitOfWorkAsync(uow => _store.TryUpsertRuntimeWithGenerationAsync(
             uow,
-            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, """{"stale":true}""", 1, DateTime.UtcNow),
+            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, 1, """{"stale":true}""", 1, DateTime.UtcNow),
             CancellationToken.None));
         var cleared = await WithCommittedUnitOfWorkAsync(uow => _store.TryClearOwnershipAsync(
             uow, executionId, ReleasedGeneration, CancellationToken.None));
 
         // Assert
         Assert.False(renewed);
-        Assert.False(saved);
+        Assert.Equal(ExecutionCheckpointSaveResult.OwnershipLost, saved);
         Assert.False(cleared);
         var row = await ReadCheckpointAsync(executionId);
         Assert.Null(row.OwnerWorkerId);
@@ -269,11 +269,11 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
     }
 
     /// <summary>
-    /// 回復が世代を上げた後に、前の持ち主が開始前の恒久失敗を書こうとすると所有の喪失で失敗し、
+    /// 回復が世代を上げた後に、前の持ち主が復元の失敗を書こうとすると所有の喪失で失敗し、
     /// 所有の確認より前に書いた Failed もロールバックされて、実行の状態と Checkpoint が変わらない。
     /// </summary>
     [SkippableFact]
-    public async Task MarkUnstartedFailure_AfterRecoveryBumpsGeneration_IsRolledBack()
+    public async Task EndUnrecoverable_AfterRecoveryBumpsGeneration_IsRolledBack()
     {
         // Arrange
         SkipIfDockerUnavailable();
@@ -283,7 +283,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
 
         // Act
         await Assert.ThrowsAsync<ExecutionOwnershipLostException>(
-            () => MarkUnstartedFailureAsOwnerAsync(executionId, "worker-a", ReleasedGeneration));
+            () => EndUnrecoverableAsOwnerAsync(executionId, "worker-a", ReleasedGeneration));
 
         // Assert
         var (status, eventTypes) = await ReadExecutionOutcomeAsync(executionId);
@@ -295,16 +295,16 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         Assert.Equal(before.UpdatedAt, after.UpdatedAt);
     }
 
-    /// <summary>世代が一致する持ち主の開始前の恒久失敗は、実行を Failed にし、Checkpoint を消す。</summary>
+    /// <summary>世代が一致する持ち主の復元の失敗は、実行を Failed にし、Checkpoint を消す。</summary>
     [SkippableFact]
-    public async Task MarkUnstartedFailure_WhenGenerationMatches_MarksFailed()
+    public async Task EndUnrecoverable_WhenGenerationMatches_MarksFailed()
     {
         // Arrange
         SkipIfDockerUnavailable();
         var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
 
         // Act
-        await MarkUnstartedFailureAsOwnerAsync(executionId, "worker-a", ReleasedGeneration);
+        await EndUnrecoverableAsOwnerAsync(executionId, "worker-a", ReleasedGeneration);
 
         // Assert
         var (status, _) = await ReadExecutionOutcomeAsync(executionId);
@@ -349,19 +349,128 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         // Act
         var saved = await WithCommittedUnitOfWorkAsync(uow => _store.TryUpsertRuntimeWithGenerationAsync(
             uow,
-            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, """{"fresh":true}""", 2, DateTime.UtcNow)
+            new ExecutionCheckpointRuntimeUpsert(executionId, ReleasedGeneration, 1, """{"fresh":true}""", 2, DateTime.UtcNow)
             {
                 LeaseUntilUtc = newLease
             },
             CancellationToken.None));
 
         // Assert
-        Assert.True(saved);
+        Assert.Equal(ExecutionCheckpointSaveResult.Saved, saved);
         var row = await ReadCheckpointAsync(executionId);
         Assert.Equal("""{"fresh":true}""", row.CheckpointJson);
         Assert.Equal(2, row.SchemaVersion);
         Assert.Equal(newLease, row.LeaseUntil!.Value, TimeSpan.FromMilliseconds(1));
         Assert.Equal(ReleasedGeneration, row.OwnerGeneration);
+    }
+
+    /// <summary>条件がすべて合うステップは、トランザクションを開かなくても、実行の状態と Checkpoint を一緒に書き、所有は変えない。</summary>
+    [SkippableFact]
+    public async Task TrySaveStep_WhenConditionsMatch_SavesStatusAndCheckpointWithoutTransaction()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+        var savedAt = new DateTime(2030, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+        // Act
+        bool saved;
+        await using (var stepDb = CreateDbContext())
+        await using (var uow = new CoreUnitOfWork(stepDb))
+        {
+            saved = await _store.TrySaveStepAsync(
+                uow,
+                NewStep(executionId, ScenarioTenantIds.DefaultTenantId, ReleasedGeneration, checkpointSeq: 1, savedAt),
+                CancellationToken.None);
+        }
+
+        // Assert
+        Assert.True(saved);
+        var row = await ReadCheckpointAsync(executionId);
+        Assert.Equal((StepJson, 1L, "worker-a", ReleasedGeneration), (row.CheckpointJson, row.CheckpointSeq, row.OwnerWorkerId, row.OwnerGeneration));
+        await using var db = CreateDbContext();
+        var execution = await db.Executions.IgnoreQueryFilters().AsNoTracking().SingleAsync(x => x.ExecutionId == executionId);
+        Assert.Equal(("Running", savedAt), (execution.Status, execution.UpdatedAt));
+    }
+
+    /// <summary>世代・連番・実行の状態・テナントのどれかが合わなければ、実行の状態も Checkpoint も書かない。</summary>
+    /// <param name="mismatch">合わない条件。</param>
+    [SkippableTheory]
+    [InlineData("generation")]
+    [InlineData("seq")]
+    [InlineData("terminal")]
+    [InlineData("tenant")]
+    public async Task TrySaveStep_WhenConditionDiffers_WritesNothing(string mismatch)
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(5), ReleasedGeneration);
+        if (mismatch == "terminal")
+        {
+            await using var seed = CreateDbContext();
+            await seed.Executions.IgnoreQueryFilters()
+                .Where(x => x.ExecutionId == executionId)
+                .ExecuteUpdateAsync(x => x.SetProperty(e => e.Status, "Cancelled"));
+        }
+
+        var before = await ReadExecutionUpdateAsync(executionId);
+        var step = NewStep(
+            executionId,
+            mismatch == "tenant" ? Guid.NewGuid() : ScenarioTenantIds.DefaultTenantId,
+            mismatch == "generation" ? ReleasedGeneration - 1 : ReleasedGeneration,
+            checkpointSeq: mismatch == "seq" ? 0 : 1,
+            DateTime.UtcNow.AddHours(1));
+
+        // Act
+        var saved = await WithCommittedUnitOfWorkAsync(uow => _store.TrySaveStepAsync(uow, step, CancellationToken.None));
+
+        // Assert
+        Assert.False(saved);
+        Assert.Equal(before, await ReadExecutionUpdateAsync(executionId));
+        Assert.Equal("{}", (await ReadCheckpointAsync(executionId)).CheckpointJson);
+    }
+
+    /// <summary>別の Worker が所有を取る途中（未コミット）にステップを保存すると、終わるのを待ってから新しい世代で判定し、書かない。</summary>
+    [SkippableFact]
+    public async Task TrySaveStep_WhenTakeoverCommitsWhileWaiting_WritesNothing()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var executionId = await SeedExecutionAsync("worker-a", DateTime.UtcNow.AddMinutes(-1), ReleasedGeneration);
+        await using var takeover = await BeginReadCommittedAsync();
+        await using var step = await BeginReadCommittedAsync();
+        await _store.TryAcquireOwnershipAsync(
+            takeover, executionId, "worker-b", DateTime.UtcNow.AddMinutes(5), seed: null, CancellationToken.None);
+
+        // Act
+        var saved = await RaceAgainstUncommittedAsync(
+            takeover,
+            () => _store.TrySaveStepAsync(
+                step,
+                NewStep(executionId, ScenarioTenantIds.DefaultTenantId, ReleasedGeneration, checkpointSeq: 1, DateTime.UtcNow),
+                CancellationToken.None));
+        await step.CommitAsync(CancellationToken.None);
+
+        // Assert
+        Assert.False(saved);
+        Assert.Equal("{}", (await ReadCheckpointAsync(executionId)).CheckpointJson);
+    }
+
+    private const string StepJson = """{"step":true}""";
+
+    private static ExecutionStepSave NewStep(
+        Guid executionId,
+        Guid tenantId,
+        long generation,
+        long checkpointSeq,
+        DateTime updatedAt) =>
+        new(tenantId, new ExecutionCheckpointRuntimeUpsert(executionId, generation, checkpointSeq, StepJson, 2, updatedAt));
+
+    private async Task<(string Status, DateTime UpdatedAt)> ReadExecutionUpdateAsync(Guid executionId)
+    {
+        await using var db = CreateDbContext();
+        var row = await db.Executions.IgnoreQueryFilters().AsNoTracking().SingleAsync(x => x.ExecutionId == executionId);
+        return (row.Status, row.UpdatedAt);
     }
 
     /// <summary>
@@ -450,12 +559,12 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
                 CancellationToken.None));
 
     /// <summary>指定の Worker と世代の持ち主として、開始前の恒久失敗を書く。</summary>
-    private Task MarkUnstartedFailureAsOwnerAsync(Guid executionId, string workerId, long generation) =>
+    private Task EndUnrecoverableAsOwnerAsync(Guid executionId, string workerId, long generation) =>
         RunAsOwnerAsync(
             executionId,
             workerId,
             generation,
-            executions => executions.MarkUnstartedPermanentFailureAsync(executionId, CancellationToken.None));
+            executions => executions.EndUnrecoverableAsync(executionId, NodeFailureCodes.ExecutionRestoreFailed, CancellationToken.None));
 
     /// <summary>
     /// API のプロセス内の所有の登録に、指定の Worker と世代を入れたうえで、Worker の文脈で実行の操作を呼ぶ。
@@ -609,7 +718,6 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         if (ownerGeneration is { } generation)
         {

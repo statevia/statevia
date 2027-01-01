@@ -627,7 +627,6 @@ public sealed class EventIngressServiceTests
             StartedAt = createdAt,
             UpdatedAt = createdAt,
             CancelRequested = false,
-            RestartLost = false,
             SecuritySnapshotJson = startedByPrincipalId is { } starter
                 ? ExecutionSecuritySnapshotJson.Serialize(CreateSnapshot(tenantId, starter, createdAt))
                 : null

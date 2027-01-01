@@ -149,8 +149,10 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
       sandboxNotConfigured: "No sandbox is configured to run the action in isolation.",
       outcomeUnknown:
         "Outcome unknown. The process stopped after calling the action and before saving its result. The action is declared not to run twice, so it was not called again. Check in the external system whether it succeeded. If it did not, start a new execution. If it did, do not simply start a new execution, because it may repeat the same operation. Complete the remaining steps another way, for example manually.",
-      executionInterrupted:
-        "The process running this execution stopped, so it was interrupted and cannot continue from where it was. If the action leaves side effects outside Statevia, check their results before starting a new execution.",
+      executionRestoreFailed:
+        "The saved record of this execution could not be read back, so it could not continue. If the action leaves side effects outside Statevia, check their results before starting a new execution.",
+      executionRestoreLimitExceeded:
+        "This execution was marked as failed because repeated attempts to continue it made no progress. This node is not necessarily the cause: an action may be stopping the process that runs it, a required module may not be loaded, or an infrastructure failure may have persisted. Actions may have been called more than once, so check the results of any external side effects. Fix the cause before starting a new execution. If the cause is unclear, ask an administrator to check the logs.",
       executionValueTooDeep:
         "A value was nested too deeply to be recorded. The limit is 58 levels, including the level a join adds for each branch name and the segments of the $.vars path that output is assigned to. Fix the input or output in the definition, or the value the action returns, before starting a new execution. If the action had already run, also check the results of its side effects.",
     },

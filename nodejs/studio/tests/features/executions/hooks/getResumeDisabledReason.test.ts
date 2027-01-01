@@ -10,7 +10,6 @@ function execution(overrides: Partial<ExecutionView> = {}): ExecutionView {
     status: "ACTIVE",
     startedAt: "2026-01-01T00:00:00Z",
     cancelRequested: false,
-    restartLost: false,
     waiting: false,
     graphId: "g-1",
     nodes: [],

@@ -64,6 +64,9 @@ public sealed class ExecutionInstance : IDisposable
     private readonly Dictionary<string, InProcessBranchScope> _nodeBranchScopes = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, object?> _stateOutputs = new(StringComparer.OrdinalIgnoreCase);
+
+    // 合流していない Hosted の Fork。親は合流まで進まないので、同時に 1 つだけ。
+    private readonly List<PendingFork> _pendingForks = [];
     private readonly Dictionary<string, int> _stateAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activeStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ExecutionLock _sync = new();
@@ -101,8 +104,12 @@ public sealed class ExecutionInstance : IDisposable
     internal long CheckpointSeq => Interlocked.Read(ref _checkpointSeq);
 
     /// <summary>
-    /// Checkpoint の連番を 1 増やし、増やした後の値を返す。ステップごとに 1 回だけ、Checkpoint を作る直前に呼ぶ。
+    /// Checkpoint の連番を 1 増やし、増やした後の値を返す。ステップごとに 1 回、Checkpoint を作る直前に呼ぶ。
     /// </summary>
+    /// <remarks>
+    /// ステップの外で断面の中身が変わるとき（Cancel の受け付けと <see cref="FailOutsideStep"/>）も進める。
+    /// 中身の違う断面が同じ番号を持つと、番号を条件に保存する Host が、後の断面を古いとみなして捨てるため。
+    /// </remarks>
     /// <returns>増やした後の連番。</returns>
     internal long AdvanceCheckpointSeq() => Interlocked.Increment(ref _checkpointSeq);
 
@@ -135,7 +142,9 @@ public sealed class ExecutionInstance : IDisposable
 
     private readonly object _idleGate = new();
     private int _inFlightWork;
-    private TaskCompletionSource? _idle;
+    private int _inFlightSteps;
+    private int _inFlightNotifications;
+    private TaskCompletionSource? _activityChanged;
 
     /// <summary>受け付け済みの開始情報を設定する（Create と、受け付け済みの Checkpoint の Restore）。</summary>
     /// <param name="start">開始情報。</param>
@@ -176,7 +185,41 @@ public sealed class ExecutionInstance : IDisposable
         lock (_idleGate)
         {
             _inFlightWork++;
+            _inFlightSteps++;
         }
+    }
+
+    /// <summary><see cref="BeginStep"/> で増やした数を戻す。</summary>
+    internal void EndStep()
+    {
+        lock (_idleGate)
+        {
+            _inFlightWork--;
+            _inFlightSteps--;
+        }
+
+        SignalActivityChanged();
+    }
+
+    /// <summary>Host への通知（待機・Fork の展開）のハンドラを呼ぶ前に、処理中の通知の数を 1 増やす。</summary>
+    /// <remarks>ハンドラは休止（<see cref="WaitForIdleAsync"/>）を待たせない。落ち着くまでの待ち（<see cref="WaitForSettledAsync"/>）だけが見る。</remarks>
+    internal void BeginNotification()
+    {
+        lock (_idleGate)
+        {
+            _inFlightNotifications++;
+        }
+    }
+
+    /// <summary>通知のハンドラが戻った後に、処理中の通知の数を 1 減らす。</summary>
+    internal void EndNotification()
+    {
+        lock (_idleGate)
+        {
+            _inFlightNotifications--;
+        }
+
+        SignalActivityChanged();
     }
 
     /// <summary>休止を要求していなければ、進行中の処理の数を 1 増やして true を返す。次の Action を呼ぶ直前に、同期で呼ぶ。</summary>
@@ -196,38 +239,74 @@ public sealed class ExecutionInstance : IDisposable
         }
     }
 
-    /// <summary>進行中の処理の数を 1 減らす。0 になれば、休止の待ちを解く。</summary>
+    /// <summary><see cref="TryBeginAction"/> で増やした、進行中の処理の数を 1 減らす。</summary>
     internal void EndWork()
     {
         lock (_idleGate)
         {
             _inFlightWork--;
-            if (_inFlightWork == 0)
-            {
-                _idle?.TrySetResult();
-                _idle = null;
-            }
         }
+
+        SignalActivityChanged();
     }
 
     /// <summary>呼び出し中の Action と、反映・保存の途中のステップが、すべて終わるのを待つ。</summary>
     /// <param name="cancellationToken">待つ期限。</param>
     /// <returns>すべて終わったら完了するタスク。</returns>
-    internal async Task WaitForIdleAsync(CancellationToken cancellationToken)
+    internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>
+        WaitForActivityAsync(() => _inFlightWork == 0, cancellationToken);
+
+    /// <summary>この実行が、外からの働きかけ無しには進まなくなるのを待つ。</summary>
+    /// <remarks>
+    /// 解けるのは、手放した（打ち切り・Unload）とき、終端に着いて反映と保存の途中のステップが無いとき、
+    /// 呼び出し中の Action・途中のステップ・処理中の通知がどれも無いとき。終端では、取り消しに応じない Action を待たない。
+    /// </remarks>
+    /// <param name="cancellationToken">待ちの取り消し。</param>
+    /// <returns>進むものが無くなったら完了するタスク。</returns>
+    internal Task WaitForSettledAsync(CancellationToken cancellationToken) =>
+        WaitForActivityAsync(
+            () => IsUnloaded
+                || IsAborted
+                || ((IsCompleted || IsCancelled || IsFailed) && _inFlightSteps == 0)
+                || (_inFlightWork == 0 && _inFlightNotifications == 0),
+            cancellationToken);
+
+    /// <summary>条件が満たされるまで、変化の知らせを受けるたびに確かめ直す。</summary>
+    /// <remarks>
+    /// 条件の確認と待ちの登録を同じ排他の中で行い、変化の後に必ず <see cref="SignalActivityChanged"/> を呼ぶので、
+    /// 待ち始めより先に起きた変化も取りこぼさない。
+    /// </remarks>
+    private async Task WaitForActivityAsync(Func<bool> isReached, CancellationToken cancellationToken)
     {
-        Task idle;
-        lock (_idleGate)
+        while (true)
         {
-            if (_inFlightWork == 0)
+            Task changed;
+            lock (_idleGate)
             {
-                return;
+                if (isReached())
+                {
+                    return;
+                }
+
+                _activityChanged ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                changed = _activityChanged.Task;
             }
 
-            _idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            idle = _idle.Task;
+            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>進行中の処理の数か、終端・打ち切り・Unload が変わった後に、待っている側へ知らせる。</summary>
+    private void SignalActivityChanged()
+    {
+        TaskCompletionSource? changed;
+        lock (_idleGate)
+        {
+            changed = _activityChanged;
+            _activityChanged = null;
         }
 
-        await idle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        changed?.TrySetResult();
     }
 
     /// <summary>休止の要求が完了したことを記録する。</summary>
@@ -241,6 +320,7 @@ public sealed class ExecutionInstance : IDisposable
         IsAborted = true;
         HaltActiveActions();
         SignalDiscarded();
+        SignalActivityChanged();
     }
 
     /// <summary>この実行インスタンスを手放した（打ち切り・Unload）ときに取り消されるトークン。</summary>
@@ -317,8 +397,9 @@ public sealed class ExecutionInstance : IDisposable
     /// <param name="stateName">状態名。</param>
     /// <param name="output">状態の output。</param>
     /// <param name="scope">状態が属する枝の範囲。null なら実行の Context。</param>
+    /// <param name="nodeId">output を持つノードの ID。</param>
     /// <exception cref="StateExecutionFailedException">output が深すぎて記録に残せないとき。何も書かない。</exception>
-    internal void SetOutput(string stateName, object? output, InProcessBranchScope? scope)
+    internal void SetOutput(string stateName, object? output, InProcessBranchScope? scope, string? nodeId = null)
     {
         if (IsOutputTooDeep(stateName, output))
             throw new StateExecutionFailedException(NodeFailure.ValueTooDeep);
@@ -327,7 +408,7 @@ public sealed class ExecutionInstance : IDisposable
         using (_sync.Enter())
         {
             _stateOutputs[stateName] = output;
-            context.SetStateOutput(stateName, output);
+            context.SetStateOutput(stateName, output, nodeId);
             if (Definition.StateOutputs.TryGetValue(stateName, out var varsPath))
             {
                 context.SetVar(varsPath, output);
@@ -471,14 +552,34 @@ public sealed class ExecutionInstance : IDisposable
     {
         Context.SetWorkflowOutput(terminalOutput);
         IsCompleted = true;
+        SignalActivityChanged();
     }
 
     /// <summary>協調的キャンセルにより停止したとマークする。</summary>
     /// <remarks>実行中の Action へは伝えない。呼び出し元が排他の外で <see cref="HaltActiveActions"/> を呼ぶ。</remarks>
-    public void MarkCancelled() => IsCancelled = true;
+    public void MarkCancelled()
+    {
+        IsCancelled = true;
+        SignalActivityChanged();
+    }
 
     /// <summary>失敗により停止したとマークする。</summary>
-    public void MarkFailed() => IsFailed = true;
+    public void MarkFailed()
+    {
+        IsFailed = true;
+        SignalActivityChanged();
+    }
+
+    /// <summary>ステップの反映の外で起きた例外により停止したとマークし、Checkpoint の連番を進める。</summary>
+    /// <remarks>ステップの中の失敗は、そのステップが連番を進めるので <see cref="MarkFailed"/> を使う。</remarks>
+    internal void FailOutsideStep()
+    {
+        using (_sync.Enter())
+        {
+            MarkFailed();
+            AdvanceCheckpointSeq();
+        }
+    }
 
     /// <summary>
     /// 実行中 Action の CT をキャンセルし、並行する状態を止める。<see cref="IsCancelled"/> は変えない。
@@ -508,6 +609,7 @@ public sealed class ExecutionInstance : IDisposable
     {
         IsUnloaded = true;
         SignalDiscarded();
+        SignalActivityChanged();
         try
         {
             _actionCts.Cancel();
@@ -553,7 +655,8 @@ public sealed class ExecutionInstance : IDisposable
                 return false;
             }
 
-            IsCancelled = true;
+            MarkCancelled();
+            AdvanceCheckpointSeq();
             return true;
         }
     }
@@ -616,12 +719,6 @@ public sealed class ExecutionInstance : IDisposable
                 StateAttempts = _stateAttempts
                     .OrderBy(kv => kv.Key, StringComparer.Ordinal)
                     .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase),
-                StateOutputs = _stateOutputs
-                    .OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                    .ToDictionary(
-                        kv => kv.Key,
-                        kv => CheckpointJson.ToElement(kv.Value),
-                        StringComparer.OrdinalIgnoreCase),
                 AppliedPublishClientEventIds = _appliedPublishClientEventIds.Keys.Order().ToList(),
                 AppliedCancelClientEventIds = _appliedCancelClientEventIds.Keys.Order().ToList(),
                 Context = Context.ExportCheckpoint(),
@@ -631,10 +728,91 @@ public sealed class ExecutionInstance : IDisposable
                 BranchScopes = ExportBranchScopesUnlocked(),
                 NodeBranchScopeIds = _nodeBranchScopes
                     .OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                    .ToDictionary(kv => kv.Key, kv => kv.Value.Id, StringComparer.Ordinal)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value.Id, StringComparer.Ordinal),
+                PendingForks = _pendingForks.Select(ToCheckpoint).ToList()
             };
         }
     }
+
+    /// <summary>Hosted の Fork に着いたことを記録し、Host へ渡す展開の通知を作る。</summary>
+    /// <param name="forkState">Fork に到達した State 名。</param>
+    /// <param name="nodeId">Fork に到達したノードの ID。</param>
+    /// <param name="branches">枝と、評価済みの input。</param>
+    /// <returns>展開の通知。</returns>
+    internal ForkExpansionEvent BeginHostedFork(string forkState, string nodeId, IReadOnlyList<ForkBranchExpansionPlan> branches)
+    {
+        using (_sync.Enter())
+        {
+            var pending = new PendingFork(forkState, nodeId, branches);
+            _pendingForks.Add(pending);
+            return CreateExpansion(pending);
+        }
+    }
+
+    /// <summary>合流していない Hosted の Fork の、展開の通知を作り直す。</summary>
+    /// <returns>展開の通知。合流していない Fork が無ければ空。</returns>
+    internal IReadOnlyList<ForkExpansionEvent> RecreatePendingForkExpansions()
+    {
+        using (_sync.Enter())
+        {
+            return _pendingForks.Select(CreateExpansion).ToList();
+        }
+    }
+
+    /// <summary>Hosted の Fork の記録を消す。合流したステップと、終端になったステップで呼ぶ。</summary>
+    /// <remarks>親は合流まで進まないので、合流していない Fork は同時に 1 つだけ。</remarks>
+    internal void CompleteHostedFork()
+    {
+        using (_sync.Enter())
+        {
+            _pendingForks.Clear();
+        }
+    }
+
+    private ForkExpansionEvent CreateExpansion(PendingFork pending) =>
+        new(ExecutionId, pending.ForkState, pending.NodeId, pending.Branches, Context.Input, Context.ExportForkParentContext());
+
+    private static CheckpointPendingFork ToCheckpoint(PendingFork pending) =>
+        new()
+        {
+            NodeId = pending.NodeId,
+            Branches = pending.Branches
+                .Select(branch => new CheckpointPendingForkBranch
+                {
+                    BranchState = branch.BranchState,
+                    Input = CheckpointJson.ToElement(branch.MappedInput)
+                })
+                .ToList()
+        };
+
+    private void ImportPendingForksUnlocked(ExecutionRuntimeCheckpoint checkpoint)
+    {
+        _pendingForks.Clear();
+        if (checkpoint.PendingForks is not { Count: > 0 } forks)
+            return;
+
+        var stateNames = checkpoint.Graph.Nodes.ToDictionary(node => node.NodeId, node => node.NodeName, StringComparer.Ordinal);
+        _pendingForks.AddRange(forks.Select(fork => new PendingFork(
+            stateNames[fork.NodeId],
+            fork.NodeId,
+            fork.Branches
+                .Select(branch => new ForkBranchExpansionPlan(branch.BranchState, CheckpointJson.FromElement(branch.Input)))
+                .ToList())));
+    }
+
+    /// <summary>State の最後の出力を、グラフのノードから戻す（Checkpoint には、ノードの出力のほかに持たない）。</summary>
+    /// <remarks>ノードは作った順に並ぶので、同じ State を何度も通ったときは最後の出力が残る。</remarks>
+    private void ImportStateOutputsUnlocked(CheckpointGraphData graph)
+    {
+        _stateOutputs.Clear();
+        foreach (var node in graph.Nodes.Where(node => node.Fact is FSM.Fact.Completed or FSM.Fact.Joined))
+        {
+            _stateOutputs[node.NodeName] = CheckpointJson.FromElement(node.GetStateOutput());
+        }
+    }
+
+    /// <summary>合流していない Hosted の Fork。</summary>
+    private sealed record PendingFork(string ForkState, string NodeId, IReadOnlyList<ForkBranchExpansionPlan> Branches);
 
     private List<CheckpointBranchScope> ExportBranchScopesUnlocked() =>
         _liveBranchScopes.Values
@@ -681,7 +859,7 @@ public sealed class ExecutionInstance : IDisposable
                     episodes[data.ForkNodeId] = episode;
                 }
 
-                var context = Bind(WorkflowExecutionContext.CreateFromCheckpoint(data.Context, ExecutionId, Definition.Name));
+                var context = Bind(WorkflowExecutionContext.CreateFromCheckpoint(data.Context, ExecutionId, Definition.Name, checkpoint.Graph));
                 _liveBranchScopes[data.Id] = new InProcessBranchScope(data.Id, episode, data.BranchHead, context);
                 pending.Remove(data);
             }
@@ -730,11 +908,7 @@ public sealed class ExecutionInstance : IDisposable
                 _stateAttempts[name] = attempt;
             }
 
-            _stateOutputs.Clear();
-            foreach (var (name, output) in checkpoint.StateOutputs)
-            {
-                _stateOutputs[name] = CheckpointJson.FromElement(output);
-            }
+            ImportStateOutputsUnlocked(checkpoint.Graph);
 
             _appliedPublishClientEventIds.Clear();
             foreach (var id in checkpoint.AppliedPublishClientEventIds)
@@ -751,7 +925,8 @@ public sealed class ExecutionInstance : IDisposable
             Context = WorkflowExecutionContext.CreateFromCheckpoint(
                 checkpoint.Context,
                 ExecutionId,
-                Definition.Name);
+                Definition.Name,
+                checkpoint.Graph);
             Graph.ImportFromCheckpoint(checkpoint.Graph);
             if (JoinTracker is JoinTracker concreteJoin)
             {
@@ -759,6 +934,7 @@ public sealed class ExecutionInstance : IDisposable
             }
 
             ImportBranchScopesUnlocked(checkpoint);
+            ImportPendingForksUnlocked(checkpoint);
             PendingStart = checkpoint.Start is { } start
                 ? new StartRequest(start.StartState, CheckpointJson.FromElement(start.Input), start.InputEvaluated)
                 : null;

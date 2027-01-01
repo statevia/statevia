@@ -388,6 +388,10 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(128)")
                         .HasColumnName("owner_worker_id");
 
+                    b.Property<int>("RestoreCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("restore_count");
+
                     b.Property<int>("SchemaVersion")
                         .HasColumnType("integer")
                         .HasColumnName("schema_version");
@@ -450,10 +454,6 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("DefinitionVersionId")
                         .HasColumnType("uuid")
                         .HasColumnName("definition_version_id");
-
-                    b.Property<bool>("RestartLost")
-                        .HasColumnType("boolean")
-                        .HasColumnName("restart_lost");
 
                     b.Property<string>("SecuritySnapshotJson")
                         .HasColumnType("text")

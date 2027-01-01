@@ -92,6 +92,14 @@ internal sealed class SchedulerHostRejectedExecutionEngine : IExecutionEngine
         throw Rejected(executionId);
 
     /// <inheritdoc />
+    public Task WaitForIdleAsync(string executionId, CancellationToken cancellationToken = default) =>
+        throw Rejected(executionId);
+
+    /// <inheritdoc />
+    public Task WaitForSettledAsync(string executionId, CancellationToken cancellationToken = default) =>
+        throw Rejected(executionId);
+
+    /// <inheritdoc />
     public void Abort(string executionId) =>
         throw Rejected(executionId);
 

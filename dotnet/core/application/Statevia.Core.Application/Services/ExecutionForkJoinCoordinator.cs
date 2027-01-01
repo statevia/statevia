@@ -59,8 +59,8 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// </summary>
     /// <remarks>
     /// <para>子が全部終わっていれば、親を Checkpoint から Engine に載せ、Engine の実行グラフで当該 Fork 訪問の合流が済んだかを判定する。
-    /// 合流の後の Action の途中で Worker が止まっても、Checkpoint は合流の前の断面のまま残るので、引き継いだ Worker は合流からやり直す
-    /// （合流の後の Action はもう一度動く）。合流の後に待機まで進んでいれば、Engine のグラフで合流済みとなり何もしない。</para>
+    /// 合流のステップは保存されるので、その後に Worker が止まっても、引き継いだ Worker は合流済みと分かり、保存した続きから進める。
+    /// 合流を保存する前に止まっていれば、合流を進める。</para>
     /// <para>同じ親の呼び出しは、このプロセスの中で 1 つずつ動く（<see cref="ChildCompletedJoinGate"/>）。ゲートを待つ間に先の 1 件が
     /// 親を終端まで進めることがあるので、ゲートに入った後に親の行を読み直し、終端なら何もしない。</para>
     /// </remarks>
@@ -78,7 +78,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         if (forkChildCoordinator is null)
             return;
 
-        if (ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(execution.Status))
+        if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
 
         // 載せ直しで所有を手放すことがあるので、グラフの出どころと所有は、Engine を載せる前に控える。
@@ -88,7 +88,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 (uow, innerCt) => executions.GetByIdAsync(uow, execution.TenantId, parentExecutionId, innerCt),
                 ct)
             .ConfigureAwait(false);
-        if (current is null || ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(current.Status))
+        if (current is null || ExecutionProjectionStatuses.IsTerminal(current.Status))
             return;
 
         await HandleChildCompletedResumeUnderGateAsync(parentExecutionId, current, forkNodeId, graphSource, forkChildCoordinator, ct)
@@ -102,7 +102,7 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="execution">ゲートに入った後に読み直した親の投影行。</param>
     /// <param name="forkNodeId">Resume payload の nodeId（Fork 到達インスタンス）。</param>
-    /// <param name="graphSource">処理の入口で控えた所有の世代と保存の連番。所有を持たない経路は null。</param>
+    /// <param name="graphSource">処理の入口で控えた所有の世代と保存の連番。所有を失っていれば null。</param>
     /// <param name="forkChildCoordinator">Join 評価・展開協調。</param>
     /// <param name="ct">キャンセル。</param>
     private async Task HandleChildCompletedResumeUnderGateAsync(
@@ -129,14 +129,14 @@ internal sealed class ExecutionForkJoinCoordinator(
                         forkNodeId,
                         evaluation.FailureStatus ?? ExecutionProjectionStatuses.Failed,
                         execution.TenantId,
+                        graphSource?.OwnerGeneration,
                         ct)
                     .ConfigureAwait(false);
                 return;
 
             case ForkJoinEvaluationKind.Satisfied:
                 // 合流済みかは、投影ではなく Checkpoint から載せた Engine のグラフで判定する（child.completed 再送の冪等）。
-                // 投影は合流の後の Action が終わる前に合流済みになるが、Checkpoint は合流の前の断面のまま残る。
-                // 投影で判定すると、合流の後に止まった Worker を引き継いだときに何もせず終え、実行が取り残される。
+                // 投影は Checkpoint の保存より遅れることがあるので、投影で判定すると合流を二度進めうる。
                 ownership.MarkJoining(parentExecutionId, forkNodeId);
                 await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(parentExecutionId, execution, ct)
                     .ConfigureAwait(false);
@@ -168,31 +168,21 @@ internal sealed class ExecutionForkJoinCoordinator(
         }
     }
 
-    /// <summary>
-    /// Unload 後でも、Join が進んで Wait / 終端断面が checkpoint に残っているか。
-    /// </summary>
-    private async Task<bool> HasPhysicalJoinProgressAfterUnloadAsync(
-        Guid parentExecutionId,
-        CancellationToken ct)
-    {
-        var document = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => checkpointStore.GetByExecutionIdAsync(uow, parentExecutionId, innerCt),
+    /// <summary>合流を適用した Engine が既に降りていたとき、合流のステップが保存されているか。</summary>
+    /// <remarks>どのステップも保存するので、適用の前より先の連番が保存されていれば、合流も保存されている。</remarks>
+    /// <param name="parentExecutionId">親の実行 ID。</param>
+    /// <param name="seqBeforeJoin">合流を適用する前の断面の連番。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>保存されているか、終端の後始末まで済んでいれば <see langword="true"/>。</returns>
+    private async Task<bool> IsPhysicalJoinSavedAsync(Guid parentExecutionId, long seqBeforeJoin, CancellationToken ct) =>
+        await executor.ExecuteReadOnlyAsync(
+                async (uow, innerCt) =>
+                    await checkpointStore.GetByExecutionIdAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false) is { } document
+                        ? document.CheckpointSeq > seqBeforeJoin
+                        : await executions.GetByExecutionIdAsync(uow, parentExecutionId, innerCt).ConfigureAwait(false)
+                            is { } execution && ExecutionProjectionStatuses.IsTerminal(execution.Status),
                 ct)
             .ConfigureAwait(false);
-        if (document is null
-            || !ExecutionEngineSession.TryParseRuntimeCheckpoint(document.CheckpointJson, out var checkpoint, out _))
-        {
-            return false;
-        }
-
-        if (checkpoint.IsTerminal)
-            return true;
-
-        if (checkpoint.PendingWaits.Count > 0)
-            return true;
-
-        return checkpoint.ActiveStates.Count > 0;
-    }
 
     /// <summary>
     /// 親グラフ上で、当該 Fork 訪問に対応する Join が既に SUCCEEDED か。
@@ -280,22 +270,24 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <param name="forkNodeId">Fork ノード ID。</param>
     /// <param name="failureStatus">親へ載せる失敗 status。</param>
     /// <param name="tenantId">親実行のテナント UUID（ログ用。既に手元にある値）。</param>
+    /// <param name="entryGeneration">処理の入口で控えた所有の世代。null なら所有を持っていない。</param>
     /// <param name="ct">キャンセル。</param>
+    /// <exception cref="ExecutionOwnershipLostException">所有を持っていないか、失っていたとき。</exception>
     private async Task FailParentFromJoinAsync(
         IForkChildExecutionCoordinator childCoordinator,
         Guid parentExecutionId,
         string forkNodeId,
         string failureStatus,
         Guid tenantId,
+        long? entryGeneration,
         CancellationToken ct)
     {
+        var ownerGeneration = entryGeneration ?? throw ExecutionOwnershipLostException.NotHeld(parentExecutionId);
         logger.ForkJoinFailedPropagated(parentExecutionId, forkNodeId, failureStatus, tenantId);
 
         await childCoordinator
             .CascadeCancelToRunningChildrenAsync(parentExecutionId, ct)
             .ConfigureAwait(false);
-
-        var ownerGeneration = ownership.GetGenerationOrNull(parentExecutionId);
 
         // Checkpoint を消すと、追いつきがグラフを直せない。反映していない保存があれば、消す前に反映する。
         await checkpointProjector.ProjectBeforeDiscardAsync(parentExecutionId, ct).ConfigureAwait(false);
@@ -353,6 +345,9 @@ internal sealed class ExecutionForkJoinCoordinator(
         }
 
         ownership.EnsureSessionStillOwned(parentExecutionId, graphSource);
+        var seqBeforeJoin = engine.ExportCheckpoint(engineId)?.CheckpointSeq
+            ?? throw new InvalidOperationException(
+                $"Physical join for execution '{parentExecutionId:D}' cannot start: the engine is not loaded; will retry.");
         engine.CompletePhysicalJoin(
             engineId,
             evaluation.JoinState,
@@ -374,17 +369,16 @@ internal sealed class ExecutionForkJoinCoordinator(
                         uow,
                         parentExecutionId,
                         graphSource,
-                        resolvedWaitNodeId: null,
                         innerCt),
                     ct)
                 .ConfigureAwait(false);
         }
 
-        // Join 直後に Wait へ進むと、待機に着いた側が先に保存して Unload することがある。checkpoint に Wait / 終端が進んでいれば冪等完了。
-        // Join が startedJoins 等で無動作のまま Unload された場合は再試行する。
+        // 合流の直後に待機か終端へ進むと、先に保存して降ろされていることがある。合流のステップが保存済みなら完了とみなす。
+        // 保存される前に降ろされていたら、やり直す。
         if (result is ExecutionProgressResult.NotLoaded)
         {
-            if (!await HasPhysicalJoinProgressAfterUnloadAsync(parentExecutionId, ct).ConfigureAwait(false))
+            if (!await IsPhysicalJoinSavedAsync(parentExecutionId, seqBeforeJoin, ct).ConfigureAwait(false))
             {
                 throw new InvalidOperationException(
                     $"Physical join for execution '{parentExecutionId:D}' unloaded before Join advanced; will retry.");

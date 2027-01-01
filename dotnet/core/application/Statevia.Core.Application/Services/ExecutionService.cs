@@ -34,7 +34,7 @@ internal sealed class ExecutionService(
         lifecycle.StartAsync(request, idempotencyKey, requestContext, ct);
 
     /// <inheritdoc />
-    public Task<ExecutionResponse> ExecuteQueuedStartAsync(
+    public Task ExecuteQueuedStartAsync(
         Guid executionId,
         StartExecutionRequest request,
         ForkBranchStartPayload? forkBranch,
@@ -42,12 +42,8 @@ internal sealed class ExecutionService(
         lifecycle.ExecuteQueuedStartAsync(executionId, request, forkBranch, ct);
 
     /// <inheritdoc />
-    public Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct) =>
-        lifecycle.MarkUnstartedPermanentFailureAsync(executionId, ct);
-
-    /// <inheritdoc />
-    public Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct) =>
-        lifecycle.MarkUnclassifiedAttemptLimitAsync(executionId, ct);
+    public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) =>
+        lifecycle.EndUnrecoverableAsync(executionId, failureCode, ct);
 
     /// <inheritdoc />
     public Task<PagedResult<ExecutionResponse>> ListPagedAsync(

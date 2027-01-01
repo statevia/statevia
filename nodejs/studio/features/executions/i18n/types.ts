@@ -147,8 +147,10 @@ export type ExecutionsFeatureUiText = {
       sandboxNotConfigured: string;
       /** `action.outcome_unknown`。結果不明。二度届けない宣言の Action の結果を保存する前に、プロセスが止まった。 */
       outcomeUnknown: string;
-      /** `execution.interrupted`。実行を動かしていたプロセスが止まり、途中の状態から続けて動かせなかった。 */
-      executionInterrupted: string;
+      /** `execution.restore_failed`。保存済みの実行の記録を読み戻せず、続きを動かせなかった。 */
+      executionRestoreFailed: string;
+      /** `execution.restore_limit_exceeded`。続きを動かし直しても進まず、上限に達した。 */
+      executionRestoreLimitExceeded: string;
       /** `execution.value.too_deep`。input / output / vars の値が深すぎて、実行の記録に残せなかった。 */
       executionValueTooDeep: string;
     };

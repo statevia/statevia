@@ -27,7 +27,6 @@ export const screenshotWaitingExecution: ExecutionDTO = {
   startedAt: "2026-11-12T01:12:00Z",
   updatedAt: "2026-11-12T01:12:02Z",
   cancelRequested: false,
-  restartLost: false,
   waiting: true
 };
 
@@ -182,7 +181,6 @@ export const screenshotExecutions: ExecutionDTO[] = executionRows.map(
     startedAt,
     updatedAt,
     cancelRequested: false,
-    restartLost: false,
     waiting
   })
 );

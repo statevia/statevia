@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Statevia.Core.Engine.Abstractions;
 
 namespace Statevia.Core.Application.Services;
 
@@ -16,12 +17,75 @@ public sealed class ExecutionOwnershipTracker
     private readonly ConcurrentDictionary<Guid, LeftoverEngine> _leftoverEngines = new();
 
     /// <summary>所有セッションを登録する。</summary>
+    /// <remarks>前の所有が残した Engine を続けて使うときは復元し直さないので、復元した時点の進み具合の控えを引き継ぐ。</remarks>
     /// <param name="executionId">Execution ID。登録済みなら上書きする。</param>
     /// <param name="workerId">所有する Worker の ID。</param>
     /// <param name="ownerGeneration">所有の世代。fencing に使う。</param>
     /// <param name="checkpointSeq">所有を獲得した時点の保存の連番。Engine から作ったグラフの新旧の判定に使う。</param>
-    public void Set(Guid executionId, string workerId, long ownerGeneration, long checkpointSeq) =>
-        _sessions[executionId] = new OwnedSession(workerId, ownerGeneration, checkpointSeq);
+    /// <param name="tenant">実行のテナントの文脈。省略すると、ステップごとの保存がテナントを引き直す。</param>
+    public void Set(
+        Guid executionId,
+        string workerId,
+        long ownerGeneration,
+        long checkpointSeq,
+        TenantContextState? tenant = null) =>
+        _sessions[executionId] = new OwnedSession(workerId, ownerGeneration, checkpointSeq)
+        {
+            Tenant = tenant,
+            RestoredCompletedNodeCount = _leftoverEngines.TryGetValue(executionId, out var leftover)
+                ? leftover.RestoredCompletedNodeCount
+                : null
+        };
+
+    /// <summary>所有している実行のテナントの文脈。ステップを保存するたびにテナントを引かないために使う。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>所有の獲得のときに控えた文脈。所有していないか、控えていなければ <see langword="null"/>。</returns>
+    public TenantContextState? GetTenantOrNull(Guid executionId) =>
+        _sessions.TryGetValue(executionId, out var session) ? session.Tenant : null;
+
+    /// <summary>いまの所有で最後に保存したステップの控え。</summary>
+    /// <remarks>控えの読み書きは、<see cref="ExecutionCheckpointService.EnterSaveGateAsync"/> の中で行う。</remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>控え。まだ保存していないか、何が保存されているか分からなくなっていれば <see langword="null"/>。</returns>
+    internal SavedStep? GetSavedStepOrNull(Guid executionId) =>
+        _sessions.TryGetValue(executionId, out var session) ? session.SavedStep : null;
+
+    /// <summary>いまの所有で保存したステップを控える。別の世代の所有になっていれば何もしない。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="ownerGeneration">保存に使った所有の世代。</param>
+    /// <param name="savedStep">コミットした断面の控え。分からなくなったら <see langword="null"/>（次の保存で待機も書く）。</param>
+    internal void SetSavedStep(Guid executionId, long ownerGeneration, SavedStep? savedStep)
+    {
+        TryUpdateSession(
+            executionId,
+            session => session.OwnerGeneration == ownerGeneration,
+            session => session with { SavedStep = savedStep });
+    }
+
+    /// <summary>これから Engine に適用する再開を、いまの所有に控える。</summary>
+    /// <remarks>控えは所有と一緒に消える。待機を閉じたステップを保存したら <see cref="ClearPendingResume"/> で消す。</remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="resume">再開の内容。</param>
+    /// <returns>控えたら <see langword="true"/>。所有を持っていなければ <see langword="false"/>（適用しても保存できないので、適用しないこと）。</returns>
+    internal bool SetPendingResume(Guid executionId, PendingResume resume) =>
+        TryUpdateSession(executionId, _ => true, session => session with { PendingResume = resume });
+
+    /// <summary>まだ保存していない、適用中の再開。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>控え。無ければ <see langword="null"/>。</returns>
+    internal PendingResume? GetPendingResumeOrNull(Guid executionId) =>
+        _sessions.TryGetValue(executionId, out var session) ? session.PendingResume : null;
+
+    /// <summary>記録を書き終えた再開の控えを消す。別の再開の控えになっていれば何もしない。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="resume">記録を書いた再開。</param>
+    internal void ClearPendingResume(Guid executionId, PendingResume resume)
+    {
+        TryUpdateSession(
+            executionId,
+            session => session.PendingResume == resume,
+            session => session with { PendingResume = null });
+    }
 
     /// <summary>登録済み所有を取得する。</summary>
     /// <param name="executionId">Execution ID。</param>
@@ -129,11 +193,7 @@ public sealed class ExecutionOwnershipTracker
     /// <param name="executionId">Execution ID。</param>
     public void MarkStepSaveFailed(Guid executionId)
     {
-        while (_sessions.TryGetValue(executionId, out var session))
-        {
-            if (_sessions.TryUpdate(executionId, session with { StepSaveFailed = true }, session))
-                return;
-        }
+        TryUpdateSession(executionId, _ => true, session => session with { StepSaveFailed = true });
     }
 
     /// <summary>いまの所有で、ステップを保存できずに Engine を打ち切ったか。</summary>
@@ -152,7 +212,10 @@ public sealed class ExecutionOwnershipTracker
     /// <param name="leftAtUtc">手放した時刻（UTC）。</param>
     public void ClearLeavingEngine(Guid executionId, long ownerGeneration, DateTime leftAtUtc)
     {
-        _leftoverEngines[executionId] = new LeftoverEngine(ownerGeneration, leftAtUtc);
+        _leftoverEngines[executionId] = new LeftoverEngine(
+            ownerGeneration,
+            leftAtUtc,
+            _sessions.TryGetValue(executionId, out var session) ? session.RestoredCompletedNodeCount : null);
         if (!TryClear(executionId, ownerGeneration))
             _leftoverEngines.TryRemove(executionId, out _);
     }
@@ -171,6 +234,39 @@ public sealed class ExecutionOwnershipTracker
         GetGenerationOrNull(executionId)
         ?? (_leftoverEngines.TryGetValue(executionId, out var leftover) ? leftover.OwnerGeneration : null);
 
+    /// <summary>載っている Engine を動かした所有の世代。どの所有の Engine か分からなければ例外にする。</summary>
+    /// <remarks>実行の記録を書くのは、所有の世代が分かっている断面だけ。分からない断面を書くと、ほかの Worker の記録を上書きしうる。</remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <returns>所有の世代。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有の登録も、残った Engine の控えも無いとき。</exception>
+    public long RequireEngineGeneration(Guid executionId) =>
+        GetEngineGenerationOrNull(executionId)
+        ?? throw ExecutionOwnershipLostException.NotHeld(executionId);
+
+    /// <summary>復元した Checkpoint の、完了済みのノードの数を控える。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="completedNodeCount">復元した時点で完了していたノードの数。</param>
+    internal void SetRestoredProgress(Guid executionId, int completedNodeCount)
+    {
+        TryUpdateSession(executionId, _ => true, session => session with { RestoredCompletedNodeCount = completedNodeCount });
+    }
+
+    /// <summary>いまの所有で復元した後に、新しく完了したノードを含む断面か。</summary>
+    /// <remarks>再発行だけのステップでは進んだことにしない。呼ぶたびに Worker を落とす Action を、いつまでも繰り返さないため。</remarks>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="checkpoint">これから保存する断面。</param>
+    /// <returns>復元した時点より完了済みのノードが多ければ <see langword="true"/>。いまの所有で復元していなければ <see langword="false"/>。</returns>
+    internal bool HasProgressedSinceRestore(Guid executionId, ExecutionRuntimeCheckpoint checkpoint) =>
+        _sessions.TryGetValue(executionId, out var session)
+        && session.RestoredCompletedNodeCount is { } restored
+        && CountCompletedNodes(checkpoint) > restored;
+
+    /// <summary>断面の中の、完了済みのノードを数える。</summary>
+    /// <param name="checkpoint">断面。</param>
+    /// <returns>完了済みのノードの数。</returns>
+    internal static int CountCompletedNodes(ExecutionRuntimeCheckpoint checkpoint) =>
+        checkpoint.Graph.Nodes.Count(node => node.CompletedAt is not null);
+
     /// <summary>残った Engine の控えを取り出して消す。</summary>
     /// <param name="executionId">Execution ID。</param>
     /// <returns>最後に動かした所有の世代。控えが無ければ <see langword="null"/>。</returns>
@@ -183,7 +279,48 @@ public sealed class ExecutionOwnershipTracker
     public IReadOnlyList<Guid> ListLeftoverEnginesBefore(DateTime cutoffUtc) =>
         [.. _leftoverEngines.Where(pair => pair.Value.LeftAtUtc < cutoffUtc).Select(pair => pair.Key)];
 
-    private sealed record OwnedSession(string WorkerId, long OwnerGeneration, long CheckpointSeq, string? JoiningForkNodeId = null, bool StepSaveFailed = false);
+    // ほかの更新と重なったら、新しい値で条件から確かめ直す。
+    private bool TryUpdateSession(
+        Guid executionId,
+        Func<OwnedSession, bool> isTarget,
+        Func<OwnedSession, OwnedSession> change)
+    {
+        while (_sessions.TryGetValue(executionId, out var session) && isTarget(session))
+        {
+            if (_sessions.TryUpdate(executionId, change(session), session))
+                return true;
+        }
 
-    private sealed record LeftoverEngine(long OwnerGeneration, DateTime LeftAtUtc);
+        return false;
+    }
+
+    private sealed record OwnedSession(string WorkerId, long OwnerGeneration, long CheckpointSeq, string? JoiningForkNodeId = null, bool StepSaveFailed = false)
+    {
+        /// <summary>実行のテナントの文脈。</summary>
+        public TenantContextState? Tenant { get; init; }
+
+        /// <summary>この所有で最後に保存したステップ。分からなければ null。</summary>
+        public SavedStep? SavedStep { get; init; }
+
+        /// <summary>この所有で復元した Checkpoint の、完了済みのノードの数。復元していなければ null。</summary>
+        public int? RestoredCompletedNodeCount { get; init; }
+
+        /// <summary>適用中で、まだ保存していない再開。無ければ null。</summary>
+        public PendingResume? PendingResume { get; init; }
+    }
+
+    private sealed record LeftoverEngine(long OwnerGeneration, DateTime LeftAtUtc, int? RestoredCompletedNodeCount);
+}
+
+/// <summary>最後に保存したステップの控え。同じステップの保存し直しと、変わっていない待機の書き込みを省くために使う。</summary>
+/// <remarks>待機の中身（許可イベントと購読）は、ノードを置いたときに決まって変わらないので、ノード ID の組だけを持つ。</remarks>
+/// <param name="CheckpointSeq">保存した断面の連番。</param>
+/// <param name="WaitNodeIds">保存した待機のノード ID。</param>
+internal sealed record SavedStep(long CheckpointSeq, IReadOnlySet<string> WaitNodeIds)
+{
+    /// <summary>断面から控えを作る。</summary>
+    /// <param name="checkpoint">保存した断面。</param>
+    /// <returns>控え。</returns>
+    public static SavedStep From(ExecutionRuntimeCheckpoint checkpoint) =>
+        new(checkpoint.CheckpointSeq, checkpoint.PendingWaits.Select(wait => wait.NodeId).ToHashSet(StringComparer.Ordinal));
 }

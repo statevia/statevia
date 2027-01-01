@@ -21,42 +21,31 @@ public interface IExecutionService
         CancellationToken ct);
 
     /// <summary>
-    /// 受理済み実行の Start work item を同一プロセスで実行する（Worker 用）。
+    /// 受理済み実行の Start work item を適用する（Worker 用）。保存済みのステップがあれば復元して続け、無ければ開始の入力から始める。
     /// </summary>
+    /// <remarks>Engine に載せるところまでで戻る。終端か Cancel の終わりは <c>AwaitLocalExecutionLoadAsync</c> で待つ。終端か、Cancel を受け付け済みの実行では何もしない。</remarks>
     /// <param name="executionId">受理済み実行 ID。</param>
     /// <param name="request">開始リクエスト。</param>
     /// <param name="forkBranch">Hosted Fork の枝の開始のときの指定。通常の開始では null。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>開始した Execution を返すタスク。</returns>
-    Task<ExecutionResponse> ExecuteQueuedStartAsync(
+    /// <returns>Engine に載せ終えると完了するタスク。</returns>
+    Task ExecuteQueuedStartAsync(
         Guid executionId,
         StartExecutionRequest request,
         ForkBranchStartPayload? forkBranch,
         CancellationToken ct);
 
     /// <summary>
-    /// Engine 載荷前の恒久失敗として投影を Failed にする。すでに終端なら status は変えない。
+    /// 続けられない実行（復元できない、進まない復元の繰り返し、試行の上限）を終える。Cancel を受け付け済みなら Cancelled、そうでなければ失敗理由を付けて Failed にする。
     /// </summary>
     /// <remarks>Worker が所有を取った後にだけ呼ぶ。このプロセスが実行の所有を持っていないか失っていれば、何も書かずに <see cref="ExecutionOwnershipLostException"/> を投げる。
     /// 呼び出し元の Worker は work item を Complete せず、失敗に数えずに戻す。</remarks>
     /// <param name="executionId">実行 ID。</param>
+    /// <param name="failureCode">途中だった Node に残す失敗理由（<see cref="NodeFailureCodes"/>）。Cancel を適用する途中なら null（Cancelled にする）。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>更新完了を表すタスク。</returns>
+    /// <returns>この呼び出しで終端にしたとき <see langword="true"/>。すでに終端なら <see langword="false"/>。</returns>
     /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
-    Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct) =>
-        Task.CompletedTask;
-
-    /// <summary>
-    /// 未分類例外の試行上限。載荷済みなら Failed にせず checkpoint を残し <c>restartLost</c> を付ける。
-    /// 未載荷なら <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。
-    /// </summary>
-    /// <remarks>所有の扱いは <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。</remarks>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>更新完了を表すタスク。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
-    Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct) =>
-        Task.CompletedTask;
+    Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct);
 
     /// <summary>
     /// ページング一覧を返す。クエリの status・definitionId・name 等で絞り込む。
@@ -239,11 +228,16 @@ public interface IExecutionService
         CancellationToken ct);
 
     /// <summary>
-    /// ステップ完了時に、休止する断面なら checkpoint を保存する（Unload しない）。
+    /// Engine の 1 ステップを、渡された断面のまま保存する（Unload しない）。終端のステップは、実行の終端として記録する。
     /// </summary>
-    /// <param name="stepCheckpoint">Engine が渡したステップの Checkpoint。休止する断面かの判定に使う。保存するのは、書き込みの直前に取り直した断面。</param>
+    /// <remarks>
+    /// 所有の世代が一致し、保存済みの断面より新しいときだけ書く。同じか新しい断面が保存済みなら成功として扱う。
+    /// 例外になったら、Engine に次の Action を呼ばせてはならない。
+    /// </remarks>
+    /// <param name="stepCheckpoint">Engine が渡したステップの Checkpoint。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。再試行しても保存できない。</exception>
     Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct);
 
     /// <summary>

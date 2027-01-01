@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.27 |
+| Version | 1.28 |
 | 更新日 | 2026-12-31 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
@@ -53,7 +53,7 @@ Statevia の主な用語と、それぞれを API・YAML・コードでどう書
 | 最後の実行 | 最後の実行 | 定義のルートの Execution のうち、全版を通して開始日時がいちばん新しいもの | `GET /v1/definitions` の各要素の `lastExecution` | 版ごとの最後ではない。物理子 Execution は選ばない |
 | Cancel | キャンセル | 利用者による協調的なキャンセル。要求は Command として受け付け、遷移は状態がキャンセルを処理した Fact まで保留される | `POST /v1/executions/{id}/cancel` | 利用者のキャンセルを Abort / Kill と呼ばない（強制終了はしない）。Abort は Host の打ち切りを指す別の概念（[Cancel と Abort](#cancel-と-abort)）。画面で「取消」「中止」は使わない。確認ダイアログを閉じる操作は「やめる」と書き、キャンセルと呼ばない |
 | Resume | 再開 | 待機中の Execution を再開すること。HTTP の再開・イベント送信は「受け付け」（待機と照合して `Resume` の work item を積む）で応答し、Worker が「適用」（Engine で待機を解消する）を行う | `ExecutionWaitEventService`、`WaitDeliveryMatcher` | 受け付けと適用を混同しない（204 は受け付けを表す） |
-| 取り残された実行 | — | 状態が `Running` のまま、動かしているプロセスも、所有も、work item も、待機も無く、自分では進まない Execution。起きない想定（どの入口で再開しても、分岐の合流の後でも、Worker が所有つきで動かして引き継げる。最初の待機より前でプロセスが止まった実行は `Failed` と失敗理由 `execution.interrupted` にする。[durability.md](../concepts/durability.md#途中で止まった実行の扱い)）。起きたときはキャンセルで終端にできる | 状態や列は無い。失敗理由の公開コード `execution.interrupted`（`NodeFailureCodes.ExecutionInterrupted`） | 「停滞」（投影が古い Running の件数。長い Action も含む）より狭い。`restartLost`（試行の上限に達した開始済みの実行の印）とは別 |
+| 取り残された実行 | — | 状態が `Running` のまま、動かしているプロセスも、所有も、work item も、待機も無く、自分では進まない Execution。起きない想定（どこで止まっても、別の Worker が保存したステップから引き継ぐ。続けられない実行は `Failed` にする。[durability.md](../concepts/durability.md#続けられない実行の扱い)）。起きたときはキャンセルで終端にできる | 状態や列は無い | 「停滞」（投影が古い Running の件数。長い Action も含む）より狭い |
 | Schedule | 定期実行 | 決まった時刻に Execution を開始する設定。発火時の Start は run-as の ServiceAccount が呼び出し元になる | `/v1/schedules`、`ExecutionSchedule*` | Job は使わない。画面では run-as を「実行するサービスアカウント」、発火を「実行の開始時」、`overlapPolicy` を「同時実行」と書く。`JobKey` はシステムが作る定期実行（滞留した実行のレポートなど）を見分けるキー |
 
 詳細は [execution-model.md](../concepts/execution-model.md) と [specifications/execution/](../specifications/execution/)。
@@ -77,7 +77,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 
 | 用語 | UI | 意味 | 書き方 | 使わない語・区別 |
 | --- | --- | --- | --- | --- |
-| Checkpoint | — | 実行を続きから再開するために Engine が作る、ステップの境目の状態 | `ExecutionRuntimeCheckpoint`（形式の版 `schemaVersion` は 2）、`execution_runtime_checkpoints` テーブル | 画面用のグラフ（投影）とも、観測用の `ExecutionSnapshot` とも別 |
+| Checkpoint | — | 実行を続きから再開するために Engine が作る、ステップの境目の状態 | `ExecutionRuntimeCheckpoint`（形式の版 `schemaVersion` は 3）、`execution_runtime_checkpoints` テーブル | 画面用のグラフ（投影）とも、観測用の `ExecutionSnapshot` とも別 |
 | ステップ | — | 結果（Fact）と出力を記録し、遷移を決め、次のノードを発行済みか待機にするまでを、まとめて反映する単位 | `StepCommitter` | Node や State のことではない |
 | 発行済み（ノードの状態） | — | Action を呼ぶと決めたが、結果がまだ無い。この状態で止まると結果は分からない | `NodeState.Dispatched` | 「実行中」と言わない（Action が動き始めているとは限らない） |
 | 待機（ノードの状態） | — | 再開のイベントを待っている。Action の並列枠を使わない | `NodeState.Waiting` | 永続化された待機（`execution_waits`）は、これを写したもの |
@@ -86,11 +86,12 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | 休止 | — | 発行済みのノードが無く、待機か合流待ちだけが残っている。メモリから降ろしてよい | `ExecutionPhase.Parked` | 実行ステータスの値ではない（HTTP では `ACTIVE`） |
 | Run | — | 受け付け済みか、Restore した実行を進め始める操作 | `IExecutionEngine.Run` | HTTP の実行の開始（Start）とも、Execution の別名でもない |
 | Restore | — | Checkpoint を検証して、Engine に状態を戻す操作。Run を呼ぶまで Action は呼ばれない | `IExecutionEngine.Restore` | Import は使わない。古い文書にある hydrate は、Restore と Run を合わせた処理を指す |
+| 復元の連続回数 | — | ノードが新しく完了しないまま、続けて Restore した回数。上限に達した実行は `Failed` にする | `execution_runtime_checkpoints.restore_count`、`Statevia:Runtime:Worker:MaxConsecutiveRestores`（既定 10）、失敗理由 `execution.restore_limit_exceeded` | work item の試行回数（`attempts`。例外で終わった処理の回数）とは別 |
 | Park | — | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻り、反映したステップの保存が終わるのを待つ操作 | `IExecutionEngine.ParkAsync` | Unload（メモリから降ろすだけ）とは別 |
 | Abort | — | Host の都合で、このプロセスでは実行を続けないと決める操作。日本語では「打ち切り」と書く。実行は終端にならない | `IExecutionEngine.Abort` | 利用者の Cancel とは別（[Cancel と Abort](#cancel-と-abort)） |
 | GraphHash | — | コンパイルした定義の要約。Restore のとき、Checkpoint を作ったときと同じ内容の定義かを確かめる | `graphHash`、`GraphHasher` | 定義の版（`definition_version_id`）とは別 |
 | Occurrence | — | 同じ実行の中で、同じ State に何回目に到達したか（1 始まり） | `ActionDispatch.Occurrence`。グラフと Checkpoint では `attempt` | 再試行の回数でも、DeliveryCount でもない |
-| DeliveryCount（配送回数） | — | 同じ論理的な呼び出しを Action に届けた回数。再発行のたびに 1 増える。記録に残った分だけを数えるので、実際の回数の下限 | `deliveryCount`、`StateContext.DeliveryCount` | work item の試行回数（`attempts`）とは別 |
+| DeliveryCount（配送回数） | — | 同じ論理的な呼び出しを Action に届けると決めた回数。再発行のたびに 1 増える。呼ぶ前に止まった分も数える | `deliveryCount`、`StateContext.DeliveryCount` | work item の試行回数（`attempts`）とは別 |
 | Action の冪等キー | — | 実行 ID・State 名・Occurrence から決まる値。再発行しても変わらない | `ActionIdempotencyKey`、`StateContext.IdempotencyKey`（`v1:` で始まる） | 利用者が付ける冪等キー（`X-Idempotency-Key`）とは別 |
 | 結果不明 | 結果不明（Outcome unknown） | Action を呼んだ後、結果を保存する前に止まり、成功したか失敗したかが分からないこと。`no-redeliver` の Action では、呼び直さずに実行を失敗にする | 失敗理由の公開コード `action.outcome_unknown` | Action の失敗（`action.failed`）とは別。成功していることもある |
 | Action の並列枠 | — | Engine がプロセス全体で同時に呼ぶ Action の数の上限 | `Statevia:Runtime:Worker:ActionParallelism`、`ExecutionEngineOptions.MaxParallelism` | work item の同時処理数（`MaxConcurrency`）とは別 |
@@ -130,7 +131,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | 相関 ID | — | 1 つの外部要求から起きた監査イベントと監査記録をまとめる ID。HTTP の TraceId を使う | `correlation_id`、`CorrelationId` | 冪等キー（`X-Idempotency-Key`）とは別。本人の確認には使わない |
 | Read Model | — | UI と `GET /v1/executions*` が返す内容 | 実行の状態は `executions`（実行の記録）、グラフは `execution_graph_snapshots`（投影） | 実行を進める判断にはグラフを使わない |
 | 実行の記録 | — | 実行を進める・再開する・終わらせる判断の根拠になる永続の記録。1 つのトランザクションで書く | `executions` の状態、`execution_waits`、`execution_runtime_checkpoints`、`execution_work_items`、`execution_branches` | 投影とは別。監査イベントとも別 |
-| 投影 | — | 実行の記録や Engine の状態から作る、表示用の写し。遅れることがあり、失っても作り直せる | `execution_graph_snapshots` | 実行の判断に使わない（例外は、開始の work item を取り直したときの「開始済みか」の判定） |
+| 投影 | — | 実行の記録や Engine の状態から作る、表示用の写し。遅れることがあり、失っても作り直せる | `execution_graph_snapshots` | 実行の判断に使わない |
 | 保存の連番（`checkpointSeq`） | — | Engine が、ステップで Checkpoint の中身を作るたびに 1 増やす、実行ごとの番号。Host は保存するときに列へ写し、グラフがどの保存まで反映したかと比べる | Checkpoint の `checkpointSeq`、`execution_runtime_checkpoints.checkpoint_seq`、`execution_graph_snapshots.projected_seq` | 所有の世代（`owner_generation`。所有を獲得するたびに増える）とは別 |
 | 追いつき（投影の） | — | グラフが保存済みの Checkpoint より遅れている実行を 30 秒ごとに見つけて、投影し直すこと | `ExecutionProjectionCatchUpHostedService`、ログ `70411`・`70412` | 所有の回復（lease の切れた実行を別の Worker が引き継ぐこと）とは別。実行は進めない |
 | work item | — | 実行の開始・再開・キャンセルを Worker へ配送する永続のキューの 1 件。lease つきで取り、終わると Complete する | `execution_work_items`、kind は `Start` / `Resume` / `Cancel`（`ExecutionWorkItemKinds`）、`IExecutionWorkQueue` | Command そのものではない（受け付けた Command を非同期に運ぶ入れ物）。監査イベントとも別 |
@@ -174,7 +175,7 @@ State は**定義上**の状態で、名前で識別する。Node は**実行グ
 | 実行の終わり方 | `Cancelled` で終端になる | 終端にならない。別の Worker が、最後に保存した Checkpoint から続ける |
 | 動いている Action | 取り消しを伝え、終わるのを待つ | 取り消しを伝え、後から届いた結果は捨てる |
 
-Checkpoint を一度も保存していない実行は、打ち切ると続きが無いので `Failed` になる（[durability.md](../concepts/durability.md#途中で止まった実行の扱い)）。
+Checkpoint を一度も保存していない実行は、Action をまだ呼んでいないので、打ち切っても最初から始め直せる（[durability.md](../concepts/durability.md#途中で止まった実行の扱い)）。
 
 ### 2 種類の子 Execution
 

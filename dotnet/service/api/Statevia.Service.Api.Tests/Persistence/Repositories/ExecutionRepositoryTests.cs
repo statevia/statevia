@@ -48,7 +48,6 @@ public sealed class ExecutionRepositoryTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             });
             await ctx.SaveChangesAsync();
         }
@@ -96,7 +95,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = t1,
                     UpdatedAt = t1,
                     CancelRequested = false,
-                    RestartLost = false
                 },
                 new ExecutionRow
                 {
@@ -107,7 +105,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = t2,
                     UpdatedAt = t2,
                     CancelRequested = false,
-                    RestartLost = false
                 });
 
             ctx.DisplayIds.Add(new DisplayIdRow
@@ -167,7 +164,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                     UpdatedAt = DateTime.UtcNow,
                     CancelRequested = false,
-                    RestartLost = false
                 },
                 new ExecutionRow
                 {
@@ -178,7 +174,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = new DateTime(2020, 1, 2, 0, 0, 0, DateTimeKind.Utc),
                     UpdatedAt = DateTime.UtcNow,
                     CancelRequested = false,
-                    RestartLost = false
                 });
 
             await ctx.SaveChangesAsync(CancellationToken.None);
@@ -334,7 +329,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = started,
                     UpdatedAt = started,
                     CancelRequested = false,
-                    RestartLost = false
                 },
                 new ExecutionRow
                 {
@@ -345,7 +339,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = started.AddDays(1),
                     UpdatedAt = started.AddDays(1),
                     CancelRequested = false,
-                    RestartLost = false
                 });
             await ctx.SaveChangesAsync(CancellationToken.None);
         }
@@ -463,7 +456,6 @@ public sealed class ExecutionRepositoryTests
             StartedAt = updatedAt,
             UpdatedAt = updatedAt,
             CancelRequested = false,
-            RestartLost = false
         };
 
     /// <summary>子 execution を <c>execution_branches.execution_id</c> に載せる。</summary>
@@ -511,7 +503,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = started,
                     UpdatedAt = started,
                     CancelRequested = false,
-                    RestartLost = false
                 });
             ctx.DisplayIds.Add(new DisplayIdRow
             {
@@ -531,7 +522,6 @@ public sealed class ExecutionRepositoryTests
                     StartedAt = started.AddDays(1),
                     UpdatedAt = started.AddDays(1),
                     CancelRequested = false,
-                    RestartLost = false
                 });
             await ctx.SaveChangesAsync(CancellationToken.None);
         }
@@ -579,7 +569,6 @@ public sealed class ExecutionRepositoryTests
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
             CancelRequested = false,
-            RestartLost = false
         };
         var snapshot = new ExecutionGraphSnapshotRow
         {
@@ -1153,7 +1142,6 @@ public sealed class ExecutionRepositoryTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         if (graphJson is not null)
         {

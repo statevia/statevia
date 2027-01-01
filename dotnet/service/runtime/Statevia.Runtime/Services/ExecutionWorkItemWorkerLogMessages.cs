@@ -174,6 +174,26 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Guid? tenantId);
 
     /// <summary>
+    /// 保存された Checkpoint の形式の版がこの Worker より新しいので、新しい Worker に任せるために work item を戻したことを記録する。
+    /// </summary>
+    /// <remarks>実行は失敗にせず、試行にも数えない。Worker の版が混在している間だけ出る。出続けるときは、新しい版の Worker が動いていない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="exception">版の違いを伝える例外。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70022,
+        Level = LogLevel.Warning,
+        Message = "Released work item because the stored checkpoint needs a newer worker. ExecutionId={executionId} WorkItemId={workItemId} TenantId={tenantId}")]
+    public static partial void WorkItemNeedsNewerWorker(
+        this ILogger logger,
+        Exception exception,
+        Guid workItemId,
+        Guid executionId,
+        Guid? tenantId);
+
+    /// <summary>
     /// ドレイン（停止の合図の後、処理中の work item が待機か終端に達するのを待つこと）を始めたことを記録する。
     /// </summary>
     /// <remarks>処理中の work item が無いときは出さない。</remarks>
@@ -295,7 +315,7 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
     /// 実行の所有を取る前（テナントの解決や所有の獲得）に例外になったので、work item を試行に数えずに戻すことを記録する。
     /// </summary>
     /// <remarks>
-    /// 所有の無い Worker は、実行を Failed にも <c>restartLost</c> にもしない。試行の上限に達していても Complete せずに戻し、
+    /// 所有の無い Worker は、実行を終わらせない。試行の上限に達していても Complete せずに戻し、
     /// DB が直った後の取得で所有を取ってから、開始・再開・Cancel を適用する。
     /// </remarks>
     /// <param name="logger">ロガー。</param>

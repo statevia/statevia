@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.21 |
+| Version | 1.22 |
 | 更新日 | 2026-12-31 |
 | Scope | Core-Engine / Service API / UI |
 | 関連 | [concepts/durability.md](../concepts/durability.md), [api-http.md](api-http.md) |
@@ -21,6 +21,8 @@
 責務の背景は [Concept: 永続化](../concepts/durability.md) を参照。
 
 ---
+
+**Version 1.22（2026-12-31）**: Checkpoint をステップごとに保存するようにした。応答から `restartLost` を外した。
 
 **Version 1.21（2026-12-31）**: 期限を過ぎた冪等キーの記録を、定期的に消すようにした。
 
@@ -122,7 +124,6 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
   "startedAt": "2026-02-28T00:00:00Z",
   "updatedAt": "2026-02-28T00:00:00Z|null",
   "cancelRequested": false,
-  "restartLost": false,
   "waiting": false,
   "graphUpToDate": true
 }
@@ -236,8 +237,8 @@ UI が依存してよいレスポンス形を固定する。実行は `GET /v1/e
 
 ### 投影更新（コマンド同期経路）
 
-- 開始・再開・キャンセルを Engine に適用した後、Worker は実行の状態・待機・Checkpoint を 1 つのトランザクションで書く。`event_store` 追記は、下表の種別に限り、同じトランザクションに載せる。グラフ（`execution_graph_snapshots`）は、コミットの後に投影が書く。graph JSON が未変化なら書かない。
-- **グラフを同じトランザクションで書く例外**: 開始の最初のグラフ（開始の work item を取り直したときに、開始済みかを見分けるため）と、投影の元になる Checkpoint が無い実行の終端（開始前のキャンセル、開始できなかった実行、中断、所有を持たない同期の経路）だけ。
+- Worker は、Engine が 1 ステップ進むたびに、実行の状態・待機・Checkpoint をまとめて保存してから次の Action を呼ぶ。`event_store` 追記は、下表の種別に限り、同じトランザクションに載せる。グラフ（`execution_graph_snapshots`）は、コミットの後に投影が書く。graph JSON が未変化なら書かない。
+- **グラフを同じトランザクションで書く例外**: 開始を受け付けたときの空のグラフと、Engine の終端を通らない終端（開始前のキャンセル、続けられない実行）だけ。
 - 途中失敗時はバッチ全体をロールバックし、再送時のべき等は本節の再送べき等に従う。
 - **Read Model の正本**: `executions` + `execution_graph_snapshots`。UI・SSE の正本は Read API / 投影済み JSON（§5.1）。終端後の GET graph は完了ノードを含む（HTTP 受理直後の空グラフは Worker 投影までの現行ギャップ）。
 - **`execution_waits`**: durable wait は初版 EventWait のみ。実行の記録であり、Checkpoint の待機から作る。グラフからは作らない。実行の状態・Checkpoint と同じトランザクションで書き、終端で消す。

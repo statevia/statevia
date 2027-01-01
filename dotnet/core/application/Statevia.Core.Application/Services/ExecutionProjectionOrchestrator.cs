@@ -102,14 +102,13 @@ internal sealed class ExecutionProjectionOrchestrator(
     }
 
     /// <summary>Engine から作った途中のグラフを書く。より新しいグラフが既にあれば、書かずにログに残す。</summary>
-    /// <remarks>投影の更新のほかは、開始の最初のグラフだけが使う（開始の work item を取り直したときに、開始済みかを見分けるため）。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="graphJson">Engine から作った実行グラフ JSON。</param>
     /// <param name="source">グラフを作る前に控えた出どころ（<see cref="GetGraphSourceOrNull"/>）。所有を持たない経路は null。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>書き込みが終わると完了するタスク。</returns>
-    public async Task WriteEngineGraphAsync(
+    private async Task WriteEngineGraphAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string graphJson,

@@ -20,13 +20,15 @@ namespace Statevia.Core.Application.Contracts.Services;
 /// <param name="PublishingExecutionId">
 /// Builtin <c>event.publish</c> の Resume を処理するときの、発行した実行。EventPublished のペイロードに残す。それ以外は null。
 /// </param>
+/// <param name="WorkItemId">Worker が処理している work item の ID。取り直した再開を二度適用しないために使う。Worker 以外では null。</param>
 public sealed record CommandRequestContext(
     string Method,
     string Path,
     Guid? ParentExecutionId = null,
     Guid? ScheduleId = null,
     AuditOrigin? AuditOrigin = null,
-    Guid? PublishingExecutionId = null);
+    Guid? PublishingExecutionId = null,
+    Guid? WorkItemId = null);
 
 /// <summary>POST /v1/executions のリクエスト本文。</summary>
 public class StartExecutionRequest : IValidatableObject
@@ -107,10 +109,6 @@ public class ExecutionResponse
     /// <summary>キャンセル要求フラグ。</summary>
     [JsonPropertyName("cancelRequested")]
     public bool CancelRequested { get; set; }
-
-    /// <summary>再起動喪失フラグ。</summary>
-    [JsonPropertyName("restartLost")]
-    public bool RestartLost { get; set; }
 
     /// <summary>待機中か。実行ステータスの値ではない。</summary>
     /// <remarks>
@@ -201,9 +199,6 @@ public sealed class ExecutionViewDto
 
     /// <summary>キャンセル要求が出ているか。</summary>
     public bool CancelRequested { get; init; }
-
-    /// <summary>再起動でランタイム状態が失われた疑いがあるか。</summary>
-    public bool RestartLost { get; init; }
 
     /// <summary>実行ノードの一覧。</summary>
     public IReadOnlyList<ExecutionViewNodeDto> Nodes { get; init; } = Array.Empty<ExecutionViewNodeDto>();

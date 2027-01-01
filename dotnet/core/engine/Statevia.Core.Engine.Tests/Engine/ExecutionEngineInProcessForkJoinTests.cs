@@ -327,7 +327,7 @@ public sealed class ExecutionEngineInProcessForkJoinTests
         var checkpointJson = JsonSerializer.Serialize(checkpoint, JsonOptions);
 
         // Assert
-        Assert.Contains("deep-leaf", branchScopesJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("deep-leaf", branchScopesJson, StringComparison.Ordinal);
         Assert.Contains("deep-leaf", checkpointJson, StringComparison.Ordinal);
     }
 
@@ -417,7 +417,7 @@ public sealed class ExecutionEngineInProcessForkJoinTests
 
     /// <summary>
     /// Hosted を同じプロセスで再現する。親の Fork で子を別 Engine で開始し（子は Join に入ると子として完了する）、
-    /// 子の完了順に、子の終端 output と書いた値（<see cref="WorkflowExecutionContext.ExportBranchWrites(CheckpointContextData)"/>）で物理 Join する。
+    /// 子の完了順に、子の終端 output と書いた値（<see cref="WorkflowExecutionContext.ExportBranchWrites(CheckpointContextData, CheckpointGraphData?)"/>）で物理 Join する。
     /// </summary>
     private static async Task RunHostedAsync(CompiledWorkflowDefinition definition)
     {
@@ -453,7 +453,7 @@ public sealed class ExecutionEngineInProcessForkJoinTests
             parentId,
             "Join1",
             completed.ToDictionary(done => done.Head, done => (object?)done.Checkpoint.Context.WorkflowOutput),
-            completed.Select(done => WorkflowExecutionContext.ExportBranchWrites(done.Checkpoint.Context)).ToList());
+            completed.Select(done => WorkflowExecutionContext.ExportBranchWrites(done.Checkpoint.Context, done.Checkpoint.Graph)).ToList());
         await WaitUntilAsync(() => parent.GetSnapshot(parentId) is { IsCompleted: true });
     }
 

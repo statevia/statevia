@@ -230,7 +230,6 @@ public sealed class ExecutionWorkQueueClaimTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         await seed.SaveChangesAsync();
     }

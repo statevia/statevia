@@ -79,6 +79,28 @@ public interface IExecutionEngine
     /// <exception cref="InvalidOperationException">実行が載っていないとき。</exception>
     Task ParkAsync(string executionId, CancellationToken cancellationToken = default);
 
+    /// <summary>呼び出し中の Action と、反映・保存の途中のステップが、すべて終わるのを待つ。新しい Action を呼ぶのは止めない。</summary>
+    /// <remarks>取り消しに応じない Action があると終わらないので、期限は <paramref name="cancellationToken"/> で受ける。</remarks>
+    /// <param name="executionId">実行インスタンス ID。載っていなければ待たない。</param>
+    /// <param name="cancellationToken">待つ期限。</param>
+    /// <returns>すべて終わったら完了するタスク。</returns>
+    Task WaitForIdleAsync(string executionId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 実行が、外からの働きかけ無しには進まなくなるのを待つ。Host が、載せた実行を記録して手放す時機を知るために使う。
+    /// </summary>
+    /// <remarks>
+    /// <para>待ちが解けるのは次のどれか。待ち始めより先に起きていれば、すぐ戻る。</para>
+    /// <para>1. 載っていない、打ち切った、Unload した。2. 終端に着き、反映したステップの受け渡しが終わった（取り消しに応じない Action は待たない）。
+    /// 3. 呼び出し中の Action・途中のステップ・処理中の通知（待機と Fork の展開のハンドラ）がどれも無い（待機・合流待ち）。</para>
+    /// <para>戻った後に、ほかの処理が再開や Cancel を渡すと、また進みうる。状態は呼び出し側が読み直す。</para>
+    /// <para>Checkpoint の渡し先と通知のハンドラの中で完了を待ってはならない。</para>
+    /// </remarks>
+    /// <param name="executionId">実行インスタンス ID。</param>
+    /// <param name="cancellationToken">待ちの取り消し。</param>
+    /// <returns>進むものが無くなったら完了するタスク。</returns>
+    Task WaitForSettledAsync(string executionId, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Host の都合で実行を打ち切る。呼び出し中の Action へ取り消しを伝え、以後の Fact は捨てる。
     /// </summary>

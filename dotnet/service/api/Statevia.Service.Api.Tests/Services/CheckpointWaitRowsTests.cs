@@ -84,7 +84,6 @@ public sealed class CheckpointWaitRowsTests
             DefinitionName = "def",
             ActiveStates = [],
             StateAttempts = new Dictionary<string, int>(),
-            StateOutputs = new Dictionary<string, System.Text.Json.JsonElement?>(),
             AppliedPublishClientEventIds = [],
             AppliedCancelClientEventIds = [],
             Context = new CheckpointContextData { States = new Dictionary<string, System.Text.Json.JsonElement?>() },

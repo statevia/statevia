@@ -250,7 +250,6 @@ public sealed class ExecutionWorkQueueUnitOfWorkTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         await seed.SaveChangesAsync();
     }

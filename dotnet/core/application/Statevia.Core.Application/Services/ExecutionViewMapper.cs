@@ -31,7 +31,6 @@ internal static class ExecutionViewMapper
             StartedAt = execution.StartedAt,
             UpdatedAt = execution.UpdatedAt,
             CancelRequested = execution.CancelRequested,
-            RestartLost = execution.RestartLost,
             Nodes = MapNodes(graphJson)
         };
     }

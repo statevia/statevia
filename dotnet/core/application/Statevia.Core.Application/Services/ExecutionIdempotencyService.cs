@@ -189,7 +189,7 @@ internal sealed class ExecutionIdempotencyService(
                 await executor.ExecuteReadCommittedAsync(
                     async (uow, innerCt) =>
                     {
-                        await eventDeliveryDedup.AddReceivedAsync(uow, row, innerCt).ConfigureAwait(false);
+                        await eventDeliveryDedup.AddAsync(uow, row, innerCt).ConfigureAwait(false);
                     },
                     cancellationToken).ConfigureAwait(false);
                 attemptStopwatch.Stop();

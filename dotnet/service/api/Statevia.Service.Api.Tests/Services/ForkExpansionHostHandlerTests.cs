@@ -187,7 +187,6 @@ public sealed class ForkExpansionHostHandlerTests
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
             CancelRequested = false,
-            RestartLost = false,
             SecuritySnapshotJson = """{"securityModelVersion":1}"""
         };
 
@@ -224,6 +223,11 @@ public sealed class ForkExpansionHostHandlerTests
             throw new NotImplementedException();
 
         public Task<T> ExecuteReadCommittedAsync<T>(
+            Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
+            CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<T> ExecuteSingleStatementAsync<T>(
             Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
             CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
@@ -295,9 +299,6 @@ public sealed class ForkExpansionHostHandlerTests
             string status,
             string graphJson,
             CancellationToken ct) =>
-            throw new NotImplementedException();
-
-        public Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
             throw new NotImplementedException();
 
         public Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
@@ -450,9 +451,6 @@ public sealed class ForkExpansionHostHandlerTests
             CancellationToken ct) =>
             Task.FromResult(new ForkJoinEvaluation(ForkJoinEvaluationKind.Waiting, "Join1"));
 
-        public Task<bool> HasPendingPhysicalJoinBranchesAsync(Guid parentExecutionId, CancellationToken ct) =>
-            Task.FromResult(false);
-
         public Task CascadeCancelToRunningChildrenAsync(Guid parentExecutionId, CancellationToken ct) =>
             Task.CompletedTask;
 
@@ -495,7 +493,9 @@ public sealed class ForkExpansionHostHandlerTests
         public Task<ExecutionResponse> StartAsync(
             StartExecutionRequest request, string? idempotencyKey, CommandRequestContext requestContext, CancellationToken ct) =>
             throw new NotImplementedException();
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) =>
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) =>
             throw new NotImplementedException();
         public Task<PagedResult<ExecutionResponse>> ListPagedAsync(ExecutionListPageQuery query, CancellationToken ct) =>
             throw new NotImplementedException();

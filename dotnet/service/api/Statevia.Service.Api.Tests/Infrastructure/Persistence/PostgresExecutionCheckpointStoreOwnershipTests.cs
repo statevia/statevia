@@ -7,7 +7,7 @@ namespace Statevia.Service.Api.Tests.Infrastructure.Persistence;
 /// <summary>
 /// 実行チェックポイント文書ストアの所有の操作（獲得・ロック・lease の延長・世代つき保存・解除）が、
 /// 世代と所有の条件を満たすときだけ 1 件を更新し、満たさないときは何も変えないことの検証。
-/// あわせて、保存の連番（<c>checkpoint_seq</c>）が中身の保存でだけ 1 増え、所有の操作では変わらないことを確かめる。
+/// あわせて、保存の連番（<c>checkpoint_seq</c>）が中身の保存でだけ Engine の連番に変わり、所有の操作では変わらないことを確かめる。
 /// </summary>
 /// <remarks>
 /// SQLite で動かす。文書の初回作成（<c>INSERT … ON CONFLICT DO NOTHING</c>）は、Guid のパラメーターの書き方が
@@ -199,14 +199,14 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         var store = new PostgresExecutionCheckpointStore();
         var leaseUntil = DateTime.UtcNow.AddMinutes(10);
         var upsert = new ExecutionCheckpointRuntimeUpsert(
-            executionId, OwnerGeneration: 2, """{"v":2}""", SchemaVersion: 3, DateTime.UtcNow, leaseUntil);
+            executionId, OwnerGeneration: 2, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 3, DateTime.UtcNow, leaseUntil);
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
         // Act
         var saved = await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
 
         // Assert
-        Assert.True(saved);
+        Assert.Equal(ExecutionCheckpointSaveResult.Saved, saved);
         var document = await ReadCheckpointAsync(db, executionId);
         Assert.Equal("""{"v":2}""", document.CheckpointJson);
         Assert.Equal(3, document.SchemaVersion);
@@ -224,14 +224,14 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         await SeedCheckpointAsync(db, executionId, WorkerId, leaseUntil, ownerGeneration: 2);
         var store = new PostgresExecutionCheckpointStore();
         var upsert = new ExecutionCheckpointRuntimeUpsert(
-            executionId, OwnerGeneration: 2, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
+            executionId, OwnerGeneration: 2, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
         // Act
         var saved = await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
 
         // Assert
-        Assert.True(saved);
+        Assert.Equal(ExecutionCheckpointSaveResult.Saved, saved);
         var document = await ReadCheckpointAsync(db, executionId);
         Assert.Equal(leaseUntil, document.LeaseUntil);
     }
@@ -246,14 +246,14 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         await SeedCheckpointAsync(db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2);
         var store = new PostgresExecutionCheckpointStore();
         var upsert = new ExecutionCheckpointRuntimeUpsert(
-            executionId, OwnerGeneration: 1, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
+            executionId, OwnerGeneration: 1, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
         // Act
         var saved = await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
 
         // Assert
-        Assert.False(saved);
+        Assert.Equal(ExecutionCheckpointSaveResult.OwnershipLost, saved);
         var document = await ReadCheckpointAsync(db, executionId);
         Assert.Equal("{}", document.CheckpointJson);
     }
@@ -416,9 +416,9 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(3, document.OwnerGeneration);
     }
 
-    /// <summary>世代が一致して中身を保存したときは、保存の連番が 1 増える。</summary>
+    /// <summary>世代が一致して新しい断面を保存したときは、Engine の連番がそのまま入る。</summary>
     [Fact]
-    public async Task TryUpsertRuntimeWithGenerationAsync_WhenGenerationMatches_IncrementsCheckpointSeq()
+    public async Task TryUpsertRuntimeWithGenerationAsync_WhenGenerationMatches_StoresEngineCheckpointSeq()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -427,7 +427,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
         var store = new PostgresExecutionCheckpointStore();
         var upsert = new ExecutionCheckpointRuntimeUpsert(
-            executionId, OwnerGeneration: 2, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
+            executionId, OwnerGeneration: 2, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
         // Act
@@ -449,7 +449,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
         var store = new PostgresExecutionCheckpointStore();
         var upsert = new ExecutionCheckpointRuntimeUpsert(
-            executionId, OwnerGeneration: 1, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
+            executionId, OwnerGeneration: 1, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
         // Act
@@ -460,62 +460,84 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(4, document.CheckpointSeq);
     }
 
-    /// <summary>所有を持たない経路の保存でも、行があれば中身を書き、保存の連番が 1 増える。所有の列は変わらない。</summary>
-    [Fact]
-    public async Task UpsertAsync_WhenDocumentExists_SavesCheckpointAndIncrementsCheckpointSeq()
+    /// <summary>所有は持っているが、同じか新しい連番の断面が保存済みなら、書かずに「保存済み」を返す。</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    public async Task TryUpsertRuntimeWithGenerationAsync_WhenSeqNotNewer_ReturnsAlreadySavedAndKeepsCheckpoint(long storedSeq)
     {
         // Arrange
         using var db = new SqliteTestDatabase();
         var executionId = Guid.NewGuid();
-        await SeedCheckpointAsync(db, executionId, ownerWorkerId: null, leaseUntil: null, ownerGeneration: 3, checkpointSeq: 7);
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: storedSeq);
         var store = new PostgresExecutionCheckpointStore();
-        var document = new ExecutionCheckpointDocument
-        {
-            ExecutionId = executionId,
-            CheckpointJson = """{"v":2}""",
-            SchemaVersion = 2,
-            UpdatedAt = DateTime.UtcNow
-        };
+        var upsert = new ExecutionCheckpointRuntimeUpsert(
+            executionId, OwnerGeneration: 2, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow);
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
         // Act
-        await store.UpsertAsync(uow, document, CancellationToken.None);
-        await uow.SaveChangesAsync(CancellationToken.None);
+        var saved = await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
 
         // Assert
-        var saved = await ReadCheckpointAsync(db, executionId);
-        Assert.Equal("""{"v":2}""", saved.CheckpointJson);
-        Assert.Equal(2, saved.SchemaVersion);
-        Assert.Equal(8, saved.CheckpointSeq);
-        Assert.Equal(3, saved.OwnerGeneration);
+        Assert.Equal(ExecutionCheckpointSaveResult.AlreadySaved, saved);
+        var document = await ReadCheckpointAsync(db, executionId);
+        Assert.Equal("{}", document.CheckpointJson);
+        Assert.Equal(storedSeq, document.CheckpointSeq);
     }
 
-    /// <summary>行が無いときの保存は、保存の連番 1 の行を作る。</summary>
-    [Fact]
-    public async Task UpsertAsync_WhenDocumentMissing_InsertsWithCheckpointSeqOne()
+    /// <summary>復元の連続回数は、所有の世代が一致するときだけ 1 増える。</summary>
+    /// <param name="ownerGeneration">数えるときに渡す世代（保存済みは 2）。</param>
+    /// <param name="expected">返す回数。世代が合わなければ null。</param>
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(1, null)]
+    public async Task TryCountRestoreAsync_CountsOnlyWithCurrentGeneration(long ownerGeneration, int? expected)
     {
         // Arrange
         using var db = new SqliteTestDatabase();
         var executionId = Guid.NewGuid();
-        await SeedExecutionAsync(db, executionId);
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
         var store = new PostgresExecutionCheckpointStore();
-        var document = new ExecutionCheckpointDocument
-        {
-            ExecutionId = executionId,
-            CheckpointJson = """{"v":1}""",
-            SchemaVersion = 1,
-            UpdatedAt = DateTime.UtcNow
-        };
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+        await store.TryCountRestoreAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
 
         // Act
-        await store.UpsertAsync(uow, document, CancellationToken.None);
-        await uow.SaveChangesAsync(CancellationToken.None);
+        var count = await store.TryCountRestoreAsync(uow, executionId, ownerGeneration, CancellationToken.None);
 
         // Assert
-        var saved = await ReadCheckpointAsync(db, executionId);
-        Assert.Equal("""{"v":1}""", saved.CheckpointJson);
-        Assert.Equal(1, saved.CheckpointSeq);
+        Assert.Equal(expected, count);
+        Assert.Equal(expected ?? 1, (await ReadCheckpointAsync(db, executionId)).RestoreCount);
+    }
+
+    /// <summary>復元の連続回数は、進んだ断面の保存だけが 0 に戻す。</summary>
+    /// <param name="resets">進んだ断面か。</param>
+    /// <param name="expected">保存した後の回数。</param>
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task TryUpsertRuntimeWithGenerationAsync_ResetsRestoreCountOnlyOnProgress(bool resets, int expected)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var executionId = Guid.NewGuid();
+        await SeedCheckpointAsync(
+            db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
+        var store = new PostgresExecutionCheckpointStore();
+        await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
+        await store.TryCountRestoreAsync(uow, executionId, ownerGeneration: 2, CancellationToken.None);
+        var upsert = new ExecutionCheckpointRuntimeUpsert(
+            executionId, OwnerGeneration: 2, CheckpointSeq: 5, """{"v":2}""", SchemaVersion: 1, DateTime.UtcNow)
+        {
+            ResetsRestoreCount = resets
+        };
+
+        // Act
+        await store.TryUpsertRuntimeWithGenerationAsync(uow, upsert, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, (await ReadCheckpointAsync(db, executionId)).RestoreCount);
     }
 
     /// <summary>所有の獲得は世代を上げるが、保存の連番は変えない。</summary>
@@ -639,7 +661,6 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         await seed.SaveChangesAsync();
     }

@@ -15,11 +15,8 @@ namespace Statevia.Core.Application.Services;
 /// <c>Resume</c>（<c>mode=event</c>）の work item を積んで戻る（Engine を載せない）。Engine で待機を解消する「適用」は、Worker がその work item を取って行う。
 /// 受け付けで照合できなければ、今と同じ 422 を返す。Service API が止まっても、適用の後の実行は Worker が所有つきで動かすので引き継がれる。</para>
 /// <para>物理子終端 <c>child.completed</c> の Join 再評価は <see cref="ExecutionForkJoinCoordinator"/> へ委譲する。</para>
-/// <para>実行の記録は <see cref="ExecutionProgressRecorder"/> が書く。グラフは書かず、コミットの後に投影を積む。</para>
-/// <para>Worker の再開は、Engine に適用した後の記録（Engine の待ち・再開の記録・投影の予約）を、呼び出し元のキャンセルではなく
-/// <see cref="AppliedMutationPersistTimeout"/> の上限で打ち切る。ローカルの Cancel の割り込み・ドレイン・heartbeat の喪失で記録が打ち切られると、
-/// Engine は再開済みなのに監査イベント（<c>EventPublished</c>）と配送の <c>APPLIED</c> が残らず、取り直した work item は待機がもう無いので記録しないまま終わるため。
-/// 割り込みは記録の後に効く。所有を失っていれば、記録のトランザクションの中の確かめが失敗して書かない。</para>
+/// <para>Worker の再開は、内容を所有に控えてから Engine に適用するだけで、実行の記録は書かない。監査イベント（<c>EventPublished</c>）と適用済みの記録は、
+/// 待機を閉じたステップの保存と同じトランザクションで <see cref="ExecutionResumeRecorder"/> が書く。そのため、適用の後に呼び出し元が取り消しても記録は失われない。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="displayIds">表示 ID 解決。</param>
@@ -29,15 +26,13 @@ namespace Statevia.Core.Application.Services;
 /// <param name="authorization">横断認可。</param>
 /// <param name="tenantContext">テナント文脈。</param>
 /// <param name="dedup">command_dedup。</param>
-/// <param name="eventStore">event_store。</param>
-/// <param name="eventDeliveryDedup">event_delivery_dedup。</param>
 /// <param name="executor">トランザクション実行。</param>
-/// <param name="mutationPersistence">Serializable 永続化。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="idempotency">冪等サービス。</param>
 /// <param name="projection">投影オーケストレータ。</param>
 /// <param name="engineSession">Engine Load / hydrate。</param>
-/// <param name="progressRecorder">再開を適用した後の実行の記録。</param>
+/// <param name="ownership">適用中の再開を控える所有のトラッカー。</param>
+/// <param name="resumeRecorder">再開を適用した記録の確かめ。</param>
 /// <param name="forkJoin">親 Physical Join 再評価。</param>
 /// <param name="auditContext">EventPublished に残す Actor と相関 ID の決定。</param>
 /// <param name="forkChildCoordinator">Fork 子 Wait 配送（任意）。</param>
@@ -55,15 +50,13 @@ internal sealed class ExecutionWaitEventService(
     ExecutionAuthorizationGuard authorization,
     ITenantContextAccessor tenantContext,
     ICommandDedupRepository dedup,
-    IEventStoreRepository eventStore,
-    IEventDeliveryDedupRepository eventDeliveryDedup,
     ICoreTransactionExecutor executor,
-    IExecutionMutationPersistence mutationPersistence,
     ILogger<ExecutionWaitEventService> logger,
     ExecutionIdempotencyService idempotency,
     ExecutionProjectionOrchestrator projection,
     ExecutionEngineSession engineSession,
-    ExecutionProgressRecorder progressRecorder,
+    ExecutionOwnershipTracker ownership,
+    ExecutionResumeRecorder resumeRecorder,
     ExecutionForkJoinCoordinator forkJoin,
     IAuditContext auditContext,
     IForkChildExecutionCoordinator? forkChildCoordinator = null,
@@ -71,16 +64,6 @@ internal sealed class ExecutionWaitEventService(
 {
     /// <summary>HTTP 204 No Content。</summary>
     private const int HttpStatus204NoContent = 204;
-
-    /// <summary>
-    /// Engine に再開を適用した後の記録を、呼び出し元のキャンセルに替えて打ち切る上限。10 秒。
-    /// </summary>
-    /// <remarks>
-    /// <para>記録は通常 100 ミリ秒未満で、直列化の再試行が重なっても数百ミリ秒である。Engine の待ち 2 つは各 2 秒で打ち切る。</para>
-    /// <para>Worker の後片付けの上限（10 秒）と同じにする。ドレインの上限時間で打ち切るときも、ホストの停止の猶予（ドレインの上限時間 + 50 秒。HostShutdownMarginOverDrain）に収めるため。
-    /// 直列化の再試行の総待ち（<c>EventDelivery:Retry:MaxTotalBackoffMs</c>、既定 8 秒）が重なって上限を過ぎたら、配送を <c>FAILED</c> にし、<see cref="TimeoutException"/> にする。呼び出し元が取り消していないので割り込みではなく失敗として返し、Worker は試行に数えて Release する（取り消しの例外のままだと lease の喪失と取り違える）。</para>
-    /// </remarks>
-    internal static readonly TimeSpan AppliedMutationPersistTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Worker が Engine 操作に付ける要求の文脈のメソッド名（<c>ExecutionWorkItemWorkerHostedService</c> と同じ）。</summary>
     private const string WorkerCommandMethod = "WORKER";
@@ -239,7 +222,8 @@ internal sealed class ExecutionWaitEventService(
         var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
         // 親 ID へ届いた分岐 Wait は子 execution へ振り替える（分岐 Wait の配送先は子 execution）。
-        if (await TryRedirectResumeToChildWaitAsync(
+        // 受け付けで振り替えるので、work item は最初から待機を持つ実行の ID で積まれる。Worker は所有していない実行へは振り替えない。
+        if (IsHttpRequest(requestContext) && await TryRedirectResumeToChildWaitAsync(
                 uuid.Value,
                 nodeId,
                 eventName,
@@ -275,83 +259,77 @@ internal sealed class ExecutionWaitEventService(
         if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
 
-        // 受け付けてから適用するまでに待機が解消されることがある（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。
-        // 照合が外れたら、配送の判定も EventPublished も残さずに終える（例外にすると再試行され、上限まで Worker の枠をふさぐ）。
-        // 照合は、checkpoint から載せた Engine の待機（止まった後に再開し直す起点）で行う。待機の行は適用した時点で消えるが、
-        // Action の途中で Worker が止まると checkpoint は待機の位置のままなので、取り直した同じ work item で待機から再開し直す必要がある。
-        // 物理子終端の予約イベントは待機を持たないので照合しない。
-        if (!string.Equals(eventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal)
-            && !await IsResumeWaitStillActiveAsync(execution, tenantId, nodeId, eventName, ct).ConfigureAwait(false))
-        {
-            return;
-        }
-
-        var clientEventId = ClientEventIdResolver.FromIdempotencyKey(idempotencyKey, idGenerator);
-
-        if (await idempotency.TryBeginEventDeliveryOrAbortIfAlreadyAppliedAsync(uuid.Value, clientEventId, ct).ConfigureAwait(false))
-            return;
-
-        // 物理子終端の予約イベントは Wait Resume ではなく Join 再評価へ振る。
+        // 物理子終端の予約イベントは待機を持たないので、Join の再評価へ振る。二重の適用は合流済みかで防ぐ。
         if (string.Equals(eventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal))
         {
             await forkJoin.HandleChildCompletedResumeAsync(uuid.Value, execution, nodeId, ct).ConfigureAwait(false);
             return;
         }
 
-        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(uuid.Value, execution, ct).ConfigureAwait(false);
+        await ApplyResumeAsync(execution, nodeId, eventName, auditOrigin, requestContext, ct).ConfigureAwait(false);
+    }
 
-        // Resume 正本: nodeId + eventName。wait 行は nodeId で先行削除する。
-        // 許可外イベント・非アクティブ Wait などは 422。
-        var engineId = uuid.Value.ToString();
-        // ここまでに届いた取り消しは、Engine に適用せずに打ち切る。適用した後は下の上限つきのトークンで記録する。
+    /// <summary>Worker の文脈で、再開を Engine に適用する。適用の記録は、待機を閉じたステップの保存が書く。</summary>
+    /// <remarks>
+    /// <para>取り直した work item が適用済みなら、再開を適用せずに、保存済みの Checkpoint から続きだけを進める。</para>
+    /// <para>適用の記録が無く、待機が閉じているなら、別の再開が先に解いたもの（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。
+    /// 監査イベントを足さずに終える。例外にすると再試行され、上限まで Worker の枠をふさぐ。</para>
+    /// </remarks>
+    /// <exception cref="ExecutionOwnershipLostException">この Worker が所有を持っていないとき。適用しても保存できないので、適用しない。</exception>
+    private async Task ApplyResumeAsync(
+        ExecutionRow execution,
+        string nodeId,
+        string eventName,
+        AuditOrigin auditOrigin,
+        CommandRequestContext requestContext,
+        CancellationToken ct)
+    {
+        var executionId = execution.ExecutionId;
+        var tenantId = execution.TenantId;
+        var workItemId = requestContext.WorkItemId
+            ?? throw new ArgumentException("Applying a resume requires the work item ID.", nameof(requestContext));
+
+        // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
+        var payload = requestContext.PublishingExecutionId is { } publishingExecutionId
+            ? JsonSerializer.Serialize(
+                new { tenantId, name = eventName, nodeId, publishingExecutionId },
+                JsonSerializerProfiles.CamelCase)
+            : JsonSerializer.Serialize(
+                new { tenantId, name = eventName, nodeId },
+                JsonSerializerProfiles.CamelCase);
+        var resume = new PendingResume(
+            ClientEventIdResolver.FromResumeWorkItem(workItemId),
+            tenantId,
+            nodeId,
+            payload,
+            auditOrigin);
+        if (await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => resumeRecorder.IsAppliedAsync(uow, executionId, resume, innerCt),
+                ct).ConfigureAwait(false))
+        {
+            logger.ResumeAlreadyApplied(executionId, tenantId, nodeId);
+            await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await IsResumeWaitStillActiveAsync(execution, tenantId, nodeId, eventName, ct).ConfigureAwait(false))
+            return;
+
         ct.ThrowIfCancellationRequested();
-        // 再開した後に次の待機へ着くと所有を手放すので、グラフの出どころは再開の前に控える。
-        var graphSource = projection.GetGraphSourceOrNull(uuid.Value);
+        if (!ownership.SetPendingResume(executionId, resume))
+        {
+            throw new ExecutionOwnershipLostException(
+                $"The resume of execution '{executionId:D}' was not applied because this worker does not own the execution.");
+        }
+
+        // 許可外イベント・非アクティブ Wait などは 422。
+        var engineId = executionId.ToString();
         InvokeEngineWaitMutation(() => engine.ResumeWaitNode(engineId, nodeId, eventName));
 
-        // Engine に適用した後の記録は、ローカルの Cancel の割り込みやドレインで打ち切らない（打ち切ると Engine と監査イベントが食い違ったまま戻らない）。
-        using var appliedCts = new CancellationTokenSource(AppliedMutationPersistTimeout);
-        var appliedToken = appliedCts.Token;
-        try
-        {
-            // Resume のグラフ完了は非同期継続のため、投影取得前に Wait 完了を待つ。
-            await WaitForEngineWaitNodeCompletedAsync(engineId, nodeId, appliedToken).ConfigureAwait(false);
-            // 続けて後続 Task が落ち着くまで待つ（Wait 完了直後の RUNNING 中間像の永続化を避ける）。
-            await WaitForEngineQuiescedAfterWaitAsync(engineId, appliedToken).ConfigureAwait(false);
-
-            // event.publish で解けた待機だけ、発行した実行をペイロードに足す（Actor は system なので、ここで辿れるようにする）。
-            var publishedPayload = requestContext.PublishingExecutionId is { } publishingExecutionId
-                ? JsonSerializer.Serialize(
-                    new { tenantId, name = eventName, nodeId, publishingExecutionId },
-                    JsonSerializerProfiles.CamelCase)
-                : JsonSerializer.Serialize(
-                    new { tenantId, name = eventName, nodeId },
-                    JsonSerializerProfiles.CamelCase);
-
-            await PersistWaitResumeSideEffectsAsync(
-                    new WaitResumePersistRequest(
-                        tenantId,
-                        uuid.Value,
-                        nodeId,
-                        clientEventId,
-                        dedupKey,
-                        graphSource,
-                        publishedPayload,
-                        auditOrigin),
-                    appliedToken)
-                .ConfigureAwait(false);
-
-            // グラフは記録と一緒に書かないので、コミットの後に投影を積む。
-            await projection.EnqueueAsync(uuid.Value, appliedToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException exception) when (!ct.IsCancellationRequested)
-        {
-            // 呼び出し元は取り消していない（上限の超過など）ので、割り込みではなく失敗として返す（Worker は試行に数えて Release する）。
-            // OperationCanceledException のままだと、Worker は lease の喪失と取り違え、所有も work item も手放さない。
-            throw new TimeoutException(
-                $"Recording the applied resume of execution '{uuid.Value:D}' was cancelled without the caller's cancellation (limit {AppliedMutationPersistTimeout.TotalSeconds:0} seconds).",
-                exception);
-        }
+        // 投影は Engine の今のグラフを写すので、待機の完了と後続が落ち着くのを待ってから積む（途中の像を写さないため）。
+        await WaitForEngineWaitNodeCompletedAsync(engineId, nodeId, ct).ConfigureAwait(false);
+        await WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
+        await projection.EnqueueAsync(executionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>Worker 以外（HTTP）からの要求か。HTTP の要求は受け付けだけを行い、適用は Worker に任せる。</summary>
@@ -366,7 +344,7 @@ internal sealed class ExecutionWaitEventService(
     /// <paramref name="nodeId"/> が null のときはイベント送信の互換の条件で照合し、照合した待機のノード ID と許可イベントの表記を積む。</para>
     /// <para>冪等キーの記録（<c>command_dedup</c>）と work item の追加は 1 つのトランザクションで書く。冪等キーは work item に写さない:
     /// 写すと、Action の途中で Worker が止まった後に取り直した同じ work item を「適用済み」として終えてしまい、checkpoint の待機から再開し直せない。
-    /// 二重の適用は、Worker が適用の直前に checkpoint から載せた実行グラフで待機を照合して防ぐ。受け付けた Actor と相関 ID は work item の列に写し、Worker が <c>EventPublished</c> に残す。</para>
+    /// 二重の適用は、Worker が work item ごとの適用済みの記録と、適用の直前に checkpoint から載せた実行グラフの待機の照合で防ぐ。受け付けた Actor と相関 ID は work item の列に写し、Worker が <c>EventPublished</c> に残す。</para>
     /// </remarks>
     /// <param name="execution">認可と振り替えを済ませた実行行（終端でない）。</param>
     /// <param name="nodeId">再開する待機のノード ID。イベント送信では null。</param>
@@ -468,86 +446,6 @@ internal sealed class ExecutionWaitEventService(
             execution.TenantId,
             accepted.NodeId ?? string.Empty,
             accepted.EventName ?? string.Empty);
-    }
-
-    /// <summary>再開を適用した後の記録の入力。</summary>
-    private readonly record struct WaitResumePersistRequest(
-        Guid TenantId,
-        Guid ExecutionId,
-        string NodeId,
-        Guid ClientEventId,
-        CommandDedupKey? DedupKey,
-        ExecutionGraphSource? GraphSource,
-        string PublishedPayload,
-        AuditOrigin AuditOrigin);
-
-    /// <summary>再開を適用した後の実行の記録・event_store・dedup を同一 tx で永続化する。</summary>
-    private async Task PersistWaitResumeSideEffectsAsync(
-        WaitResumePersistRequest request,
-        CancellationToken ct)
-    {
-        // 断面を取ってからコミットするまでに、待機の保存に追い越されないようにする。
-        using var saveGate = await ExecutionCheckpointService.EnterSaveGateAsync(request.ExecutionId, ct).ConfigureAwait(false);
-        await mutationPersistence.ExecuteSerializableWithRetryAsync(
-            request.TenantId,
-            request.ExecutionId,
-            request.ClientEventId,
-            async (uow, ctInner) =>
-            {
-                // 再試行のたびに Engine の今の断面から書く。既に終端なら待機と checkpoint には触れず、適用済みの再開の監査と冪等の記録だけを残す。
-                var result = await progressRecorder
-                    .RecordFromEngineAsync(uow, request.ExecutionId, request.GraphSource, request.NodeId, ctInner)
-                    .ConfigureAwait(false);
-                // 次の待機か Fork に着いた側が、先に保存して Engine を降ろしていた。その保存を正とし、状態は書き直さない。
-                if (result is ExecutionProgressResult.NotLoaded)
-                {
-                    await progressRecorder.EnsureResumeSavedAsync(uow, request.ExecutionId, request.NodeId, ctInner)
-                        .ConfigureAwait(false);
-                }
-
-                await eventStore
-                    .AppendAsync(
-                        uow,
-                        request.ExecutionId,
-                        EventStoreEventType.EventPublished,
-                        request.PublishedPayload,
-                        request.AuditOrigin,
-                        ctInner)
-                    .ConfigureAwait(false);
-
-                if (request.DedupKey is { } saveKey)
-                {
-                    var now = DateTime.UtcNow;
-                    await dedup.SaveAsync(
-                        uow,
-                        new CommandDedupRow
-                        {
-                            DedupKey = saveKey.DedupKey,
-                            Endpoint = saveKey.Endpoint,
-                            IdempotencyKey = saveKey.IdempotencyKey,
-                            RequestHash = null,
-                            StatusCode = HttpStatus204NoContent,
-                            ResponseBody = null,
-                            CreatedAt = now,
-                            ExpiresAt = now.Add(CommandDedupRetention.Duration)
-                        },
-                        ctInner).ConfigureAwait(false);
-                }
-
-                var nowUtc = DateTime.UtcNow;
-                await eventDeliveryDedup.TryUpdateStatusAsync(
-                    uow,
-                    request.TenantId,
-                    request.ExecutionId,
-                    request.ClientEventId,
-                    new EventDeliveryDedupStatusUpdate(
-                        EventDeliveryDedupStatuses.Applied,
-                        nowUtc,
-                        AppliedAt: nowUtc,
-                        ErrorCode: null),
-                    ctInner).ConfigureAwait(false);
-            },
-            ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -658,8 +556,7 @@ internal sealed class ExecutionWaitEventService(
     /// 「待機は完了 + 次の Task は実行中」になり得る。
     /// </para>
     /// <para>
-    /// Resume / Publish がこの中間像を serializable トランザクションで永続化すると、
-    /// 後続の完了投影（noop 完了 → Completed）を上書きし、次ノードが RUNNING のまま固着する。
+    /// この中間像を投影へ写すと、後続が完了しても、次のノードが RUNNING のまま表示に残ることがある。
     /// </para>
     /// </remarks>
     /// <param name="engineExecutionId">Engine に渡した実行 ID（辞書キー）。</param>

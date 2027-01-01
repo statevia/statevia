@@ -424,7 +424,6 @@ public sealed class PublishActionStateTests
             StartedAt = createdAt,
             UpdatedAt = createdAt,
             CancelRequested = false,
-            RestartLost = false
         };
 
     private sealed class FilterToggleDbContextFactory(

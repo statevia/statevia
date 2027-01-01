@@ -17,9 +17,9 @@ namespace Statevia.Core.Application.Services;
 /// <para>認可は <see cref="ExecutionAuthorizationGuard"/>、Engine hydrate は <see cref="ExecutionEngineSession"/> に委譲する。</para>
 /// <para>HTTP Cancel 受理時に <c>cancelRequested</c> を立てる。未 Start（正当な runtime checkpoint 無し）の WORKER Cancel は hydrate せず Cancelled 終端する。</para>
 /// <para>HTTP Start は enqueue 前に Restore する。不能なら 422。queued Start の Restore 不能は投影 Failed にする。</para>
-/// <para>queued Start は Cancel / 終端に加え、非空 graph・正当な checkpoint・同一プロセスの Engine 載荷であれば <c>engine.Start</c> しない。</para>
-/// <para>そのうち、最初の待機より前でプロセスが止まった実行（非空 graph・checkpoint 無し・未載荷・完了済みの待機のノード無し）は、開始をやり直さずに Failed にし、途中だったノードに失敗理由 <c>execution.interrupted</c> を残す。</para>
-/// <para>載荷済み Resume の未分類上限は Failed にせず checkpoint を残し、それを示す既存のフラグ <c>restartLost</c> を立てる。</para>
+/// <para>queued Start は、保存済みのステップがあれば復元して続け、無ければ開始の入力から始める。最初の Action は最初のステップの保存の後に呼ばれるので、
+/// 保存済みのステップが無ければ Action は 1 つも呼ばれていない。投影のグラフは見ない。</para>
+/// <para>続けられない実行（復元できない、進まない復元の繰り返し、試行の上限）は、理由を付けて Failed にする。Cancel を受け付け済みなら Cancelled にする。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="displayIds">表示 ID 解決。</param>
@@ -41,13 +41,11 @@ namespace Statevia.Core.Application.Services;
 /// <param name="checkpointStore">runtime checkpoint。</param>
 /// <param name="ownership">Worker 所有トラッカー。</param>
 /// <param name="idempotency">冪等サービス。</param>
-/// <param name="projection">投影オーケストレータ。</param>
-/// <param name="workQueue">work queue（任意）。</param>
-/// <param name="forkChildCoordinator">Fork 協調（任意）。</param>
 /// <param name="auditContext">監査イベントに残す Actor と相関 ID の決定。</param>
 /// <param name="terminalWriteGuard">Worker の Cancel が終端を書く前の確かめ。</param>
-/// <param name="terminalRecorder">Cancel と、開始できなかった実行の終端の記録。</param>
-/// <param name="progressRecorder">開始した後の実行の記録。</param>
+/// <param name="terminalRecorder">Cancel と、続けられない実行の終端の記録。</param>
+/// <param name="workQueue">開始と Cancel を受け付ける work queue。</param>
+/// <param name="forkChildCoordinator">Fork 協調（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -73,14 +71,15 @@ internal sealed class ExecutionLifecycleCommandService(
     IExecutionCheckpointStore checkpointStore,
     ExecutionOwnershipTracker ownership,
     ExecutionIdempotencyService idempotency,
-    ExecutionProjectionOrchestrator projection,
     IAuditContext auditContext,
     ExecutionTerminalWriteGuard terminalWriteGuard,
     ExecutionTerminalRecorder terminalRecorder,
-    ExecutionProgressRecorder progressRecorder,
-    IExecutionWorkQueue? workQueue = null,
+    IExecutionWorkQueue workQueue,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
+    /// <summary>Worker が操作に付ける、コマンドの文脈のメソッド名。</summary>
+    private const string WorkerCommandMethod = "WORKER";
+
     /// <summary>HTTP 201 Created。</summary>
     private const int HttpStatus201Created = 201;
 
@@ -91,7 +90,7 @@ internal sealed class ExecutionLifecycleCommandService(
     private const string EmptyGraphJson = """{"nodes":[],"edges":[]}""";
 
     /// <summary>
-    /// 実行を開始する。HTTP 受理時は work queue へ enqueue、Worker / 同期経路は同一プロセスで Engine を起動する。
+    /// 実行の開始を受け付け、開始の work item を積む。Engine は回さない（Worker が <see cref="ExecuteQueuedStartAsync"/> で始める）。
     /// </summary>
     /// <param name="request">開始リクエスト。</param>
     /// <param name="idempotencyKey">冪等キー（任意）。</param>
@@ -136,57 +135,35 @@ internal sealed class ExecutionLifecycleCommandService(
         if (versionRow is null)
             throw new NotFoundException(ExecutionValidationMessages.DefinitionNotFound);
 
-        // HTTP 受理経路: キューがある場合は Engine を回さず Start work item を投入する。
-        // Worker 文脈（またはテストでキュー未注入）は従来どおり同一プロセスで実行する。
-        if (workQueue is not null
-            && !string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
+        try
         {
-            try
-            {
-                return await AcceptStartAndEnqueueAsync(
-                        new AcceptStartArgs(
-                            request,
-                            requestHash,
-                            dedupKey,
-                            tenantId,
-                            defUuid.Value,
-                            versionRow,
-                            inherited)
-                        {
-                            AuditOrigin = auditOrigin
-                        },
-                        ct)
-                    .ConfigureAwait(false);
-            }
-            catch (DbUpdateException exception)
-                when (dedupKey is not null && EventDeliveryRetryPolicy.IsUniqueConstraintViolation(exception))
-            {
-                // 同じ冪等キーの開始が同時に届き、先にコミットした側が受け付けた。後の側には、その応答を返す。
-                var accepted = await idempotency
-                    .TryGetIdempotentStartResponseAsync(dedupKey, requestHash, ct)
-                    .ConfigureAwait(false);
-                if (accepted is null)
-                    throw;
-
-                return accepted;
-            }
+            return await AcceptStartAndEnqueueAsync(
+                    new AcceptStartArgs(
+                        request,
+                        requestHash,
+                        dedupKey,
+                        tenantId,
+                        defUuid.Value,
+                        versionRow,
+                        inherited)
+                    {
+                        AuditOrigin = auditOrigin
+                    },
+                    ct)
+                .ConfigureAwait(false);
         }
+        catch (DbUpdateException exception)
+            when (dedupKey is not null && EventDeliveryRetryPolicy.IsUniqueConstraintViolation(exception))
+        {
+            // 同じ冪等キーの開始が同時に届き、先にコミットした側が受け付けた。後の側には、その応答を返す。
+            var accepted = await idempotency
+                .TryGetIdempotentStartResponseAsync(dedupKey, requestHash, ct)
+                .ConfigureAwait(false);
+            if (accepted is null)
+                throw;
 
-        return await ExecuteStartInProcessAsync(
-                new ExecuteStartInProcessArgs(
-                    request,
-                    requestHash,
-                    dedupKey,
-                    tenantId,
-                    defUuid.Value,
-                    versionRow,
-                    ExecutionId: null,
-                    Inherited: inherited)
-                {
-                    AuditOrigin = auditOrigin
-                },
-                ct)
-            .ConfigureAwait(false);
+            return accepted;
+        }
     }
 
     /// <summary>
@@ -208,7 +185,6 @@ internal sealed class ExecutionLifecycleCommandService(
         var versionRow = args.VersionRow;
         var inherited = args.Inherited;
         var auditOrigin = args.AuditOrigin;
-        ArgumentNullException.ThrowIfNull(workQueue);
         try
         {
             RestoreCompiledDefinitionFromVersion(versionRow);
@@ -248,7 +224,6 @@ internal sealed class ExecutionLifecycleCommandService(
                     StartedAt = createdAt,
                     UpdatedAt = createdAt,
                     CancelRequested = false,
-                    RestartLost = false,
                     SecuritySnapshotJson = securitySnapshotJson
                 };
                 var snapshotRow = new ExecutionGraphSnapshotRow
@@ -337,247 +312,20 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// 同一プロセス内で Engine を起動し投影する（Worker / テスト互換）。
+    /// 受理済み実行の Start work item を適用する（Worker 用）。保存済みのステップがあれば復元して続け、無ければ開始の入力から始める。
     /// </summary>
     /// <remarks>
-    /// <para><paramref name="args"/>.ExecutionId がある場合は受理済み行の QueuedStart。無い場合は新規 Start。</para>
-    /// <para>同期経路で durable Wait があるときは checkpoint 保存後に Unload する。</para>
+    /// <para>Engine に載せるところまでで戻る。実行の記録は、Engine のステップごとの保存だけが書く。</para>
+    /// <para>終端か、Cancel を受け付け済みなら何もしない。受け付けた Cancel は、積まれた Cancel の work item が適用する。</para>
+    /// <para>所有を取った後に呼ぶこと。保存済みのステップが無いことは、所有を持つ間だけ「Action を 1 つも呼んでいない」を意味する。</para>
     /// </remarks>
-    /// <param name="args">Start 入力束。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>投影反映後の実行応答。</returns>
-    private async Task<ExecutionResponse> ExecuteStartInProcessAsync(
-        ExecuteStartInProcessArgs args,
-        CancellationToken ct)
-    {
-        if (args.ExecutionId is { } queuedExecutionId)
-        {
-            var latest = await executor.ExecuteReadOnlyAsync(
-                    (uow, innerCt) => executions.GetByIdAsync(uow, args.TenantId, queuedExecutionId, innerCt),
-                    ct)
-                .ConfigureAwait(false);
-            if (latest is not null
-                && await TryCreateQueuedStartSkipResponseAsync(latest, args.DefinitionId, ct).ConfigureAwait(false) is { } skippedInProcess)
-            {
-                return skippedInProcess;
-            }
-        }
-
-        var compiled = RestoreCompiledDefinitionFromVersion(args.VersionRow);
-        var resolvedExecutionId = args.ExecutionId ?? idGenerator.NewSequentialGuid();
-        var engineId = resolvedExecutionId.ToString();
-        // 開始した直後に待機へ着いても、開始の記録がコミットするまで、待機の保存と Unload を待たせる。
-        using var saveGate = await ExecutionCheckpointService.EnterSaveGateAsync(resolvedExecutionId, ct).ConfigureAwait(false);
-        var graphSource = projection.GetGraphSourceOrNull(resolvedExecutionId);
-        engine.Start(compiled, engineId, args.Request.Input, args.Request.InitialState, args.ForkBranch);
-
-        var graphId = await displayIds.GetDisplayIdAsync(DisplayIdResourceTypes.Definition, args.DefinitionId.ToString("D"), ct).ConfigureAwait(false)
-            ?? args.DefinitionId.ToString("D");
-
-        try
-        {
-            var startResult = await executor.ExecuteReadCommittedAsync(
-                async (uow, innerCt) =>
-                {
-                    var createdAt = DateTime.UtcNow;
-                    var checkpoint = engine.ExportCheckpoint(engineId)
-                        ?? throw new InvalidOperationException(
-                            $"Cannot record execution '{resolvedExecutionId}': the engine is not loaded after Start.");
-                    var status = checkpoint.ToProjectionStatus();
-                    var graphJson = engine.ExportExecutionGraph(engineId);
-
-                    ExecutionResponse response;
-                    if (args.ExecutionId is null)
-                    {
-                        // 同一プロセス受理: セキュリティ snapshot と WorkflowStarted をここで確定する。
-                        var securitySnapshot = await CaptureStartSnapshotAsync(
-                                args.TenantId,
-                                args.DefinitionId,
-                                createdAt,
-                                args.Inherited,
-                                innerCt)
-                            .ConfigureAwait(false);
-                        var securitySnapshotJson = ExecutionSecuritySnapshotJson.Serialize(securitySnapshot);
-
-                        var startedPayload = JsonSerializer.Serialize(
-                            new
-                            {
-                                definitionId = args.DefinitionId.ToString(),
-                                definitionVersionId = args.VersionRow.DefinitionVersionId.ToString(),
-                                definitionVersion = args.VersionRow.Version,
-                                tenantId = args.TenantId,
-                                startedByPrincipalId = securitySnapshot.StartedByPrincipalId,
-                                permissionSetHash = securitySnapshot.PermissionSetHash,
-                                securityModelVersion = securitySnapshot.SecurityModelVersion,
-                                evaluationMode = securitySnapshot.EvaluationMode.ToString()
-                            },
-                            JsonSerializerProfiles.CamelCase);
-
-                        var displayId = await displayIdWrites
-                            .AllocateAsync(uow, DisplayIdResourceTypes.Execution, resolvedExecutionId, innerCt)
-                            .ConfigureAwait(false);
-
-                        var executionRow = new ExecutionRow
-                        {
-                            ExecutionId = resolvedExecutionId,
-                            TenantId = args.TenantId,
-                            DefinitionId = args.DefinitionId,
-                            DefinitionVersionId = args.VersionRow.DefinitionVersionId,
-                            Status = status,
-                            StartedAt = createdAt,
-                            UpdatedAt = createdAt,
-                            CancelRequested = false,
-                            RestartLost = false,
-                            SecuritySnapshotJson = securitySnapshotJson
-                        };
-                        var snapshotRow = new ExecutionGraphSnapshotRow
-                        {
-                            ExecutionId = resolvedExecutionId,
-                            GraphJson = graphJson,
-                            UpdatedAt = createdAt
-                        };
-                        response = new ExecutionResponse
-                        {
-                            DisplayId = displayId,
-                            ResourceId = resolvedExecutionId,
-                            GraphId = graphId,
-                            Status = ExecutionStatusMapper.ToContract(status),
-                            StartedAt = createdAt
-                        };
-
-                        await executions.AddExecutionAndSnapshotAsync(uow, executionRow, snapshotRow, innerCt).ConfigureAwait(false);
-                        await eventStore
-                            .AppendAsync(
-                                uow,
-                                resolvedExecutionId,
-                                EventStoreEventType.WorkflowStarted,
-                                startedPayload,
-                                args.AuditOrigin,
-                                innerCt)
-                            .ConfigureAwait(false);
-
-                        if (args.DedupKey is { } saveKey)
-                        {
-                            var responseJson = JsonSerializer.Serialize(response, JsonSerializerProfiles.CamelCase);
-                            await dedup.SaveAsync(
-                                uow,
-                                new CommandDedupRow
-                                {
-                                    DedupKey = saveKey.DedupKey,
-                                    Endpoint = saveKey.Endpoint,
-                                    IdempotencyKey = saveKey.IdempotencyKey,
-                                    RequestHash = args.RequestHash,
-                                    StatusCode = HttpStatus201Created,
-                                    ResponseBody = responseJson,
-                                    CreatedAt = createdAt,
-                                    ExpiresAt = createdAt.Add(CommandDedupRetention.Duration)
-                                },
-                                innerCt).ConfigureAwait(false);
-                        }
-
-                    }
-                    else
-                    {
-                        // Worker: HTTP 受理時に snapshot / WorkflowStarted 済み。投影のみ更新する。
-                        var existing = await executions.GetByIdAsync(uow, args.TenantId, resolvedExecutionId, innerCt).ConfigureAwait(false)
-                            ?? throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
-                        var displayId = await displayIds.GetDisplayIdAsync(
-                                DisplayIdResourceTypes.Execution,
-                                resolvedExecutionId.ToString("D"),
-                                innerCt)
-                            .ConfigureAwait(false)
-                            ?? resolvedExecutionId.ToString("D");
-                        response = new ExecutionResponse
-                        {
-                            DisplayId = displayId,
-                            ResourceId = resolvedExecutionId,
-                            GraphId = graphId,
-                            Status = ExecutionStatusMapper.ToContract(status),
-                            StartedAt = existing.StartedAt
-                        };
-                        // 最初のグラフは、開始の記録と一緒に書く。開始の work item を取り直したときに、グラフが空かどうかで開始済みかを見分けるため。
-                        // 終端なら実行の状態で見分けられるので、投影に任せる。
-                        if (!checkpoint.IsTerminal)
-                        {
-                            await projection.WriteEngineGraphAsync(uow, resolvedExecutionId, graphJson, graphSource, innerCt)
-                                .ConfigureAwait(false);
-                        }
-                    }
-
-                    var checkpointSaved = await RecordStartedProgressAsync(
-                            uow,
-                            new ExecutionProgress(
-                                resolvedExecutionId,
-                                string.Empty,
-                                checkpoint,
-                                graphSource?.OwnerGeneration),
-                            isNewExecution: args.ExecutionId is null,
-                            innerCt)
-                        .ConfigureAwait(false);
-
-                    return (Response: response, UnloadAfterCommit: checkpointSaved);
-                },
-                ct).ConfigureAwait(false);
-
-            if (startResult.UnloadAfterCommit)
-            {
-                engine.AbortAndUnload(engineId);
-                logger.CheckpointUnloadedAfterStartSync(resolvedExecutionId, args.TenantId);
-                await projection.EnqueueAfterSaveAsync(resolvedExecutionId, ct).ConfigureAwait(false);
-            }
-
-            return startResult.Response;
-        }
-        catch
-        {
-            // DB 反映前に失敗した場合、再試行で二重 Load しないようローカル Engine を捨てる。
-            engine.AbortAndUnload(engineId);
-            throw;
-        }
-    }
-
-    /// <summary>開始した後の断面を記録し、待機に着いていれば Checkpoint を保存する。</summary>
-    /// <remarks>
-    /// 分岐の合流待ちだけなら、ここでは保存しない（Fork 展開の側が、子を作った後に保存する）。
-    /// 既に終端なら状態を書いていないので、所有の行が無くても世代が違っても、監査と冪等の記録は残す。
-    /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="progress">開始した後の断面。</param>
-    /// <param name="isNewExecution">実行の行を、同じトランザクションで足したか。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>待機の Checkpoint を保存したとき <see langword="true"/>。Engine を降ろしてよい。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">所有の世代が一致しないとき。</exception>
-    private async Task<bool> RecordStartedProgressAsync(
-        ICoreUnitOfWork uow,
-        ExecutionProgress progress,
-        bool isNewExecution,
-        CancellationToken ct)
-    {
-        var isPausePoint = !progress.Checkpoint.IsTerminal && progress.Checkpoint.PendingWaits.Count > 0;
-        if (!isNewExecution)
-        {
-            return await progressRecorder
-                .RecordProgressAsync(uow, progress, isPausePoint, resolvedWaitNodeId: null, ct)
-                .ConfigureAwait(false) is ExecutionProgressResult.Paused;
-        }
-
-        if (isPausePoint)
-            await progressRecorder.SaveNewExecutionPauseAsync(uow, progress, ct).ConfigureAwait(false);
-
-        return isPausePoint;
-    }
-
-    /// <summary>
-    /// 受理済み実行の Start work item を同一プロセスで実行する（Worker 用）。
-    /// 載荷済み・Cancel・終端なら <c>engine.Start</c> せず現行投影を返す。最初の待機より前でプロセスが止まった実行は Failed にしてから返す。
-    /// </summary>
     /// <param name="executionId">受理済み実行 ID。</param>
     /// <param name="request">開始時の入力（定義解決済み行と整合）。</param>
     /// <param name="forkBranch">Hosted Fork の枝の開始のときの指定。通常の開始では null。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>投影反映後の実行応答。</returns>
+    /// <returns>Engine に載せ終えると完了するタスク。</returns>
     /// <exception cref="NotFoundException">実行または定義バージョンが見つからないとき。</exception>
-    public async Task<ExecutionResponse> ExecuteQueuedStartAsync(
+    public async Task ExecuteQueuedStartAsync(
         Guid executionId,
         StartExecutionRequest request,
         ForkBranchStartPayload? forkBranch,
@@ -587,14 +335,23 @@ internal sealed class ExecutionLifecycleCommandService(
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
 
         var tenantId = tenantContext.GetRequiredTenantId();
-        var execution = await executor.ExecuteReadOnlyAsync(
-            (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, executionId, innerCt),
-            ct).ConfigureAwait(false);
-        if (execution is null)
-            throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
+        var execution = await GetRequiredExecutionAsync(tenantId, executionId, ct).ConfigureAwait(false);
+        if (execution.CancelRequested || ExecutionProjectionStatuses.IsTerminal(execution.Status))
+        {
+            logger.QueuedStartSkippedAfterCancel(executionId, tenantId);
+            return;
+        }
 
-        if (await TryCreateQueuedStartSkipResponseAsync(execution, execution.DefinitionId, ct).ConfigureAwait(false) is { } skipped)
-            return skipped;
+        if (await engineSession.HasSavedStepAsync(executionId, ct).ConfigureAwait(false))
+        {
+            logger.QueuedStartRestored(executionId, tenantId);
+            await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var engineId = executionId.ToString();
+        if (engine.GetSnapshot(engineId) is not null)
+            return;
 
         var versionRow = await executor.ExecuteReadOnlyAsync(
             (uow, innerCt) => definitions.GetVersionForExecutionByIdAsync(
@@ -606,20 +363,22 @@ internal sealed class ExecutionLifecycleCommandService(
         if (versionRow is null)
             throw new NotFoundException(ExecutionValidationMessages.DefinitionNotFound);
 
-        return await ExecuteStartInProcessAsync(
-                new ExecuteStartInProcessArgs(
-                    request,
-                    RequestHash: string.Empty,
-                    DedupKey: null,
-                    tenantId,
-                    execution.DefinitionId,
-                    versionRow,
-                    executionId)
-                {
-                    ForkBranch = forkBranch is { } branch ? ToForkBranchStart(branch, executionId) : null
-                },
-                ct)
-            .ConfigureAwait(false);
+        var compiled = RestoreCompiledDefinitionFromVersion(versionRow);
+        try
+        {
+            engine.Start(
+                compiled,
+                engineId,
+                request.Input,
+                request.InitialState,
+                forkBranch is { } branch ? ToForkBranchStart(branch, executionId) : null);
+        }
+        catch
+        {
+            // 取り直しで二重に載せないように、途中まで載った Engine を捨てる。
+            engine.AbortAndUnload(engineId);
+            throw;
+        }
     }
 
     /// <summary>work item の枝の開始指定を Engine の開始指定にする。</summary>
@@ -633,36 +392,29 @@ internal sealed class ExecutionLifecycleCommandService(
                 branch.LogicalExecutionId ?? executionId.ToString()));
 
     /// <summary>
-    /// 控えた世代（null ならトラッカーの世代）で所有の行をロックし、所有を失っていれば <see cref="ExecutionOwnershipLostException"/> を投げる。
+    /// 控えた世代で所有のレコードをロックし、所有を失っていれば <see cref="ExecutionOwnershipLostException"/> を投げる。
     /// </summary>
     /// <remarks>
-    /// <para>世代を控えていない（null）で、トラッカーにも所有が無ければ何もしない。</para>
     /// <para>例外でトランザクション全体がロールバックされるので、所有を失った Worker は実行の記録・監査イベント・重複抑止の記録を残さない。
     /// ロックできれば、コミットまで回復は世代を上げられない。</para>
     /// <para>ロックの順序は <c>executions</c> → 所有の行。先に <c>executions</c> をロックしてから呼ぶ。逆順にするとデッドロック（40P01）になる。
     /// 終端にするときは、Checkpoint の行を消す前に呼ぶ（消した後では、所有を失ったと誤って判定する）。</para>
     /// </remarks>
-    private async Task EnsureOwnershipHeldWithGenerationAsync(
+    private async Task EnsureOwnershipHeldAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        long? ownerGeneration,
+        long ownerGeneration,
         CancellationToken ct)
     {
-        long generation;
-        if (ownerGeneration is { } captured)
-            generation = captured;
-        else if (!ownership.TryGet(executionId, out _, out generation))
-            return;
-
-        if (await checkpointStore.TryLockOwnershipAsync(uow, executionId, generation, ct).ConfigureAwait(false)
+        if (await checkpointStore.TryLockOwnershipAsync(uow, executionId, ownerGeneration, ct).ConfigureAwait(false)
             is not ExecutionOwnershipLockResult.Held)
         {
-            throw ExecutionOwnershipLostException.ForGeneration(executionId, generation);
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, ownerGeneration);
         }
     }
 
     /// <summary>
-    /// 実行をキャンセルする。HTTP 受理時は work queue、Worker / 同期経路は Engine Cancel と投影更新を行う。
+    /// 実行をキャンセルする。HTTP の文脈では受け付けて Cancel の work item を積み、Worker の文脈で Engine に適用して終端を記録する。
     /// </summary>
     /// <param name="idOrUuid">表示 ID または UUID。</param>
     /// <param name="idempotencyKey">冪等キー（任意）。</param>
@@ -699,19 +451,18 @@ internal sealed class ExecutionLifecycleCommandService(
 
         var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
-        // HTTP 受理経路: キューがある場合は Engine を回さず Cancel work item を投入する。
+        // 受け付けは Engine を回さず Cancel work item を投入する。
         // WorkflowCancelled は Worker が書くので、受け付けた Actor と相関 ID を work item に写す。
-        if (workQueue is not null
-            && !string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
+        if (!string.Equals(requestContext.Method, WorkerCommandMethod, StringComparison.Ordinal))
         {
             await AcceptCancelAndEnqueueAsync(uuid.Value, dedupKey, auditOrigin, ct).ConfigureAwait(false);
             return;
         }
 
         // Worker の Cancel は、子への連鎖と Engine の変更より前に、所有の世代を控える。所有が無ければ何もせずに戻す。
-        var ownerGeneration = CaptureWorkerOwnerGeneration(uuid.Value, requestContext);
+        var ownerGeneration = RequireOwnerGeneration(uuid.Value);
 
-        // WORKER / 同期 Cancel: 未終端子へ Cancel をカスケード（ネストは各層で再帰）。
+        // 未終端子へ Cancel をカスケード（ネストは各層で再帰）。
         if (forkChildCoordinator is not null)
         {
             await forkChildCoordinator
@@ -742,7 +493,7 @@ internal sealed class ExecutionLifecycleCommandService(
             execution = await GetRequiredExecutionAsync(tenantId, uuid.Value, ct).ConfigureAwait(false);
         }
 
-        var skipCancelEventAppend = await ApplyEngineCancelAsync(uuid.Value, execution, clientEventId, ownerGeneration, ct)
+        var skipCancelEventAppend = await ApplyEngineCancelAsync(uuid.Value, execution, clientEventId, ct)
             .ConfigureAwait(false);
 
         var cancelPayload = JsonSerializer.Serialize(
@@ -756,13 +507,11 @@ internal sealed class ExecutionLifecycleCommandService(
             clientEventId,
             async (uow, ctInner) =>
             {
-                ExecutionTerminalWriteCheck? terminalCheck = ownerGeneration is { } generation
-                    ? await terminalWriteGuard.CheckAsync(uow, uuid.Value, generation, ctInner).ConfigureAwait(false)
-                    : null;
-
-                if (terminalCheck is { Decision: not ExecutionTerminalWriteDecision.WriteTerminal } alreadyTerminal)
+                var terminalCheck = await terminalWriteGuard.CheckAsync(uow, uuid.Value, ownerGeneration, ctInner)
+                    .ConfigureAwait(false);
+                if (terminalCheck.Decision is not ExecutionTerminalWriteDecision.WriteTerminal)
                 {
-                    await CompleteCancelOfTerminalExecutionAsync(uow, uuid.Value, alreadyTerminal, cancelEvent, ctInner)
+                    await CompleteCancelOfTerminalExecutionAsync(uow, uuid.Value, terminalCheck, cancelEvent, ctInner)
                         .ConfigureAwait(false);
                 }
                 else
@@ -793,34 +542,21 @@ internal sealed class ExecutionLifecycleCommandService(
         AuditOrigin AuditOrigin,
         bool EngineAlreadyApplied);
 
-    /// <summary>
-    /// Worker の Cancel なら、トラッカーから所有の世代を控える。Worker でなければ <see langword="null"/>。
-    /// </summary>
+    /// <summary>トラッカーから所有の世代を控える。このプロセスが所有を持っていなければ例外にする。</summary>
     /// <remarks>
     /// 控えた世代は、開始前の判定と、書き込みのトランザクションでの終端の前の確かめ（<see cref="ExecutionTerminalWriteGuard"/>）に使う。
     /// 処理の途中でトラッカーが空になったり、同じプロセスが所有を取り直したりしても、自分の世代だけを確かめるため。
     /// </remarks>
-    /// <exception cref="ExecutionOwnershipLostException">Worker の Cancel で、所有が無いとき（待機の保存で手放した直後など）。何も変えていない。</exception>
-    private long? CaptureWorkerOwnerGeneration(Guid executionId, CommandRequestContext requestContext)
-    {
-        if (!string.Equals(requestContext.Method, "WORKER", StringComparison.Ordinal))
-            return null;
-
-        return RequireOwnerGeneration(executionId);
-    }
-
-    /// <summary>トラッカーから所有の世代を控える。このプロセスが所有を持っていなければ例外にする。</summary>
     /// <param name="executionId">実行 ID。</param>
     /// <returns>控えた所有の世代。</returns>
     /// <exception cref="ExecutionOwnershipLostException">所有が無いとき。</exception>
     private long RequireOwnerGeneration(Guid executionId) =>
         ownership.TryGet(executionId, out _, out var generation)
             ? generation
-            : throw new ExecutionOwnershipLostException(
-                $"The worker does not hold ownership of execution '{executionId:D}'.");
+            : throw ExecutionOwnershipLostException.NotHeld(executionId);
 
     /// <summary>
-    /// Engine に載せて取り消す。Worker の Cancel で、実行が既に終端で Engine に載っていなければ、Engine を使わない。
+    /// Engine に載せて取り消す。実行が既に終端で Engine に載っていなければ、Engine を使わない。
     /// </summary>
     /// <remarks>終端の実行は Engine に載せられず例外になるので、載せようとすると work item が試行の上限まで繰り返していた。</remarks>
     /// <returns>Engine が同じ Cancel を適用済みだったとき <see langword="true"/>。Engine を使わなかったときは <see langword="false"/>。</returns>
@@ -828,12 +564,10 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid executionId,
         ExecutionRow execution,
         Guid clientEventId,
-        long? ownerGeneration,
         CancellationToken ct)
     {
         var engineExecutionId = executionId.ToString();
-        if (ownerGeneration is not null
-            && ExecutionProjectionStatuses.IsTerminal(execution.Status)
+        if (ExecutionProjectionStatuses.IsTerminal(execution.Status)
             && engine.GetSnapshot(engineExecutionId) is null)
         {
             return false;
@@ -848,26 +582,21 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <summary>
     /// 取り消した後の終端を記録し、分岐の子なら親へ知らせ、<c>WorkflowCancelled</c> を残す。
     /// </summary>
-    /// <remarks>
-    /// Worker の Cancel は終端の記録（<see cref="ExecutionTerminalRecorder"/>）を使い、グラフは投影に任せる。
-    /// 所有を持たない同期の経路（work queue の無い構成）は、グラフごと書いて Checkpoint の行を消す。
-    /// </remarks>
+    /// <remarks>終端の記録（<see cref="ExecutionTerminalRecorder"/>）を使い、グラフは投影に任せる。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="ownerGeneration">Worker の Cancel が控えた所有の世代。Worker でなければ null。</param>
+    /// <param name="ownerGeneration">入口で控えた所有の世代。</param>
     /// <param name="cancelEvent">残す監査イベント。</param>
     /// <param name="ct">キャンセル。</param>
     /// <exception cref="ExecutionOwnershipLostException">Worker の Cancel で、Engine から外れていたとき。</exception>
     private async Task RecordCancelAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        long? ownerGeneration,
+        long ownerGeneration,
         CancelEventToRecord cancelEvent,
         CancellationToken ct)
     {
-        var writtenStatus = ownerGeneration is { } generation
-            ? await terminalRecorder.RecordAsync(uow, executionId, generation, ct).ConfigureAwait(false)
-            : await terminalRecorder.RecordUnownedAsync(uow, executionId, ct).ConfigureAwait(false);
+        var writtenStatus = await terminalRecorder.RecordAsync(uow, executionId, ownerGeneration, ct).ConfigureAwait(false);
 
         // 取り消す前に Engine が完了していた（Completed）なら、Cancel は適用されていないので WorkflowCancelled を残さない。
         if (writtenStatus is not ExecutionProjectionStatuses.Cancelled)
@@ -1014,7 +743,6 @@ internal sealed class ExecutionLifecycleCommandService(
         AuditOrigin auditOrigin,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(workQueue);
         var now = DateTime.UtcNow;
         await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
@@ -1175,281 +903,10 @@ internal sealed class ExecutionLifecycleCommandService(
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
     }
 
-    /// <summary>
-    /// Queued Start で <c>engine.Start</c> を呼ばない条件。
-    /// Cancel / 終端に加え、非空 graph・正当な checkpoint・同一プロセス載荷を含む。
-    /// </summary>
-    private static bool ShouldSkipQueuedStart(
-        ExecutionRow execution,
-        bool hasNonEmptyGraph,
-        bool hasValidCheckpoint,
-        bool isEngineHydrated) =>
-        execution.CancelRequested
-        || ExecutionProjectionStatuses.IsTerminal(execution.Status)
-        || hasNonEmptyGraph
-        || hasValidCheckpoint
-        || isEngineHydrated;
-
-    /// <summary>Queued Start を no-op したときの現行投影応答を組み立てる。</summary>
-    private async Task<ExecutionResponse> CreateQueuedStartSkipResponseAsync(
-        ExecutionRow execution,
-        Guid definitionId,
-        CancellationToken ct)
-    {
-        var graphId = await displayIds
-            .GetDisplayIdAsync(DisplayIdResourceTypes.Definition, definitionId.ToString("D"), ct)
-            .ConfigureAwait(false)
-            ?? definitionId.ToString("D");
-        var displayId = await displayIds
-            .GetDisplayIdAsync(DisplayIdResourceTypes.Execution, execution.ExecutionId.ToString("D"), ct)
-            .ConfigureAwait(false)
-            ?? execution.ExecutionId.ToString("D");
-        return new ExecutionResponse
-        {
-            DisplayId = displayId,
-            ResourceId = execution.ExecutionId,
-            GraphId = graphId,
-            Status = ExecutionStatusMapper.ToContract(execution.Status),
-            StartedAt = execution.StartedAt,
-            UpdatedAt = execution.UpdatedAt,
-            CancelRequested = execution.CancelRequested,
-            RestartLost = execution.RestartLost
-        };
-    }
-
-    /// <summary>
-    /// 開始の work item を取り直したとき、最初の待機より前でプロセスが止まった（取り残された）実行かどうか。
-    /// </summary>
-    /// <remarks>
-    /// <para>Cancel 済み・終端は呼び出し側で先に除いている。ここでは、実行グラフが空でない（開始済み）、同じプロセスの Engine に載っていない、
-    /// 正当な runtime checkpoint が無い（待機に達していない）、完了済みの待機のノードが無い、のすべてを満たすときだけ中断とみなす。</para>
-    /// <para>完了済みの待機のノードを除くのは、HTTP のノード再開の後を Service API が所有なしで動かしている実行を失敗にしないためである。
-    /// ノードの再開は、待機のノードの完了と checkpoint の削除を同じトランザクションで書く。所有を取れた後にだけ呼ばれるので、ほかの Worker が動かしている実行も来ない。</para>
-    /// </remarks>
-    /// <param name="hydration">取り直したときに読んだ載荷状態。</param>
-    /// <returns>中断として Failed にするとき <see langword="true"/>。</returns>
-    private static bool IsInterruptedBeforeFirstWait(QueuedStartHydration hydration) =>
-        hydration.HasNonEmptyGraph
-        && !hydration.IsEngineHydrated
-        && !hydration.HasValidCheckpoint
-        && !hydration.HasCompletedWaitNode;
-
-    /// <summary>
-    /// Queued Start を no-op するとき応答を返す。Cancel / 終端のほか、載荷済みも <c>engine.Start</c> しない。
-    /// 最初の待機より前でプロセスが止まった実行は、開始をやり直さずに Failed にしてから応答を返す。
-    /// </summary>
-    /// <param name="execution">最新の実行行。</param>
-    /// <param name="definitionId">定義 ID（graph 表示 ID 解決用）。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>スキップするとき応答。起動してよいとき <see langword="null"/>。</returns>
-    private async Task<ExecutionResponse?> TryCreateQueuedStartSkipResponseAsync(
-        ExecutionRow execution,
-        Guid definitionId,
-        CancellationToken ct)
-    {
-        if (ShouldSkipQueuedStart(execution, hasNonEmptyGraph: false, hasValidCheckpoint: false, isEngineHydrated: false))
-        {
-            logger.QueuedStartSkippedAfterCancel(execution.ExecutionId, execution.TenantId);
-            return await CreateQueuedStartSkipResponseAsync(execution, definitionId, ct).ConfigureAwait(false);
-        }
-
-        var hydration = await LoadQueuedStartHydrationAsync(execution.ExecutionId, ct).ConfigureAwait(false);
-        if (!ShouldSkipQueuedStart(
-                execution,
-                hydration.HasNonEmptyGraph,
-                hydration.HasValidCheckpoint,
-                hydration.IsEngineHydrated))
-        {
-            return null;
-        }
-
-        if (IsInterruptedBeforeFirstWait(hydration))
-        {
-            var (outcome, latest) = await TryFailInterruptedExecutionAsync(execution, ct).ConfigureAwait(false);
-            switch (outcome)
-            {
-                case InterruptedFailOutcome.Failed:
-                    return await CreateQueuedStartSkipResponseAsync(latest ?? execution, definitionId, ct).ConfigureAwait(false);
-                case InterruptedFailOutcome.CancelledOrTerminal:
-                    logger.QueuedStartSkippedAfterCancel(execution.ExecutionId, execution.TenantId);
-                    return await CreateQueuedStartSkipResponseAsync(latest ?? execution, definitionId, ct).ConfigureAwait(false);
-                case InterruptedFailOutcome.NoLongerInterrupted:
-                    break;
-                default:
-                    throw new InvalidOperationException($"Unsupported interrupted outcome: {outcome}");
-            }
-        }
-
-        logger.QueuedStartSkippedAlreadyHydrated(execution.ExecutionId, execution.TenantId);
-        return await CreateQueuedStartSkipResponseAsync(execution, definitionId, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>取り残された実行を Failed にしようとした結果。</summary>
-    private enum InterruptedFailOutcome
-    {
-        /// <summary>Failed にした。</summary>
-        Failed,
-
-        /// <summary>トランザクションの中で、Cancel の受け付けか終端を見つけたので何もしなかった。</summary>
-        CancelledOrTerminal,
-
-        /// <summary>トランザクションの中で読み直すと、正当な checkpoint か完了済みの待機のノードがあったので何もしなかった。</summary>
-        NoLongerInterrupted
-    }
-
-    /// <summary>
-    /// 取り残された実行を、Engine に載せずに Failed にする。途中だったノードに失敗理由 <c>execution.interrupted</c> を残す。
-    /// </summary>
-    /// <remarks>
-    /// <para>実行の状態・実行グラフ・運用の投影・checkpoint の削除・（子なら）親への通知を 1 つのトランザクションで書く
-    /// （<see cref="ApplyUnstartedPermanentFailureAsync"/>）。work item の Complete は呼び出し元の Worker が後で行う。
-    /// Complete の前にプロセスが止まっても、次の取り直しでは終端なので何もしない（冪等）。</para>
-    /// <para>トランザクションの最初に、終端でなく Cancel も受け付けていない実行の行をロックする（<see cref="IExecutionRepository.TryLockActiveUncancelledAsync"/>）。
-    /// ロックできなければ何もしない。読んでから書くと、判定のあとにコミットした Cancel の受け付けを Failed の書き込みで消すためである。</para>
-    /// <para>ロックの後に checkpoint と実行グラフを読み直し、中断の条件をもう一度確かめる。HTTP のノード再開は、実行の行を更新してから
-    /// 待機のノードの完了と checkpoint の削除を同じトランザクションで書くので、ロックの後に読めば再開の途中の状態は見えない。</para>
-    /// </remarks>
-    /// <param name="execution">取り直したときの実行行。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>結果と、トランザクションの後に読み直した実行行。</returns>
-    private async Task<(InterruptedFailOutcome Outcome, ExecutionRow? Latest)> TryFailInterruptedExecutionAsync(
-        ExecutionRow execution,
-        CancellationToken ct)
-    {
-        var (outcome, closed) = await executor.ExecuteReadCommittedAsync(
-                async (uow, innerCt) =>
-                {
-                    if (!await executions.TryLockActiveUncancelledAsync(uow, execution.ExecutionId, innerCt)
-                            .ConfigureAwait(false))
-                    {
-                        return (InterruptedFailOutcome.CancelledOrTerminal, (InterruptedExecutionGraphResult?)null);
-                    }
-
-                    var current = await executions.GetByIdAsync(uow, execution.TenantId, execution.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    var state = await ReadQueuedStartPersistedStateAsync(uow, execution.ExecutionId, innerCt)
-                        .ConfigureAwait(false);
-                    if (current is null
-                        || !state.HasNonEmptyGraph
-                        || state.HasValidCheckpoint
-                        || state.HasCompletedWaitNode)
-                    {
-                        return (InterruptedFailOutcome.NoLongerInterrupted, null);
-                    }
-
-                    var result = InterruptedExecutionGraph.CloseOpenNodes(state.GraphJson, DateTime.UtcNow);
-                    await ApplyUnstartedPermanentFailureAsync(uow, current, result.GraphJson, ownerGeneration: null, innerCt)
-                        .ConfigureAwait(false);
-                    return (InterruptedFailOutcome.Failed, result);
-                },
-                ct)
-            .ConfigureAwait(false);
-
-        if (closed is not null)
-        {
-            logger.InterruptedExecutionMarkedFailed(
-                execution.ExecutionId,
-                execution.TenantId,
-                closed.ClosedNodes.Count,
-                closed.ClosedNodes.Select(node => node.NodeName).FirstOrDefault() ?? string.Empty,
-                NodeFailureCodes.ExecutionInterrupted,
-                closed.Parsed);
-        }
-
-        var latest = outcome == InterruptedFailOutcome.NoLongerInterrupted
-            ? null
-            : await executor.ExecuteReadOnlyAsync(
-                    (uow, innerCt) => executions.GetByIdAsync(uow, execution.TenantId, execution.ExecutionId, innerCt),
-                    ct)
-                .ConfigureAwait(false);
-        return (outcome, latest);
-    }
-
-    /// <summary>
-    /// snapshot / checkpoint / 同一プロセス Engine から queued Start の載荷状態を読む。
-    /// </summary>
-    private async Task<QueuedStartHydration> LoadQueuedStartHydrationAsync(Guid executionId, CancellationToken ct)
-    {
-        var isEngineHydrated = engine.GetSnapshot(executionId.ToString()) is not null;
-        var state = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => ReadQueuedStartPersistedStateAsync(uow, executionId, innerCt),
-                ct)
-            .ConfigureAwait(false);
-
-        return new QueuedStartHydration(
-            state.HasNonEmptyGraph,
-            state.HasValidCheckpoint,
-            isEngineHydrated,
-            state.HasCompletedWaitNode);
-    }
-
-    /// <summary>
-    /// 永続化した checkpoint と実行グラフから、開始の work item の判定に使う値を読む。checkpoint を先に、実行グラフを後に読む。
-    /// </summary>
-    /// <remarks>
-    /// checkpoint が消えるのは、終端の実行の最後のグラフを投影が書くときと、実行を終端にするときだけで、どちらも同じトランザクションで消す。
-    /// トランザクションを張らない読み取りでも、この順なら「checkpoint は消えたがグラフは前のまま」という組は見えない。
-    /// 完了済みの待機のノードは、checkpoint が無く実行グラフが空でないときだけ調べる（JSON の解析を省く）。
-    /// </remarks>
-    private async Task<QueuedStartPersistedState> ReadQueuedStartPersistedStateAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        CancellationToken ct)
-    {
-        var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
-        var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
-        var graphJson = snapshot?.GraphJson;
-        var hasNonEmptyGraph = HasNonEmptyExecutionGraph(graphJson);
-        var hasValidCheckpoint = HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson);
-        var hasCompletedWaitNode = hasNonEmptyGraph
-            && !hasValidCheckpoint
-            && InterruptedExecutionGraph.HasCompletedWaitNode(graphJson);
-        return new QueuedStartPersistedState(graphJson, hasNonEmptyGraph, hasValidCheckpoint, hasCompletedWaitNode);
-    }
-
-    /// <summary>開始の work item の判定に使う、永続化した状態。</summary>
-    /// <param name="GraphJson">実行グラフ JSON。無ければ null。</param>
-    /// <param name="HasNonEmptyGraph">実行グラフが空でない。</param>
-    /// <param name="HasValidCheckpoint">正当な runtime checkpoint がある。</param>
-    /// <param name="HasCompletedWaitNode">完了済みの待機のノードがある（checkpoint が無く実行グラフが空でないときだけ調べる）。</param>
-    private readonly record struct QueuedStartPersistedState(
-        string? GraphJson,
-        bool HasNonEmptyGraph,
-        bool HasValidCheckpoint,
-        bool HasCompletedWaitNode);
-
-    /// <summary>AcceptStart が書く空グラフ定数と欠落以外を載荷済みとみなす。</summary>
-    private static bool HasNonEmptyExecutionGraph(string? graphJson) =>
-        !string.IsNullOrWhiteSpace(graphJson)
-        && !string.Equals(graphJson, EmptyGraphJson, StringComparison.Ordinal);
-
-    /// <summary>既存の runtime checkpoint 解析と同じ「正当」判定を使う。</summary>
-    private static bool HasValidRuntimeCheckpoint(string? checkpointJson) =>
-        ExecutionEngineSession.TryParseRuntimeCheckpoint(checkpointJson, out _, out _);
-
-    /// <summary>開始の work item を取り直したときに読んだ載荷状態。</summary>
-    /// <param name="HasNonEmptyGraph">実行グラフが空でない（開始済み）。</param>
-    /// <param name="HasValidCheckpoint">正当な runtime checkpoint がある（待機または物理の合流に達した）。</param>
-    /// <param name="IsEngineHydrated">同じプロセスの Engine に載っている。</param>
-    /// <param name="HasCompletedWaitNode">実行グラフに完了済みの待機のノードがある（待機から再開した後）。</param>
-    private readonly record struct QueuedStartHydration(
-        bool HasNonEmptyGraph,
-        bool HasValidCheckpoint,
-        bool IsEngineHydrated,
-        bool HasCompletedWaitNode);
-
-    /// <summary>未分類上限の投影更新結果。</summary>
-    private enum AttemptLimitOutcome
-    {
-        None,
-        RestartLost,
-        Failed
-    }
-
     /// <summary>開始前の Cancel の結果。</summary>
     private enum UnstartedCancelOutcome
     {
-        /// <summary>判定の時点で開始前でなかった（Engine に載っている、終端、正当な checkpoint がある）。</summary>
+        /// <summary>判定の時点で開始前でなかった（Engine に載っている、終端、保存済みのステップがある）。</summary>
         NotUnstarted,
 
         /// <summary>開始前と判定したが、書き込みのトランザクションで確かめ直すと開始前でなくなっていた。何も書いていない。</summary>
@@ -1460,7 +917,7 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// 未 Start（正当な runtime checkpoint が無い）なら hydrate せず Cancelled 終端する。
+    /// 未 Start（保存済みのステップが無い）なら hydrate せず Cancelled 終端する。
     /// </summary>
     /// <remarks>ここでの判定は書き込みの前の絞り込みで、確定はしない。書き込みのトランザクションで確かめ直す（<see cref="TerminateUnstartedAsCancelledAsync"/>）。</remarks>
     /// <param name="executionId">対象実行 ID。</param>
@@ -1468,7 +925,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
     /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
-    /// <param name="ownerGeneration">Worker の Cancel が入口で控えた所有の世代。Worker でなければ null。</param>
+    /// <param name="ownerGeneration">Worker の Cancel が入口で控えた所有の世代。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>結果。<see cref="UnstartedCancelOutcome.Terminated"/> 以外は協調 Cancel へ進む。</returns>
     private async Task<UnstartedCancelOutcome> TryTerminateUnstartedCancelAsync(
@@ -1477,7 +934,7 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid clientEventId,
         CommandDedupKey? dedupKey,
         AuditOrigin auditOrigin,
-        long? ownerGeneration,
+        long ownerGeneration,
         CancellationToken ct)
     {
         if (engine.GetSnapshot(executionId.ToString()) is not null)
@@ -1485,11 +942,7 @@ internal sealed class ExecutionLifecycleCommandService(
         if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return UnstartedCancelOutcome.NotUnstarted;
 
-        var checkpointDocument = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt),
-                ct)
-            .ConfigureAwait(false);
-        if (HasValidRuntimeCheckpoint(checkpointDocument?.CheckpointJson))
+        if (await engineSession.HasSavedStepAsync(executionId, ct).ConfigureAwait(false))
             return UnstartedCancelOutcome.NotUnstarted;
 
         var terminated = await TerminateUnstartedAsCancelledAsync(
@@ -1505,14 +958,14 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// Engine 未載荷かつ正当な runtime checkpoint が無い Cancel を hydrate せず Cancelled 終端する。
+    /// Engine 未載荷かつ保存済みのステップが無い Cancel を hydrate せず Cancelled 終端する。
     /// </summary>
     /// <param name="executionId">対象実行 ID。</param>
     /// <param name="execution">終端前の実行行。</param>
     /// <param name="clientEventId">Cancelled 事実の client event ID。</param>
     /// <param name="dedupKey">HTTP 冪等キー（WORKER では null になり得る）。</param>
     /// <param name="auditOrigin">WorkflowCancelled に残す Actor と相関 ID。</param>
-    /// <param name="ownerGeneration">Worker の Cancel が入口で控えた所有の世代。null ならトラッカーの世代で確かめる。</param>
+    /// <param name="ownerGeneration">Worker の Cancel が入口で控えた所有の世代。</param>
     /// <param name="ct">キャンセル。</param>
     /// <remarks>
     /// <para>残 Start work item を同一 UoW で Complete し、所有 seed の空 checkpoint を削除する。
@@ -1520,8 +973,8 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <para>分岐の子なら、同じ UoW で枝を Cancelled にして親へ知らせる（<see cref="NotifyChildTerminalInTransactionAsync"/>）。
     /// 知らせないと枝が Running のまま残り、親の合流が待ち続ける。さらに下の子への Cancel は、<see cref="CancelAsync"/> がこの判定より前に積むので、ここでは積まない。</para>
     /// <para>呼び出し元の判定は別のトランザクションの読み取りなので、書く前に同じトランザクションで確かめ直す。順に、
-    /// 終端でない実行行のロック（<see cref="IExecutionRepository.TryLockActiveAsync"/>）、所有の確認（<see cref="EnsureOwnershipHeldWithGenerationAsync"/>）、
-    /// checkpoint の読み直しを行う。終端になっていたか正当な checkpoint があれば、何も書かずに <see langword="false"/> を返す。
+    /// 終端でない実行行のロック（<see cref="IExecutionRepository.TryLockActiveAsync"/>）、所有の確認（<see cref="EnsureOwnershipHeldAsync"/>）、
+    /// checkpoint の読み直しを行う。終端になっていたか保存済みのステップがあれば、何も書かずに <see langword="false"/> を返す。
     /// 判定のあとに所有を失った Worker が、別の Worker の進めた実行を Cancelled で上書きし、checkpoint を消すことを防ぐ。</para>
     /// <para>ロックの順序は、投影の更新と同じ <c>executions</c> → 所有行である。逆にするとデッドロックになる。</para>
     /// </remarks>
@@ -1533,7 +986,7 @@ internal sealed class ExecutionLifecycleCommandService(
         Guid clientEventId,
         CommandDedupKey? dedupKey,
         AuditOrigin auditOrigin,
-        long? ownerGeneration,
+        long ownerGeneration,
         CancellationToken ct)
     {
         var cancelPayload = JsonSerializer.Serialize(
@@ -1546,11 +999,11 @@ internal sealed class ExecutionLifecycleCommandService(
                 if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
                     return false;
 
-                await EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration, innerCt).ConfigureAwait(false);
+                await EnsureOwnershipHeldAsync(uow, executionId, ownerGeneration, innerCt).ConfigureAwait(false);
 
                 var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt)
                     .ConfigureAwait(false);
-                if (HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson))
+                if (checkpoint is { CheckpointSeq: > 0 })
                     return false;
 
                 var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
@@ -1570,11 +1023,7 @@ internal sealed class ExecutionLifecycleCommandService(
                         innerCt)
                     .ConfigureAwait(false);
 
-                if (workQueue is not null)
-                {
-                    await workQueue.CompleteIncompleteStartItemsAsync(uow, executionId, innerCt)
-                        .ConfigureAwait(false);
-                }
+                await workQueue.CompleteIncompleteStartItemsAsync(uow, executionId, innerCt).ConfigureAwait(false);
 
                 await checkpointStore.DeleteAsync(uow, executionId, innerCt).ConfigureAwait(false);
                 await NotifyChildTerminalInTransactionAsync(
@@ -1628,156 +1077,94 @@ internal sealed class ExecutionLifecycleCommandService(
     }
 
     /// <summary>
-    /// Engine に載せる前の恒久失敗として投影を Failed にする。すでに終端なら触らない。
+    /// 続けられない実行を、Engine に載せずに終える。Cancel を受け付け済みなら Cancelled、そうでなければ失敗理由を付けて Failed にする。
     /// </summary>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>投影の更新が終わると完了するタスク。</returns>
     /// <remarks>
-    /// Worker が所有を取った後の失敗にだけ使う。入口で所有の世代を控え、無ければ何もせずに <see cref="ExecutionOwnershipLostException"/> にする。
-    /// 所有の無い Worker が、ほかの Worker の進めている実行を Failed にしないため。書くときは控えた世代で確かめる。
+    /// <para>復元できないとき、進まない復元が上限に達したとき、work item の試行が上限に達したときに、Worker が所有を取った後に呼ぶ。
+    /// 入口で所有の世代を控え、書くときに確かめる。所有の無い Worker が、ほかの Worker の進めている実行を終わらせないため。</para>
+    /// <para>失敗理由は Node にしか置けないので、途中だった Node を Failed で閉じて残す。グラフは保存済みの Checkpoint から作り、読めなければ投影のグラフを使う
+    /// （表示のためだけで、判断には使わない）。途中の Node が無ければ、理由はログにだけ残る。Cancelled にするときはグラフを変えない。</para>
+    /// <para>実行の状態・グラフ・待機・Checkpoint の削除・（分岐の子なら）親への通知・（物理分岐の親なら）未終端の子への Cancel を、1 つのトランザクションで書く。
+    /// 載ったままの Engine は、終わった実行を進めないように先に降ろす。</para>
     /// </remarks>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="failureCode">途中だった Node に残す失敗理由（<see cref="NodeFailureCodes"/>）。Cancel を適用する途中なら null（Cancelled にする）。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>この呼び出しで終端にしたとき <see langword="true"/>。実行が無いか、すでに終端なら <see langword="false"/>。</returns>
     /// <exception cref="ExecutionOwnershipLostException">所有が無いか、所有を失っていたとき。何も書かない。</exception>
-    public async Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct)
+    public async Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct)
     {
         var ownerGeneration = RequireOwnerGeneration(executionId);
         await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
         var tenantId = tenantContext.GetRequiredTenantId();
+        engine.AbortAndUnload(executionId.ToString());
 
-        var marked = await executor.ExecuteReadCommittedAsync(
+        var ended = await executor.ExecuteReadCommittedAsync(
             async (uow, innerCt) =>
             {
-                // 読んでから書く間に、並行する Cancel の終端を Failed で上書きしないように、先にロックする。
+                // 読んでから書く間に、並行する Cancel の受け付けや終端を上書きしないように、先にロックする。
                 if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
-                    return false;
+                    return null;
 
-                var execution = await executions.GetByIdAsync(uow, tenantId, executionId, innerCt)
-                    .ConfigureAwait(false);
-                if (execution is null)
-                    return false;
+                await EnsureOwnershipHeldAsync(uow, executionId, ownerGeneration, innerCt).ConfigureAwait(false);
+                if (await executions.GetByIdAsync(uow, tenantId, executionId, innerCt).ConfigureAwait(false) is not { } execution)
+                    return null;
 
-                var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
-                    .ConfigureAwait(false);
-                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, ownerGeneration, innerCt)
-                    .ConfigureAwait(false);
-                return true;
+                var graphJson = await ReadLastGraphJsonAsync(uow, executionId, innerCt).ConfigureAwait(false);
+                var end = execution.CancelRequested || failureCode is null
+                    ? new UnrecoverableEnd(ExecutionProjectionStatuses.Cancelled, graphJson, FailedNodeCount: 0)
+                    : UnrecoverableEnd.Fail(graphJson, failureCode);
+                await WriteUnrecoverableEndAsync(uow, executionId, end, innerCt).ConfigureAwait(false);
+                return end;
             },
             ct).ConfigureAwait(false);
+        if (ended is null)
+            return false;
 
-        if (marked)
-            logger.UnstartedPermanentFailureMarked(executionId, tenantId);
+        logger.UnrecoverableExecutionEnded(executionId, tenantId, ended.Status, failureCode, ended.FailedNodeCount);
+        return true;
     }
 
-    /// <summary>
-    /// 未分類例外の試行上限。載荷済みなら Failed にせず checkpoint を残し <c>restartLost</c> を付ける。
-    /// 未載荷なら <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。
-    /// </summary>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>投影の更新が終わると完了するタスク。</returns>
-    /// <remarks>所有の扱いは <see cref="MarkUnstartedPermanentFailureAsync"/> と同じ。</remarks>
-    /// <exception cref="ExecutionOwnershipLostException">所有が無いか、所有を失っていたとき。何も書かない。</exception>
-    public async Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct)
-    {
-        var ownerGeneration = RequireOwnerGeneration(executionId);
-        await authorization.EnsureExecutionsWriteAsync(ct).ConfigureAwait(false);
-        var tenantId = tenantContext.GetRequiredTenantId();
-
-        var outcome = await executor.ExecuteReadCommittedAsync(
-            async (uow, innerCt) =>
-            {
-                // 恒久の失敗と同じく、先にロックしてから読む。
-                if (!await executions.TryLockActiveAsync(uow, executionId, innerCt).ConfigureAwait(false))
-                    return AttemptLimitOutcome.None;
-
-                var execution = await executions.GetByIdAsync(uow, tenantId, executionId, innerCt)
-                    .ConfigureAwait(false);
-                if (execution is null)
-                    return AttemptLimitOutcome.None;
-
-                var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, innerCt)
-                    .ConfigureAwait(false);
-                var checkpoint = await checkpointStore.GetByExecutionIdAsync(uow, executionId, innerCt)
-                    .ConfigureAwait(false);
-                var hydrated = HasNonEmptyExecutionGraph(snapshot?.GraphJson)
-                    || HasValidRuntimeCheckpoint(checkpoint?.CheckpointJson);
-                if (hydrated)
-                {
-                    await EnsureOwnershipHeldWithGenerationAsync(uow, executionId, ownerGeneration, innerCt)
-                        .ConfigureAwait(false);
-                    await executions.MarkRestartLostAsync(uow, executionId, innerCt).ConfigureAwait(false);
-                    return AttemptLimitOutcome.RestartLost;
-                }
-
-                await ApplyUnstartedPermanentFailureAsync(uow, execution, snapshot?.GraphJson, ownerGeneration, innerCt)
-                    .ConfigureAwait(false);
-                return AttemptLimitOutcome.Failed;
-            },
-            ct).ConfigureAwait(false);
-
-        switch (outcome)
-        {
-            case AttemptLimitOutcome.RestartLost:
-                logger.HydratedAttemptLimitKeptCheckpoint(executionId, tenantId);
-                return;
-            case AttemptLimitOutcome.Failed:
-                logger.UnstartedPermanentFailureMarked(executionId, tenantId);
-                return;
-            case AttemptLimitOutcome.None:
-                return;
-            default:
-                throw new InvalidOperationException($"Unsupported attempt limit outcome: {outcome}");
-        }
-    }
-
-    /// <summary>
-    /// 未載荷の恒久／上限失敗、またはプロセスの停止で中断した実行として Failed にし checkpoint を削除する。
-    /// 分岐の子なら、同じトランザクションで分岐を Failed にし、親へ <c>child.completed</c> の Resume を積む。
-    /// 物理分岐の親なら、同じトランザクションで未終端の子へ Cancel を積む。
-    /// </summary>
-    /// <remarks>
-    /// 開始できなかった子と中断した子も、分岐の子なら同じ UoW で枝を Failed にして親へ知らせる（<see cref="NotifyChildTerminalInTransactionAsync"/>）。
-    /// 知らせないと、分岐が Running のまま残り、親の合流が待ち続ける。
-    /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まった親は、中断として Failed になる一方で子が動き続けるので、子へ Cancel を積む（子が無ければ何もしない）。
-    /// 所有を失った Worker が、別の Worker の進めた実行を Failed にしないように、実行の状態を書いた後・checkpoint の削除の前に所有を確かめる（<see cref="EnsureOwnershipHeldWithGenerationAsync"/>）。
-    /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="execution">終端にする実行行。</param>
-    /// <param name="graphJson">書き込む実行グラフ JSON。null なら空のグラフ。</param>
-    /// <param name="ownerGeneration">呼び出し元が控えた所有の世代。null ならトラッカーの世代で確かめる。</param>
-    /// <param name="innerCt">キャンセル。</param>
-    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。トランザクション全体を戻す。</exception>
-    private async Task ApplyUnstartedPermanentFailureAsync(
+    private async Task WriteUnrecoverableEndAsync(
         ICoreUnitOfWork uow,
-        ExecutionRow execution,
-        string? graphJson,
-        long? ownerGeneration,
-        CancellationToken innerCt)
+        Guid executionId,
+        UnrecoverableEnd end,
+        CancellationToken ct)
     {
-        graphJson ??= EmptyGraphJson;
-        await terminalRecorder
-            .RecordWithGraphAsync(uow, execution.ExecutionId, ExecutionProjectionStatuses.Failed, graphJson, innerCt)
-            .ConfigureAwait(false);
-        await EnsureOwnershipHeldWithGenerationAsync(uow, execution.ExecutionId, ownerGeneration, innerCt)
-            .ConfigureAwait(false);
-        await checkpointStore.DeleteAsync(uow, execution.ExecutionId, innerCt).ConfigureAwait(false);
-        await NotifyChildTerminalInTransactionAsync(
-                uow,
-                execution.ExecutionId,
-                ExecutionProjectionStatuses.Failed,
-                innerCt)
-            .ConfigureAwait(false);
-
+        await terminalRecorder.RecordWithGraphAsync(uow, executionId, end.Status, end.GraphJson, ct).ConfigureAwait(false);
+        await checkpointStore.DeleteAsync(uow, executionId, ct).ConfigureAwait(false);
+        await NotifyChildTerminalInTransactionAsync(uow, executionId, end.Status, ct).ConfigureAwait(false);
         if (forkChildCoordinator is not null)
+            await forkChildCoordinator.CascadeCancelToRunningChildrenAsync(uow, executionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>最後に分かっている実行グラフ。保存済みの Checkpoint から作れなければ、投影のグラフ。</summary>
+    private async Task<string> ReadLastGraphJsonAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
+    {
+        var document = await checkpointStore.GetByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
+        if (document is { CheckpointSeq: > 0 } && ExecutionCheckpointProjector.TryBuildGraphJson(document) is { } savedGraph)
+            return savedGraph;
+
+        var snapshot = await executions.GetSnapshotByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
+        return snapshot?.GraphJson ?? EmptyGraphJson;
+    }
+
+    /// <summary>続けられない実行の終わり方。</summary>
+    /// <param name="Status">書く終端の投影 status。</param>
+    /// <param name="GraphJson">書く実行グラフ JSON。</param>
+    /// <param name="FailedNodeCount">失敗理由を残した Node の数。</param>
+    private sealed record UnrecoverableEnd(string Status, string GraphJson, int FailedNodeCount)
+    {
+        /// <summary>途中だった Node に失敗理由を付けて Failed にする。</summary>
+        public static UnrecoverableEnd Fail(string graphJson, string failureCode)
         {
-            await forkChildCoordinator
-                .CascadeCancelToRunningChildrenAsync(uow, execution.ExecutionId, innerCt)
-                .ConfigureAwait(false);
+            var closed = OpenNodeFailureGraph.CloseOpenNodes(graphJson, failureCode, DateTime.UtcNow);
+            return new UnrecoverableEnd(ExecutionProjectionStatuses.Failed, closed.GraphJson, closed.ClosedNodeCount);
         }
     }
 
     /// <summary>
-    /// Engine の終端を通らずに終端にした実行（Cancel した子、開始前の Cancel、開始できなかった子、中断した子）が分岐の子なら、
+    /// Engine の終端を通らずに終端にした実行（Cancel した子、開始前の Cancel、続けられなかった子）が分岐の子なら、
     /// 同じ UoW で枝の状態を書いて親へ <c>child.completed</c> の Resume を予約する。
     /// </summary>
     /// <remarks>
@@ -1785,7 +1172,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// 両方から知らせても、枝は書き直さず、親への Resume が重なるだけで合流は 1 回しか進まない。
     /// 失敗か取り消しの子は output・states・vars を合流に使わないので null で知らせる。分岐の子でなければ通知は何もしない。</para>
     /// <para>さらに下の子への Cancel は積まない。必要な経路が呼び出し側で積む（Cancel は <see cref="CancelAsync"/> が開始前の判定より前に積み、
-    /// 開始できなかった子と中断した子は <see cref="ApplyUnstartedPermanentFailureAsync"/> が積む）。</para>
+    /// 続けられなかった子は <see cref="EndUnrecoverableAsync"/> が積む）。</para>
     /// <para>Fork の調整役が無い構成（<c>forkChildCoordinator</c> が null）では何もしない。</para>
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
@@ -1812,34 +1199,6 @@ internal sealed class ExecutionLifecycleCommandService(
                 varsJson: null,
                 innerCt)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>投影ステータスが終端（Succeeded / Failed / Cancelled 等）かどうか。</summary>
-    /// <param name="status">投影 status 文字列。</param>
-    /// <returns>終端なら true。</returns>
-    internal static bool IsTerminalExecutionProjectionStatus(string status) =>
-        ExecutionProjectionStatuses.IsTerminal(status);
-
-    /// <summary>同一プロセス Start の入力束。</summary>
-    /// <remarks><see cref="AuditOrigin"/> は新規 Start の WorkflowStarted だけに使う。</remarks>
-    private sealed record ExecuteStartInProcessArgs(
-        StartExecutionRequest Request,
-        string? RequestHash,
-        CommandDedupKey? DedupKey,
-        Guid TenantId,
-        Guid DefinitionId,
-        DefinitionVersionRow VersionRow,
-        Guid? ExecutionId,
-        InheritedChildStart? Inherited = null)
-    {
-        /// <summary>
-        /// 新規 Start の WorkflowStarted に残す Actor と相関 ID。受理済みの Start（QueuedStart）は
-        /// WorkflowStarted を受理時に書き終えているので使わない。
-        /// </summary>
-        public AuditOrigin AuditOrigin { get; init; } = AuditOrigin.System;
-
-        /// <summary>Hosted Fork の枝の開始のときの指定。Worker の子 Start だけ設定する。</summary>
-        public ForkBranchStart? ForkBranch { get; init; }
     }
 
     /// <summary>キュー受理 Start の入力束。</summary>

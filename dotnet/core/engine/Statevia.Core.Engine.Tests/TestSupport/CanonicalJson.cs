@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Statevia.Core.Engine.Abstractions;
+using Statevia.Core.Engine.Engine;
 
 namespace Statevia.Core.Engine.Tests.TestSupport;
 
@@ -30,10 +31,19 @@ internal static class CanonicalJson
             .. nodes.Order(StringComparer.Ordinal),
             .. edges.Order(StringComparer.Ordinal),
             $"vars={Write(checkpoint.Context.Vars)}",
-            $"states={Write(checkpoint.Context.States)}",
+            $"states={Write(StatesOf(checkpoint))}",
             $"output={Write(checkpoint.Context.WorkflowOutput)}"
         ]);
     }
+
+    /// <summary>ノードを指す State を出力に戻した、Context の states を返す。</summary>
+    /// <param name="checkpoint">Checkpoint。</param>
+    /// <returns>State 名 → <c>{ output }</c>。</returns>
+    public static object? StatesOf(ExecutionRuntimeCheckpoint checkpoint) =>
+        WorkflowExecutionContext
+            .CreateFromCheckpoint(checkpoint.Context, checkpoint.ExecutionId, checkpoint.DefinitionName, checkpoint.Graph)
+            .ExportForkParentContext()
+            .States;
 
     private static JsonNode? Sort(JsonNode? node) => node switch
     {

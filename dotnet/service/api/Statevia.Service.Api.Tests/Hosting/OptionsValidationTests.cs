@@ -198,6 +198,48 @@ public sealed class OptionsValidationTests
         Assert.Contains("MaxAttempts", ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>復元を続けてよい回数が範囲（1〜1000）の外だと、Options の解決で失敗する。</summary>
+    /// <param name="value">設定する回数。</param>
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1001")]
+    public void WorkerRuntimeOptions_WhenMaxConsecutiveRestoresOutOfRange_Throws(string value)
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddStateviaServiceApi(BuildValidConfiguration(new Dictionary<string, string?>
+        {
+            ["Statevia:Runtime:Worker:MaxConsecutiveRestores"] = value
+        }));
+        using var provider = services.BuildServiceProvider();
+
+        // Act
+        var act = () => _ = provider.GetRequiredService<IOptions<WorkerRuntimeOptions>>().Value;
+
+        // Assert
+        var ex = Assert.Throws<OptionsValidationException>(act);
+        Assert.Contains("MaxConsecutiveRestores", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Worker に設定した復元の上限が、復元を数える処理の設定へ渡る。</summary>
+    [Fact]
+    public void ExecutionRestoreOptions_UsesWorkerSetting()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddStateviaServiceApi(BuildValidConfiguration(new Dictionary<string, string?>
+        {
+            ["Statevia:Runtime:Worker:MaxConsecutiveRestores"] = "7"
+        }));
+        using var provider = services.BuildServiceProvider();
+
+        // Act
+        var restore = provider.GetRequiredService<IOptions<Statevia.Core.Application.Configuration.ExecutionRestoreOptions>>().Value;
+
+        // Assert
+        Assert.Equal(7, restore.MaxConsecutiveRestores);
+    }
+
     /// <summary>Worker DrainTimeout が負の値か 1 時間を超えると Options 解決で失敗する。</summary>
     /// <param name="drainTimeout">設定するドレインの上限時間。</param>
     [Theory]

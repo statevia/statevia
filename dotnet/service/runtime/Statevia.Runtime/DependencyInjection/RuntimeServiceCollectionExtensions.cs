@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Statevia.Core.Application.Configuration;
 using Statevia.Core.Application.Contracts.Limits;
 using Statevia.Core.Application.Contracts.Security;
 using Statevia.Core.Application.Scheduling;
@@ -115,7 +116,7 @@ public static class RuntimeServiceCollectionExtensions
     }
 
     /// <summary>
-    /// ホストの停止の猶予のうち、ドレインの上限時間に上乗せする分。上限時間で手放す後片付け（Engine に適用済みの再開の記録が終わるのを待つ 10 秒、記録を打ち切ったときのロールバックと配送を FAILED にする補助の更新で 5 秒ずつ、所有の解放と work item の Release で合わせて 10 秒、続くセッションの終了で 10 秒まで）と、
+    /// ホストの停止の猶予のうち、ドレインの上限時間に上乗せする分。上限時間で手放す後片付け（適用済みの操作の記録が終わるのを待つ 10 秒、記録を打ち切ったときのロールバックと配送を FAILED にする補助の更新で 5 秒ずつ、所有の解放と work item の Release で合わせて 10 秒、続くセッションの終了で 10 秒まで）と、
     /// ほかのホストサービスの停止が収まる長さにする。
     /// </summary>
     private static readonly TimeSpan HostShutdownMarginOverDrain = TimeSpan.FromSeconds(50);
@@ -186,10 +187,17 @@ public static class RuntimeServiceCollectionExtensions
                     and <= WorkerRuntimeOptions.MaxMaxAttempts,
                 "Statevia:Runtime:Worker:MaxAttempts must be between 1 and 1000.")
             .Validate(
+                static options => options.MaxConsecutiveRestores is >= WorkerRuntimeOptions.MinMaxConsecutiveRestores
+                    and <= WorkerRuntimeOptions.MaxMaxConsecutiveRestores,
+                "Statevia:Runtime:Worker:MaxConsecutiveRestores must be between 1 and 1000.")
+            .Validate(
                 static options => options.DrainTimeout >= WorkerRuntimeOptions.MinDrainTimeout
                     && options.DrainTimeout <= WorkerRuntimeOptions.MaxDrainTimeout,
                 "Statevia:Runtime:Worker:DrainTimeout must be between 00:00:00 and 01:00:00.")
             .ValidateOnStart();
+        services.AddOptions<ExecutionRestoreOptions>()
+            .Configure<IOptions<WorkerRuntimeOptions>>(
+                static (restore, worker) => restore.MaxConsecutiveRestores = worker.Value.MaxConsecutiveRestores);
         services.AddSingleton(ReadActionTimeout(configuration));
         return services;
     }

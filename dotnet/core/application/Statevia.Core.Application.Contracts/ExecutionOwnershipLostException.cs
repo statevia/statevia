@@ -43,4 +43,10 @@ public sealed class ExecutionOwnershipLostException : Exception
     /// <returns>作った例外。</returns>
     public static ExecutionOwnershipLostException ForGeneration(Guid executionId, long ownerGeneration) =>
         new($"The worker lost ownership of execution '{executionId:D}' (generation {ownerGeneration}).");
+
+    /// <summary>所有を控えていない実行の記録を書こうとしたことを表す例外を作る。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <returns>作った例外。</returns>
+    public static ExecutionOwnershipLostException NotHeld(Guid executionId) =>
+        new($"The worker does not hold ownership of execution '{executionId:D}'.");
 }

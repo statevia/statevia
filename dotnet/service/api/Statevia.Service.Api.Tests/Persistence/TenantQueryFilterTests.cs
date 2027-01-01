@@ -39,7 +39,6 @@ public sealed class TenantQueryFilterTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             });
             await seed.SaveChangesAsync();
         }
@@ -100,7 +99,6 @@ public sealed class TenantQueryFilterTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
             seed.Executions.Add(new ExecutionRow
             {
@@ -112,7 +110,6 @@ public sealed class TenantQueryFilterTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
             await seed.SaveChangesAsync();
         }

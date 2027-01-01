@@ -154,7 +154,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         {
             try
             {
-                instance.SetOutput(outcome.StateName, outcome.Output, outcome.Scope);
+                instance.SetOutput(outcome.StateName, outcome.Output, outcome.Scope, outcome.NodeId);
             }
             catch (StateExecutionFailedException exception)
             {
@@ -183,6 +183,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         IReadOnlyList<PhysicalJoinContextFragment>? contextMerges) =>
         Commit(instance, step =>
         {
+            instance.CompleteHostedFork();
             foreach (var fragment in contextMerges ?? [])
             {
                 instance.Context.ApplyJoinFragment(fragment);
@@ -204,7 +205,8 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     /// <remarks>
     /// <para>配送ポリシーが <see cref="ActionDeliveryPolicy.NoRedeliver"/> のノードは呼ばずに <c>Failed</c>（<see cref="CheckpointFailureCodes.ActionOutcomeUnknown"/>）にし、
     /// 実行を <c>Failed</c> で終える。遷移は評価しない（<c>on.Failed</c> も辿らない）。成功にも黙った再実行にもしない。</para>
-    /// <para>再発行するノードが無ければステップを作らない（待機だけが残る実行など）。遷移と入力は評価し直さない。</para>
+    /// <para>合流していない Hosted の Fork があれば、展開をもう一度通知する（<see cref="ExecutionRuntimeCheckpoint.PendingForks"/>）。</para>
+    /// <para>再発行するノードも通知する Fork も無ければ、ステップを作らない（待機だけが残る実行など）。遷移と入力は評価し直さない。</para>
     /// </remarks>
     /// <param name="instance">実行インスタンス。</param>
     /// <param name="deliveryPolicy">State 名から配送ポリシーを返す関数。</param>
@@ -216,7 +218,8 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                 .Where(node => node.CompletedAt is null
                     && !string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            if (dispatched.Count == 0 || instance.IsCompleted || instance.IsCancelled || instance.IsFailed)
+            step.ForkExpansions.AddRange(instance.RecreatePendingForkExpansions());
+            if ((dispatched.Count == 0 && step.ForkExpansions.Count == 0) || instance.IsCompleted || instance.IsCancelled || instance.IsFailed)
             {
                 step.Dropped = true;
                 return;
@@ -361,6 +364,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         }
 
         instance.ReleaseBranchScopes();
+        instance.CompleteHostedFork();
         step.ClearFollowUps();
     }
 
@@ -539,7 +543,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         var outer = instance.ContextOf(scope.Episode.Parent);
         foreach (var arrived in scope.Episode.GetArrivals())
         {
-            outer.ApplyJoinFragment(arrived.Context.ExportBranchWrites());
+            outer.ApplyInProcessBranch(arrived.Context);
         }
 
         instance.CompleteInProcessFork(scope.Episode);
@@ -609,7 +613,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
         // Join の集約 input を当該 State の output として Context へ記録する。
         // これにより when.path の $.states.<Join>.output… 参照と output: $.vars… 代入が
         // 通常 State と同じ規則で機能する（未記録だと条件が常に path_not_found になる）。
-        instance.SetOutput(joinStateName, joinInputs, scope);
+        instance.SetOutput(joinStateName, joinInputs, scope, nodeId);
 
         var (transition, routingDiag) = EvaluateTransition(instance, joinStateName, Fact.Joined, scope);
         if (routingDiag is not null)
@@ -768,14 +772,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             if (isHostedFork())
             {
                 // Hosted: 物理子展開。同一インスタンス上では分岐を走らせない。各枝は Fork 到達時点の親の vars / states を引き継ぐ。
-                var parentContext = instance.ContextOf(scope);
-                step.ForkExpansions.Add(new ForkExpansionEvent(
-                    instance.ExecutionId,
-                    stateName,
-                    nodeId,
-                    plans,
-                    parentContext.Input,
-                    parentContext.ExportForkParentContext()));
+                step.ForkExpansions.Add(instance.BeginHostedFork(stateName, nodeId, plans));
                 return;
             }
 
