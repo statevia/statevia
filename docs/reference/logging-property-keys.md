@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.26 |
+| Version | 1.27 |
 | 更新日 | 2027-01-01 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.27（2027-01-01）**: 休止した（待機か Join 待ちだけが残った）実行を Engine から降ろしたログ（`30044`、Information）を足した。動いている実行への待機の再開を適用して work item を終えたログ（`70023`、Information）と、適用する前に実行が降りたか保存できなかったので、試行に数えずに戻したログ（`70024`、Information）も足した。キーは既存の `WorkItemId` / `ExecutionId` / `TenantId` を使う。`30041` は `30044` にまとめ、待機の通知で保存する処理を無くしたので `70407` も廃止した。番号は使い回さない。
 
 **Version 1.26（2027-01-01）**: 投影を保存済みの Checkpoint だけから作るようにし、再開の後の待ちを無くしたので、ログ `30001`・`30011`・`30032`・`70408` を廃止した。`30012` は「物理 Join の完了後に、合流のノードが時間内に閉じなかった」（Warning）だけを表す。`30312` は文面を「合流の断面の記録を飛ばした」に直した（投影は飛ばさないため）。キーは変えていない。
 
@@ -187,7 +189,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ドレインの上限時間 | `DrainTimeoutMs` | Worker | 同じログ（`70011`）。ミリ秒。`Statevia:Runtime:Worker:DrainTimeout` |
 | 打ち切った件数 | `AbandonedCount` | Worker | ドレインの上限時間切れ（`70013`）。打ち切って手放す実行の件数 |
 | 打ち切った実行 | `ExecutionIds` | Worker | 同じログ（`70013`）。実行の UUID をカンマ区切りで並べる。`MaxConcurrency` の上限（64）を超えない |
-| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`）・同じ実行を処理中で戻したとき（`70017`）・そのとき戻せなかったとき（`70018`）・所有を取る前の例外で戻したとき（`70019`） |
+| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`）・同じ実行を処理中で戻したとき（`70017`）・そのとき戻せなかったとき（`70018`）・所有を取る前の例外で戻したとき（`70019`）・動いている実行への再開を終えたとき（`70023`）・戻したとき（`70024`） |
 | work item 種別 | `WorkItemKind` | Worker | Start / Resume / Cancel |
 | 恒久失敗理由 | `FailureReason` | Worker | `restore_invalid` / `definition_version_missing` / `max_attempts`。YAML 全文は出さない |
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |
@@ -200,7 +202,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 待機のノード ID | `NodeId` | Application | 再開を受け付けたログ（`30028`）と、照合の外れた `Resume` を終えたログ（`30029`）。work item が指した待機のノード |
 | 配送回数 | `DeliveryCount` | Engine | 結果が分からない Action を呼び直さずに失敗にしたログ（`50023`）。同じ Action を呼ぶと決めた回数（1 始まり） |
 | イベント名 | `EventName` | Application | 同じログ（`30028` / `30029`）。再開のイベント名。利用者が定義した名前で、値は機密ではない |
-| 照合が外れた理由 | `SkipReason` | Application（Worker） | 照合の外れた `Resume` を終えたログ（`30029`）。`WaitNotActive`（待機が無い・解消済み）/ `EventNotAllowed` |
+| 照合が外れた理由 | `SkipReason` | Application（Worker） | 照合の外れた `Resume` を適用しなかったログ（`30029`）。待機を閉じたステップの保存がまだなら、続けて `70024` を出して取り直す。`WaitNotActive`（待機が無い・解消済み）/ `EventNotAllowed` |
 | 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更、テナント上限による作成の拒否 | 監査。平文・ハッシュは出さない |
 | 操作対象ユーザー | `TargetUserId` | 管理者パスワード更新 | `users.user_id` |
 | 操作対象 Principal | `TargetPrincipalId` | Project メンバー変更 | `principals.principal_id`。シークレットは出さない |

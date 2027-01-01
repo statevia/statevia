@@ -28,8 +28,8 @@ internal sealed class ExecutionResumeRecorder(
         await eventDeliveryDedup.FindAsync(uow, resume.TenantId, executionId, resume.ApplicationId, ct).ConfigureAwait(false)
             is not null;
 
-    /// <summary>保存する断面が適用中の再開の待機を閉じていれば、再開の記録を書く。控えが無いか、まだ閉じていなければ何もしない。</summary>
-    /// <remarks>実行の状態か所有の確かめを済ませた、Checkpoint の保存と同じトランザクションで呼ぶ。</remarks>
+    /// <summary>保存する断面が閉じた、適用中の再開をすべて記録する。控えが無いか、まだ閉じていなければ何もしない。</summary>
+    /// <remarks>1 つの断面が複数の待機を閉じていることがある（並列分岐の待機を続けて再開したとき）。実行の状態か所有の確かめを済ませた、Checkpoint の保存と同じトランザクションで呼ぶ。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="checkpoint">保存する断面。</param>
@@ -41,12 +41,14 @@ internal sealed class ExecutionResumeRecorder(
         ExecutionRuntimeCheckpoint checkpoint,
         CancellationToken ct)
     {
-        if (ownership.GetPendingResumeOrNull(executionId) is not { } resume
-            || !resume.IsClosedBy(checkpoint)
-            || await IsAppliedAsync(uow, executionId, resume, ct).ConfigureAwait(false))
-        {
+        foreach (var resume in ownership.GetPendingResumes(executionId).Where(resume => resume.IsClosedBy(checkpoint)))
+            await RecordAsync(uow, executionId, resume, ct).ConfigureAwait(false);
+    }
+
+    private async Task RecordAsync(ICoreUnitOfWork uow, Guid executionId, PendingResume resume, CancellationToken ct)
+    {
+        if (await IsAppliedAsync(uow, executionId, resume, ct).ConfigureAwait(false))
             return;
-        }
 
         var now = DateTime.UtcNow;
         await eventDeliveryDedup
@@ -80,6 +82,15 @@ internal sealed class ExecutionResumeRecorder(
 /// <param name="Origin">監査イベントに残す Actor と相関 ID。</param>
 internal sealed record PendingResume(Guid ApplicationId, Guid TenantId, string NodeId, string PayloadJson, AuditOrigin Origin)
 {
+    private readonly TaskCompletionSource<bool> _settled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>待機を閉じたステップの保存が決まると完了する。保存したら <see langword="true"/>、いまの所有では保存できなかったら <see langword="false"/>。</summary>
+    public Task<bool> Settled => _settled.Task;
+
+    /// <summary>保存できたかを、待っている側へ知らせる。2 度目からは何もしない。</summary>
+    /// <param name="isSaved">待機を閉じたステップを保存したか。</param>
+    public void Settle(bool isSaved) => _settled.TrySetResult(isSaved);
+
     /// <summary>断面で、この待機が再開によって閉じているか。</summary>
     /// <remarks>Cancel が先に待機を閉じたときは、再開は適用されていないので <see langword="false"/> になる。</remarks>
     /// <param name="checkpoint">確かめる断面。</param>

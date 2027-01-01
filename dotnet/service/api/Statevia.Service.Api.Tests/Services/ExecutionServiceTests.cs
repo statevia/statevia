@@ -8,6 +8,7 @@ using Statevia.Core.Application.Contracts.Auditing;
 using Statevia.Core.Application.Services;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Engine;
+using Statevia.Core.Engine.FSM;
 using Statevia.Infrastructure.Persistence;
 using Statevia.Infrastructure.Persistence.Repositories;
 using Statevia.Service.Api.Hosting;
@@ -229,26 +230,32 @@ public sealed class ExecutionServiceTests
 
         public string ExportExecutionGraph(string executionId) => GraphJsonToReturn;
 
+        /// <summary>ステップの保存の途中か。<see cref="WaitForIdleAsync"/> で待つと保存が終わる。</summary>
+        public bool IsSavingStep { get; set; }
+
+        /// <summary>保存の終わりを待つ上限を過ぎても、保存が終わらないことにするか。</summary>
+        public bool IsStepSaveStuck { get; set; }
+
         /// <summary>実 Engine と同じく、動いている Action が終わるまで戻らない。</summary>
         public async Task WaitForIdleAsync(string executionId, CancellationToken cancellationToken = default)
         {
+            if (IsStepSaveStuck)
+                throw new OperationCanceledException("The step save did not finish in time.");
+
+            IsSavingStep = false;
             while (ExecutionOwnershipService.HasRunningNonWaitNodes(GraphJsonToReturn))
                 await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
         }
 
         /// <summary>実 Engine と同じく、終端でなく Action が動いている間は戻らない。</summary>
         public Task WaitForSettledAsync(string executionId, CancellationToken cancellationToken = default) =>
+            IsSavingStep ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) :
             SnapshotToReturn is { IsTerminal: false }
             && ExecutionOwnershipService.HasRunningNonWaitNodes(GraphJsonToReturn)
                 ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
                 : Task.CompletedTask;
 
         public void SetCheckpointSink(ICheckpointSink? sink)
-        {
-            // no-op for tests
-        }
-
-        public void SetSuspendHandler(Func<string, string, Task>? handler)
         {
             // no-op for tests
         }
@@ -390,6 +397,41 @@ public sealed class ExecutionServiceTests
             UnloadCalls += 1;
             SnapshotToReturn = null;
             return true;
+        }
+
+        public bool HasPendingWait(string executionId) =>
+            SnapshotToReturn is { IsTerminal: false } && ReadPendingWaits(GraphJsonToReturn).Count > 0;
+
+        /// <summary>設定時、<see cref="TryUnloadParked"/> が判定の前に 1 回だけ呼ぶ（降ろす直前に再開や Cancel が入った状態を作る）。</summary>
+        public Action? BeforeTryUnloadParked { get; set; }
+
+        /// <summary>設定時、<see cref="TryUnloadParked"/> がこの順で返す。尽きたらグラフから決める。</summary>
+        public Queue<ParkedUnloadResult> ParkedUnloadResults { get; } = new();
+
+        /// <summary>実 Engine と同じく、終端でなく、未完了のノードが待機だけなら降ろす。</summary>
+        public ParkedUnloadResult TryUnloadParked(string executionId)
+        {
+            var before = BeforeTryUnloadParked;
+            BeforeTryUnloadParked = null;
+            before?.Invoke();
+            if (ParkedUnloadResults.TryDequeue(out var configured) && configured is not ParkedUnloadResult.Unloaded)
+                return configured;
+            if (SnapshotToReturn is null)
+                return ParkedUnloadResult.Unloaded;
+            if (SnapshotToReturn.IsTerminal || HasOpenAction(GraphJsonToReturn))
+                return ParkedUnloadResult.NotParked;
+
+            Unload(executionId);
+            return ParkedUnloadResult.Unloaded;
+        }
+
+        private static bool HasOpenAction(string graphJson)
+        {
+            using var graph = JsonDocument.Parse(graphJson);
+            return graph.RootElement.TryGetProperty("nodes", out var nodes)
+                && nodes.EnumerateArray().Any(node =>
+                    node.GetProperty("nodeType").GetString() != "Wait"
+                    && !(node.TryGetProperty("completedAt", out var completedAt) && completedAt.ValueKind is JsonValueKind.String));
         }
     }
 
@@ -2652,6 +2694,87 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, engine.AbortCalls);
     }
 
+    /// <summary>無進捗の上限がステップの保存の途中に当たったら、打ち切らずに保存の終わりを待ってから、休止として降ろす。</summary>
+    [Fact]
+    public async Task AwaitLocalExecutionLoadAsync_WhenTimeoutHitsStepSave_WaitsForSaveWithoutAbort()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = "engine",
+            WorkflowName = "wf",
+            ActiveStates = [],
+            IsCompleted = false,
+            IsCancelled = false,
+            IsFailed = false
+        };
+        scenario.Engine.GraphJsonToReturn = RunningPersistScenario.WaitingGraph;
+        scenario.Engine.IsSavingStep = true;
+        scenario.Engine.ParkedUnloadResults.Enqueue(ParkedUnloadResult.Busy);
+
+        // Act
+        await scenario.Service.AwaitLocalExecutionLoadAsync(
+            scenario.ExecutionId,
+            TimeSpan.FromMilliseconds(50),
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Assert
+        Assert.Equal(1, scenario.Engine.UnloadCalls);
+        Assert.Equal(0, scenario.Engine.AbortCalls);
+    }
+
+    /// <summary>上限まで待っても保存が終わらなければ、保存に失敗した実行として打ち切る。lease 切れの後に引き継がせるため。</summary>
+    [Fact]
+    public async Task AwaitLocalExecutionLoadAsync_WhenStepSaveNeverEnds_AbortsAsSaveFailure()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = "engine",
+            WorkflowName = "wf",
+            ActiveStates = [],
+            IsCompleted = false,
+            IsCancelled = false,
+            IsFailed = false
+        };
+        scenario.Engine.GraphJsonToReturn = RunningPersistScenario.WaitingGraph;
+        scenario.Engine.IsSavingStep = true;
+        scenario.Engine.IsStepSaveStuck = true;
+        scenario.Engine.ParkedUnloadResults.Enqueue(ParkedUnloadResult.Busy);
+
+        // Act
+        await scenario.Service.AwaitLocalExecutionLoadAsync(
+            scenario.ExecutionId,
+            TimeSpan.FromMilliseconds(50),
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Assert
+        Assert.Equal(1, scenario.Engine.AbortCalls);
+        Assert.True(scenario.Service.HasStepSaveFailure(scenario.ExecutionId));
+    }
+
+    /// <summary>降ろす直前に再開が入ってまた進み始めたら、打ち切らずに待ちに戻り、もう一度休止してから降ろす。</summary>
+    [Fact]
+    public async Task AwaitLocalExecutionLoadAsync_WhenResumedJustBeforeUnload_WaitsAgainWithoutAbort()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("await");
+        scenario.Engine.ParkedUnloadResults.Enqueue(ParkedUnloadResult.Busy);
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(1, scenario.Engine.UnloadCalls);
+        Assert.Equal(0, scenario.Engine.AbortCalls);
+        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
+    }
+
     /// <summary>watchdog Unload 後の WORKER Cancel は Engine Cancel を適用できる。</summary>
     [Fact]
     public async Task CancelAsync_AfterNoProgressWatchdogUnload_AppliesWorkerCancel()
@@ -4200,6 +4323,38 @@ public sealed class ExecutionServiceTests
         Assert.Equal([ExecutionProjectionStatuses.Cancelled], coordinator.NotifiedChildStatuses.Select(x => x.Status));
     }
 
+    /// <summary>ほかの処理が保存のゲート（再開の適用にも使う）を持つ間は、Engine に復元しない。復元と Run の間に再開を割り込ませないため。</summary>
+    [Fact]
+    public async Task CancelAsync_WhenSaveGateHeld_RestoresOnlyAfterGateReleased()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildUnstartedCancelScenario(sqlite, new FakeForkChildCoordinator());
+        var executionId = scenario.Executions.ByIdResult!.ExecutionId;
+        scenario.Checkpoints.DocumentById = new ExecutionCheckpointDocument
+        {
+            ExecutionId = executionId,
+            CheckpointJson = JsonSerializer.Serialize(
+                CreateMinimalCheckpoint(executionId.ToString("D")),
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            CheckpointSeq = 1,
+            SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+            UpdatedAt = DateTime.UtcNow
+        };
+        var gate = await ExecutionCheckpointService.EnterSaveGateAsync(executionId, CancellationToken.None);
+
+        // Act
+        var cancelling = CancelUnstartedAsWorkerAsync(scenario);
+        await Task.WhenAny(cancelling, Task.Delay(TimeSpan.FromMilliseconds(300)));
+        var restoresWhileHeld = scenario.Engine.RestoreCalls;
+        gate.Dispose();
+        await cancelling.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Assert
+        Assert.Equal(0, restoresWhileHeld);
+        Assert.Equal(1, scenario.Engine.RestoreCalls);
+    }
+
     /// <summary>開始前の終端として、実行の状態・監査イベント・開始の work item・checkpoint のどれも書いていないことを確かめる。</summary>
     /// <param name="scenario">対象の場面。</param>
     private static void AssertNothingWrittenAsUnstarted(UnstartedCancelScenario scenario)
@@ -4787,7 +4942,6 @@ public sealed class ExecutionServiceTests
             ownership,
             executor,
             projection,
-            checkpointService,
             terminalRecorder,
             new LeftoverEngineCleaner(engine, ownership, NullLogger<LeftoverEngineCleaner>.Instance),
             sqlite.TenantAccessor,
@@ -6942,6 +7096,46 @@ public sealed class ExecutionServiceTests
         Assert.Equal(0, scenario.Engine.AbortCalls);
     }
 
+    /// <summary>コミットの応答だけを失ってやり直したとき（同じ断面が保存済み）も、その断面が閉じた再開を、保存できたものとして完了にする。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenStepWasAlreadySaved_SettlesPendingResume()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.StepSaveResult = false;
+        scenario.Checkpoints.DocumentById!.CheckpointSeq = 2;
+        var resume = new PendingResume(Guid.NewGuid(), TestTenantIds.T1TenantId, "wait-1", "{}", AuditOrigin.System);
+        scenario.Ownership.SetPendingResume(scenario.ExecutionId, resume);
+        var baseline = CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 2);
+        var step = new ExecutionRuntimeCheckpoint
+        {
+            ExecutionId = baseline.ExecutionId,
+            CheckpointSeq = baseline.CheckpointSeq,
+            DefinitionName = baseline.DefinitionName,
+            ActiveStates = baseline.ActiveStates,
+            GraphHash = baseline.GraphHash,
+            StateOccurrences = baseline.StateOccurrences,
+            AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
+            AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
+            Context = baseline.Context,
+            Graph = new CheckpointGraphData
+            {
+                Nodes = [new CheckpointGraphNode { NodeId = "wait-1", NodeName = "Approve", NodeType = "Wait", StartedAt = DateTime.UtcNow, Fact = Fact.Completed }],
+                Edges = []
+            },
+            Join = baseline.Join,
+            PendingWaits = []
+        };
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(step, CancellationToken.None);
+
+        // Assert
+        Assert.True(await resume.Settled.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(scenario.Ownership.GetPendingResumes(scenario.ExecutionId));
+    }
+
     /// <summary>書けなかった理由が分からなければ、保存できたことにせず例外にする。</summary>
     [Fact]
     public async Task PersistCheckpointKeepLoadedAsync_WhenRefusedWithoutReason_Throws()
@@ -7889,15 +8083,14 @@ public sealed class ExecutionServiceTests
         Assert.Equal(expectedUnloads, scenario.Engine.UnloadCalls);
     }
 
-    /// <summary>待機の保存の間に Cancel で Engine が終端になったら、待機の Checkpoint を保存せず、終端を記録してから Engine を降ろす。</summary>
+    /// <summary>待機だけになって降ろす直前に Cancel で Engine が終端になったら、終端を記録してから降ろす。</summary>
     [Fact]
-    public async Task AwaitLocalExecutionLoadAsync_WhenCancelledDuringWaitPersist_RecordsTerminalThenUnloads()
+    public async Task AwaitLocalExecutionLoadAsync_WhenCancelledJustBeforeUnload_RecordsTerminalThenUnloads()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
         var scenario = new RunningPersistScenario("await");
-        scenario.Executions.RejectRunningUpdates = true;
-        scenario.Executions.BeforeLock = _ =>
+        scenario.Engine.BeforeTryUnloadParked = () =>
         {
             scenario.Engine.CheckpointToExport = null;
             scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;

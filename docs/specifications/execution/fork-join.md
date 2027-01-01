@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.8.6 |
+| Version | 1.8.7 |
 | 更新日 | 2027-01-01 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [wait-cancel.md](wait-cancel.md), [execution-graph.md](execution-graph.md), [../../concepts/durability.md](../../concepts/durability.md), [../../reference/database-schema.md](../../reference/database-schema.md) |
 
@@ -114,15 +114,15 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 - 物理 Join 待ち中の親は、Engine の durable Wait を持たない。合流していない Fork は checkpoint に残り、子の状態は `execution_branches` が持つ。checkpoint の寿命の正本は [durability.md](../../concepts/durability.md)。
 - hydrate 入力として欠落・`{}`・必須プロパティ欠落は不正とし、構造化ログに残し、続けられない実行として終端にする（[durability.md の「続けられない実行の扱い」](../../concepts/durability.md#続けられない実行の扱い)）。所有の獲得が作っただけの `{}`（連番 0）は、保存済みのステップとは数えない。
 - 循環で同一 Join 状態名へ戻るとき、`CompletePhysicalJoin` は前回訪問の `startedJoins` / 観測事実をクリアしてから再実行する（残ると Join が無動作のまま Unload され停滞する）。
-- Join 直後に、次の待機に着いた側が先に保存して Unload していたら、その保存を正とする。checkpoint に Wait / 終端が進んでいれば冪等完了。進んでいなければ一時失敗して `child.completed` を再処理する。
+- Join の後に次の待機で休止した実行は、Worker のセッションが Unload する。先に Unload していたら、その保存を正とする。checkpoint に Wait / 終端が進んでいれば冪等完了。進んでいなければ一時失敗して `child.completed` を再処理する。
 - `CompletePhysicalJoin` 後は `ActiveStates==0` ですぐ記録しない。Join ノードの完了・durable Wait 登録・Unload・終端のどれかまで待ち、Join の前の断面を記録しない。
 - `child.completed` 再送の冪等は、親を runtime checkpoint から Engine に載せ、Engine の実行グラフで当該 Fork 訪問に対応する Join ノードが既に `fact=Joined`（または `completedAt`）なら Join 再実行しない。投影の `status` だけ見ると取りこぼし、同一訪問の Join が多重実行されて `pendingWaits` が積み上がる。投影のグラフでは判定しない（保存より遅れることがある）。Join の保存の後に Worker が止まったときは、引き継いだ Worker が Join をやり直さず、保存した続きから進める。Join の後の Action は、結果が保存されていなければもう一度動く。
 - 同じ親の `child.completed` は、1 つの Worker プロセスの中で 1 件ずつ処理する。後の 1 件は先の 1 件の Join の後に、Engine のグラフで Join 済みと判断して何もしない。
 - Resume（Again → Fork）の後に、Fork 展開の側が先に保存して Unload していたら、その保存を正とし、再開の監査イベントだけを残す。
 - 同一実行の checkpoint Persist/Unload は直列化する。加えて、保存の連番（`checkpointSeq`）が保存済みより小さい断面では上書きしない（遅れて届いた Fork の Unload が、先に進んだ待機を消さないため。ログ `30015`）。
 - Fork 展開通知は非同期のため、`ExpandFork` 完了後の Persist が Join→decide より遅れることがある。Persist 開始時に加え、DB 書き込みのあと、所有を手放す前に同じトランザクションの中でもう一度見て、Engine に `activeStates` / `pendingWaits` がある、または当該 Fork 以降の Join が既に `Joined` なら、**所有を手放さず、Unload もしない**。書き込み中に進んだ次の Wait は残し、その後の Persist が古い断面を上書きする。既に Wait が無い Join 済みの実行を、この判定だけで decide まで進めることはしない。
-- 親の checkpoint は、子を作る前に保存する。合流していない Fork を持つ親を checkpoint から復元すると、Fork 展開通知をもう一度出す。展開は冪等で、作成済みの子は作り直さない。子の作成の前や途中で Worker が止まっても、子は枝の数だけになる。子の終わりを待つだけの親を載せ直し、保存済みの checkpoint から何も進んでいなければ、Worker は保存せずに Unload して所有を手放す（ログ `30041`）。
-- 最初の展開の処理が遅れて届いた Persist は、上の判定で止める。Fork の元 State は初期 State や Wait でもよいので、判定の対象はノード種別（`Fork`）ではなく **要求元ノードが完了済みか** で見分ける（Wait の Suspend や復旧の Persist は未完了の Wait ノードで呼ばれる）。止めないと Join → 後続 State の途中で Running の断面を書いて Unload し、実行の Completed が記録されずに `ACTIVE` のまま残る。
+- 親の checkpoint は、子を作る前に保存する。合流していない Fork を持つ親を checkpoint から復元すると、Fork 展開通知をもう一度出す。展開は冪等で、作成済みの子は作り直さない。子の作成の前や途中で Worker が止まっても、子は枝の数だけになる。子の終わりを待つだけの親を載せ直し、保存済みの checkpoint から何も進んでいなければ、Worker は保存せずに Unload して所有を手放す（ログ `30044`）。
+- 最初の展開の処理が遅れて届いた Persist は、上の判定で止める。Fork の元 State は初期 State や Wait でもよいので、判定の対象はノード種別（`Fork`）ではなく **要求元ノードが完了済みか** で見分ける。止めないと Join → 後続 State の途中で Running の断面を書いて Unload し、実行の Completed が記録されずに `ACTIVE` のまま残る。
 - 合流を処理している Worker は、その Fork の展開の処理が遅れて届いても、Persist も所有の解除もしない（ログ `30038`）。別の Fork の展開通知は通常どおり扱う。それでも所有を手放していたときに備え、合流を進める前と親の更新を書くときに所有を確かめ、手放していれば何も書かずに `child.completed` を積み直す（試行には数えない）。所有なしで続けると、終端を記録できずに実行が `Running` のまま止まるため。
 - 定義グラフ（Studio）の Join 辺は `joinTable` 依存のうち、当該 Join へ**直接**着くものだけを描く。Fork 状態、および枝内の内側 Fork へ進む action（`mid → inner.fork` など）は除外する。ネストの描画経路は InnerJoin→OuterJoin（transitions）とし、枝先頭→OuterJoin の幽霊辺を作らない。
 

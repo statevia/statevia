@@ -4,7 +4,7 @@ using Statevia.Infrastructure.Security;
 namespace Statevia.Service.Api.Services;
 
 /// <summary>
-/// Engine に Checkpoint の渡し先と 2 つの通知ハンドラ（待機・Fork 展開）を登録し、実行の記録の書き込みと投影キューへの投入を呼ぶホストサービス。
+/// Engine に Checkpoint の渡し先と Fork 展開の通知ハンドラを登録し、実行の記録の書き込みと投影キューへの投入を呼ぶホストサービス。
 /// </summary>
 /// <remarks>
 /// <para>
@@ -24,6 +24,7 @@ namespace Statevia.Service.Api.Services;
 /// Checkpoint の渡し先は、すべてのステップを、渡された断面のまま保存する（<c>PersistCheckpointKeepLoadedAsync</c>）。
 /// 保存に失敗したら間隔を空けてやり直し、それでも失敗したら Engine を打ち切る（保存できないまま次の Action を呼ばない）。
 /// </para>
+/// <para>待機に着いたことは通知を受けない。待機のステップもほかと同じく保存だけし、Engine から降ろすのは Worker のセッション（<c>AwaitLocalExecutionLoadAsync</c>）だけが行う。</para>
 /// <para>ハンドラの中の処理は、実行のテナントを引いてテナントの文脈を設定してから呼ぶ。テナントが無い（消えた）実行では、通知は何もせず、ステップの保存は例外にして Engine を打ち切る。</para>
 /// </remarks>
 /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
@@ -86,7 +87,6 @@ internal sealed class EngineHandlerRegistrationService(
     /// <returns>ハンドラを外した完了済みのタスク。</returns>
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        executionEngine.SetSuspendHandler(null);
         executionEngine.SetForkExpansionHandler(null);
         return Task.CompletedTask;
     }
@@ -112,7 +112,7 @@ internal sealed class EngineHandlerRegistrationService(
     }
 
     /// <summary>
-    /// Engine の Checkpoint の渡し先と、待機・Fork 展開の通知ハンドラを登録する。
+    /// Engine の Checkpoint の渡し先と、Fork 展開の通知ハンドラを登録する。
     /// </summary>
     /// <param name="stoppingToken">ハンドラ内の処理に渡す停止トークン。</param>
     private void RegisterEngineHandlers(CancellationToken stoppingToken)
@@ -121,50 +121,11 @@ internal sealed class EngineHandlerRegistrationService(
         // ステップ完了ごとに checkpoint（Unload なし）を先に永続化し、続けて投影更新を enqueue する。
         executionEngine.SetCheckpointSink(new StepCheckpointSink(this, stoppingToken));
 
-        executionEngine.SetSuspendHandler(async (executionId, nodeId) =>
-        {
-            if (!Guid.TryParse(executionId, out var parsedExecutionId))
-            {
-                logger.SkipSuspendCheckpointInvalidExecutionId(executionId);
-                return;
-            }
-
-            using var scope = scopeFactory.CreateScope();
-            var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
-            var tenantLookup = await platformData
-                .FindExecutionTenantAsync(parsedExecutionId, stoppingToken)
-                .ConfigureAwait(false);
-            if (tenantLookup is null)
-            {
-                logger.SkipSuspendCheckpointTenantNotFound(parsedExecutionId);
-                return;
-            }
-
-            var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
-            var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
-            var tenantState = new TenantContextState(
-                tenantLookup.TenantId,
-                tenantLookup.TenantKey,
-                PrincipalId: null,
-                tenantLookup.Lifecycle);
-
-            // Guid 再フォーマットせず Engine 辞書キーをそのまま使う。テナント文脈は FK / filter 用。
-            await TenantExecutionScope
-                .RunAsync(
-                    accessor,
-                    tenantState,
-                    () => executions.PersistCheckpointAndUnloadByEngineIdAsync(
-                        executionId,
-                        nodeId,
-                        stoppingToken))
-                .ConfigureAwait(false);
-        });
-
         executionEngine.SetForkExpansionHandler(async evt =>
         {
             if (!Guid.TryParse(evt.ExecutionId, out var parsedExecutionId))
             {
-                logger.SkipSuspendCheckpointInvalidExecutionId(evt.ExecutionId);
+                logger.SkipForkExpansionInvalidExecutionId(evt.ExecutionId);
                 return;
             }
 

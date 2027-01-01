@@ -10,7 +10,7 @@ namespace Statevia.Service.Api.Services;
 /// ノード完了通知を受け、実行投影更新を逐次処理するキューサービス。
 /// </summary>
 /// <remarks>
-/// Engine の通知ハンドラは登録しない。ステップ完了・待機・Fork 展開の通知は <see cref="EngineHandlerRegistrationService"/> が受け、
+/// Engine の通知ハンドラは登録しない。ステップ完了と Fork 展開の通知は <see cref="EngineHandlerRegistrationService"/> が受け、
 /// ステップ完了の後に <see cref="EnqueueAsync"/> を呼ぶ。
 /// 投影に失敗したら、ログに残して終える（その場では再試行しない）。遅れは <see cref="ExecutionProjectionCatchUpHostedService"/> が見つけて積み直す。
 /// 失敗した実行は <see cref="GetDeferredExecutionIds"/> で返し、次の試行の時刻まで追いつきの対象から外す。

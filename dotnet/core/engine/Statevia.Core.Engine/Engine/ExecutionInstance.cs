@@ -201,7 +201,7 @@ public sealed class ExecutionInstance : IDisposable
         SignalActivityChanged();
     }
 
-    /// <summary>Host への通知（待機・Fork の展開）のハンドラを呼ぶ前に、処理中の通知の数を 1 増やす。</summary>
+    /// <summary>Host への通知（Fork の展開）のハンドラを呼ぶ前に、処理中の通知の数を 1 増やす。</summary>
     /// <remarks>ハンドラは休止（<see cref="WaitForIdleAsync"/>）を待たせない。落ち着くまでの待ち（<see cref="WaitForSettledAsync"/>）だけが見る。</remarks>
     internal void BeginNotification()
     {
@@ -355,11 +355,56 @@ public sealed class ExecutionInstance : IDisposable
                 return true;
             }
 
-            // 発行済みのノードが無く、待機か Join 待ち（開いているノードが無い）だけが残っている。
-            var nodes = Graph.GetNodesSnapshot();
-            return nodes.Count > 0
-                && nodes.Where(node => node.CompletedAt is null)
-                    .All(node => string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase));
+            return HasOnlyWaitsLeft();
+        }
+    }
+
+    /// <summary>発行済みのノードが無く、待機か Join 待ち（開いているノードが無い）だけが残っているか。</summary>
+    private bool HasOnlyWaitsLeft()
+    {
+        var nodes = Graph.GetNodesSnapshot();
+        return nodes.Count > 0
+            && nodes.Where(node => node.CompletedAt is null)
+                .All(node => string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>終端でなく、再開を待っている Wait のノードがあるか。</summary>
+    internal bool HasPendingWait =>
+        !(IsCompleted || IsCancelled || IsFailed)
+        && Graph.GetNodesSnapshot().Any(node =>
+            node.CompletedAt is null && string.Equals(node.NodeType, "Wait", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>休止していれば、手放したことにする。以後に始まるステップは捨てられる。</summary>
+    /// <remarks>
+    /// 進行中の処理の数の確認と、手放したことの記録を、ステップの反映と同じ排他の中で行う。
+    /// 先に始まったステップがあれば手放さず、後から始まったステップは、反映の入口で手放した後だと分かる。
+    /// </remarks>
+    /// <returns>手放したか、手放さなかった理由。</returns>
+    internal ParkedUnloadResult TryMarkParkedUnloaded()
+    {
+        // ステップの反映は、この順（実行の排他 → 数の排他）で取る。
+        using (_sync.Enter())
+        {
+            lock (_idleGate)
+            {
+                if (IsUnloaded)
+                {
+                    return ParkedUnloadResult.Unloaded;
+                }
+
+                if (_inFlightWork > 0 || _inFlightNotifications > 0)
+                {
+                    return ParkedUnloadResult.Busy;
+                }
+
+                if (IsAborted || IsCompleted || IsCancelled || IsFailed || !HasOnlyWaitsLeft())
+                {
+                    return ParkedUnloadResult.NotParked;
+                }
+
+                IsUnloaded = true;
+                return ParkedUnloadResult.Unloaded;
+            }
         }
     }
 

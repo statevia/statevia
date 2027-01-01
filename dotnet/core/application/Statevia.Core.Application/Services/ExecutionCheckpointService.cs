@@ -35,14 +35,14 @@ internal sealed class ExecutionCheckpointService(
     ExecutionTerminalRecorder terminalRecorder,
     ITenantContextAccessor tenantContext)
 {
-    /// <summary>同じ実行の「保存して降ろす」処理と、所有の獲得を 1 つずつに並べるゲート。</summary>
+    /// <summary>同じ実行の保存と、所有の獲得と、Engine への復元と、再開の適用を 1 つずつに並べるゲート。</summary>
     /// <remarks>
     /// 古い Fork 展開の断面で、新しい待機の断面を上書きしない。
     /// 保存の途中で同じ Worker が所有を取り直すと、世代が合わずに保存が捨てられ、やり直されないので、獲得もこのゲートの中で行う。
     /// </remarks>
     private static readonly PerExecutionGate SaveGate = new();
 
-    /// <summary>保存して降ろす処理と重ならないように、所有の獲得の前に入る。</summary>
+    /// <summary>保存と重ならないように、所有の獲得と、Engine への復元（Restore から Run まで）と、再開の適用（控えてから Engine に渡すまで）の前に入る。</summary>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>破棄するとゲートから抜ける。</returns>
@@ -55,7 +55,7 @@ internal sealed class ExecutionCheckpointService(
     /// <remarks>
     /// <para>すべてのステップを保存する。Engine から取り直さないのは、保存した中身と、Engine が次の Action を許したステップを食い違わせないため。</para>
     /// <para>終端のステップは終端の記録（<see cref="ExecutionTerminalRecorder.RecordStepAsync"/>）にする。所有の登録が無い Engine の終端は書かない
-    /// （待機の保存で所有を手放した直後に残ったもの。保存した Checkpoint を正とする）。</para>
+    /// （Fork 展開の保存で所有を手放した直後に残ったもの。保存した Checkpoint を正とする）。</para>
     /// <para>待機が変わらないステップは 1 文で書く。同じか新しい断面が保存済みなら、成功とみなして何も書かない。</para>
     /// <para>実行が DB では終端なのに Engine だけが動いていたら、終わった実行を進めないように降ろす。</para>
     /// <para>Engine ID が GUID でないときは何もしない。</para>
@@ -74,7 +74,7 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
-        // 所有の獲得や、待機を保存して降ろす処理と並べる。
+        // 所有の獲得や、Fork 展開の保存と並べる。
         using var gate = await SaveGate.EnterAsync(executionId, ct).ConfigureAwait(false);
         if (stepCheckpoint.IsTerminal)
         {
@@ -103,10 +103,12 @@ internal sealed class ExecutionCheckpointService(
         if (ownership.GetGenerationOrNull(executionId) is not { } generation)
             return;
 
-        await executor.ExecuteReadCommittedAsync(
+        var recorded = await executor.ExecuteReadCommittedAsync(
                 (uow, innerCt) => terminalRecorder.RecordStepAsync(uow, executionId, generation, checkpoint, innerCt),
                 ct)
             .ConfigureAwait(false);
+        if (recorded)
+            ownership.SettleSavedResumes(executionId, checkpoint);
     }
 
     /// <summary>終端でないステップを保存する。待機が変わったときと、適用中の再開を記録するときだけトランザクションを開く。</summary>
@@ -116,19 +118,23 @@ internal sealed class ExecutionCheckpointService(
         var lastSaved = ownership.GetSavedStepOrNull(progress.ExecutionId);
         var step = SavedStep.From(progress.Checkpoint);
         if (lastSaved is not null && lastSaved.CheckpointSeq >= step.CheckpointSeq)
+        {
+            ownership.SettleSavedResumes(progress.ExecutionId, progress.Checkpoint);
             return ExecutionProgressResult.Stale;
+        }
 
         var tenantId = tenantContext.GetRequiredTenantId();
         var writeWaits = lastSaved is null || !lastSaved.WaitNodeIds.SetEquals(step.WaitNodeIds);
         Task<ExecutionProgressResult> SaveAsync(ICoreUnitOfWork uow, CancellationToken innerCt) =>
             progressRecorder.SaveStepAsync(uow, tenantId, progress, writeWaits, innerCt);
-        var pendingResume = ownership.GetPendingResumeOrNull(progress.ExecutionId);
-        var result = writeWaits || pendingResume is not null
+        var result = writeWaits || ownership.GetPendingResumes(progress.ExecutionId).Count > 0
             ? await executor.ExecuteReadCommittedAsync(SaveAsync, ct).ConfigureAwait(false)
             : await executor.ExecuteSingleStatementAsync(SaveAsync, ct).ConfigureAwait(false);
 
-        if (result is ExecutionProgressResult.Saved && pendingResume?.IsClosedBy(progress.Checkpoint) == true)
-            ownership.ClearPendingResume(progress.ExecutionId, pendingResume);
+        // 保存済みで書かなかったとき（コミットの応答だけを失ったやり直しなど）も、この断面が閉じた再開は記録済み。
+        // 所有は確かめてあり、再開は控えてから適用するので、保存した側の断面と同じトランザクションに入っている。
+        if (result is ExecutionProgressResult.Saved or ExecutionProgressResult.Stale)
+            ownership.SettleSavedResumes(progress.ExecutionId, progress.Checkpoint);
 
         // 書かなかったときは、保存済みの待機がどの断面のものか分からないので、控えを捨てる。
         ownership.SetSavedStep(progress.ExecutionId, progress.OwnerGeneration, result is ExecutionProgressResult.Saved ? step : null);
@@ -136,15 +142,16 @@ internal sealed class ExecutionCheckpointService(
     }
 
     /// <summary>
-    /// Wait 登録直後: チェックポイントを保存して Unload する。
+    /// チェックポイントを保存して Unload する。Fork 展開の後に、子の終わりを待つ親を降ろすために使う。
     /// </summary>
     /// <remarks>
+    /// 待機に着いた実行には使わない。待機のステップは保存済みなので、Worker のセッションが休止を確かめて降ろすだけにする（<see cref="ExecutionOwnershipService"/>）。
     /// Engine 辞書キーは <see cref="Guid.ToString()"/>（Start 時と同じ形式）を使う。
     /// Export できない場合は Warning を出し、Unload しない（インメモリ再開を維持する）。
     /// </remarks>
     /// <param name="executionId">Execution ID。Engine の辞書キーにも使う。</param>
     /// <returns>保存と Unload が終わると完了するタスク。</returns>
-    /// <param name="nodeId">Wait ノード ID（ログ用）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     /// <param name="ct">キャンセル トークン。</param>
     public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) =>
         PersistCheckpointAndUnloadCoreAsync(executionId.ToString(), executionId, nodeId, ct);
@@ -153,7 +160,7 @@ internal sealed class ExecutionCheckpointService(
     /// Engine 実行 ID 文字列を正としてチェックポイントを保存し Unload する。
     /// </summary>
     /// <param name="engineExecutionId">Engine に渡した実行 ID（辞書キー）。</param>
-    /// <param name="nodeId">Wait ノード ID（ログ用）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存と Unload が終わると完了するタスク。</returns>
     public Task PersistCheckpointAndUnloadByEngineIdAsync(
@@ -237,7 +244,13 @@ internal sealed class ExecutionCheckpointService(
             .ConfigureAwait(false);
 
         if (result is ExecutionProgressResult.Stale)
+        {
+            ownership.SettleSavedResumes(executionId, checkpoint);
             return;
+        }
+
+        if (result is ExecutionProgressResult.Saved && !fenceLost)
+            ownership.SettleSavedResumes(executionId, checkpoint);
 
         if (result is ExecutionProgressResult.AlreadyTerminal)
         {
@@ -367,7 +380,7 @@ internal sealed class ExecutionCheckpointService(
     /// <para>
     /// Fork 展開の要求元は、ノード種別ではなく「<paramref name="nodeId"/> のノードが完了済みか」で見分ける。
     /// Fork の元 State は初期 State（種別 Start）や Wait でもよく、種別は Fork に限らない。
-    /// Fork 展開の通知は元ノードの完了後にだけ出る。Wait Suspend や復旧の Persist は未完了の Wait ノードで呼ばれるので、常に false。
+    /// Fork 展開の通知は元ノードの完了後にだけ出る。元ノードが完了していなければ、展開の要求ではないので false。
     /// </para>
     /// <para>
     /// Persist 開始時と、DB 書き込み後の Unload 直前の両方で評価する。
@@ -389,7 +402,7 @@ internal sealed class ExecutionCheckpointService(
         if (forkNode is null)
             return false;
 
-        // Join 後の decide 実行中、または durable Wait 登録済みなら SuspendHandler に委ねる。
+        // Join 後の decide 実行中、または durable Wait 登録済みなら Worker のセッションに委ねる。
         if (checkpoint.ActiveStates.Count > 0 || checkpoint.PendingWaits.Count > 0)
             return true;
 

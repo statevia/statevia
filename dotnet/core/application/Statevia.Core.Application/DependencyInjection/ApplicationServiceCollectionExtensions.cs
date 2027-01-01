@@ -44,6 +44,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<ExecutionCheckpointService>();
         services.AddScoped<ExecutionForkJoinCoordinator>();
         services.AddScoped<ExecutionWaitEventService>();
+        services.AddScoped<ILoadedExecutionResumer>(static provider => provider.GetRequiredService<ExecutionWaitEventService>());
         services.AddScoped<ExecutionOwnershipService>();
         services.AddScoped<ExecutionRecoveryService>();
         services.AddScoped<IExecutionService, ExecutionService>();

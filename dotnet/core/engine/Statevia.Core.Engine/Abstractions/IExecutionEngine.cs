@@ -79,6 +79,12 @@ public interface IExecutionEngine
     /// <exception cref="InvalidOperationException">実行が載っていないとき。</exception>
     Task ParkAsync(string executionId, CancellationToken cancellationToken = default);
 
+    /// <summary>再開を待っている Wait が 1 つでもあるか。</summary>
+    /// <remarks>定期的に確かめる用途のため、Checkpoint を組み立てずに答える。Wait の中身は <see cref="ExportCheckpoint"/> で読む。</remarks>
+    /// <param name="executionId">実行インスタンス ID。</param>
+    /// <returns>載っている実行に未完了の Wait があれば <see langword="true"/>。載っていないか終端なら <see langword="false"/>。</returns>
+    bool HasPendingWait(string executionId);
+
     /// <summary>呼び出し中の Action と、反映・保存の途中のステップが、すべて終わるのを待つ。新しい Action を呼ぶのは止めない。</summary>
     /// <remarks>取り消しに応じない Action があると終わらないので、期限は <paramref name="cancellationToken"/> で受ける。</remarks>
     /// <param name="executionId">実行インスタンス ID。載っていなければ待たない。</param>
@@ -92,7 +98,7 @@ public interface IExecutionEngine
     /// <remarks>
     /// <para>待ちが解けるのは次のどれか。待ち始めより先に起きていれば、すぐ戻る。</para>
     /// <para>1. 載っていない、打ち切った、Unload した。2. 終端に着き、反映したステップの受け渡しが終わった（取り消しに応じない Action は待たない）。
-    /// 3. 呼び出し中の Action・途中のステップ・処理中の通知（待機と Fork の展開のハンドラ）がどれも無い（待機・合流待ち）。</para>
+    /// 3. 呼び出し中の Action・途中のステップ・処理中の通知（Fork の展開のハンドラ）がどれも無い（待機・合流待ち）。</para>
     /// <para>戻った後に、ほかの処理が再開や Cancel を渡すと、また進みうる。状態は呼び出し側が読み直す。</para>
     /// <para>Checkpoint の渡し先と通知のハンドラの中で完了を待ってはならない。</para>
     /// </remarks>
@@ -173,17 +179,6 @@ public interface IExecutionEngine
     void SetCheckpointSink(ICheckpointSink? sink);
 
     /// <summary>
-    /// 待機に着いたことの通知ハンドラを登録または解除する。
-    /// 引数は (executionId, 待機のノード ID)。Host が Checkpoint の保存と Unload に使う。
-    /// </summary>
-    /// <remarks>
-    /// <para>待機を置いたステップの Checkpoint を渡し先（<see cref="SetCheckpointSink"/>）が受け取った後に呼ぶ。</para>
-    /// <para>単体 DLL 利用時は未登録のままでよい（メモリ常駐）。</para>
-    /// </remarks>
-    /// <param name="handler">登録するハンドラ。null なら解除する。</param>
-    void SetSuspendHandler(Func<string, string, Task>? handler);
-
-    /// <summary>
     /// Fork 到達時の物理子展開ハンドラを登録または解除します。
     /// </summary>
     /// <remarks>
@@ -247,4 +242,16 @@ public interface IExecutionEngine
     /// <returns>除去できたとき true。実行が載っていなければ false。</returns>
     /// <exception cref="InvalidOperationException">休止でも打ち切りでも終端でもない実行のとき。</exception>
     bool Unload(string executionId);
+
+    /// <summary>
+    /// 実行が休止（発行済みが 0 で、待機か Join 待ちだけが残る）していれば、メモリから除去する。
+    /// </summary>
+    /// <remarks>
+    /// <para>進行中のステップと発行済みのノードが無いことの確認と、手放したことの記録を、ステップの反映と同じ排他の中で行う。
+    /// 呼び出しと重なった再開は、先に反映されて除去を止めるか、除去された後として <see cref="ResumeWaitNode"/> の例外になり、黙って失われない。</para>
+    /// <para>待機に着いた枝の隣で、ほかの枝の Action が動いている実行は除去しない。</para>
+    /// </remarks>
+    /// <param name="executionId">実行インスタンス ID。</param>
+    /// <returns>除去したか、除去しなかった理由。実行が載っていなければ <see cref="ParkedUnloadResult.Unloaded"/>。</returns>
+    ParkedUnloadResult TryUnloadParked(string executionId);
 }

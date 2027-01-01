@@ -37,6 +37,7 @@ public enum WorkerStopPoint
 public sealed class WorkerStopSwitch
 {
     private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _heldStateReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<string> _calls = new();
 
     /// <summary>落とす位置。</summary>
@@ -47,6 +48,9 @@ public sealed class WorkerStopSwitch
 
     /// <summary>Action を始めた後に、終わるまで待たせるか（実行中に外から落とすため）。</summary>
     public bool HoldsActions { get; init; }
+
+    /// <summary>この State の Action だけを、<see cref="ReleaseHeldState"/> を呼ぶまで待たせる。</summary>
+    public string? HeldState { get; init; }
 
     /// <summary>呼ばれた Action（<c>State 名#届けた回数</c>）。</summary>
     public IReadOnlyList<string> Calls => [.. _calls];
@@ -59,6 +63,9 @@ public sealed class WorkerStopSwitch
 
     /// <summary>ここでプロセスが落ちたことにする。</summary>
     public void Stop() => _stopped.TrySetResult();
+
+    /// <summary><see cref="HeldState"/> の Action を終わらせる。</summary>
+    public void ReleaseHeldState() => _heldStateReleased.TrySetResult();
 
     /// <summary>指定の位置なら落とす。</summary>
     /// <param name="point">いま通っている位置。</param>
@@ -87,6 +94,8 @@ public sealed class WorkerStopSwitch
         _calls.Enqueue($"{context.StateName}#{context.DeliveryCount}");
         if (HoldsActions)
             await _stopped.Task.WaitAsync(ct);
+        if (HeldState is not null && string.Equals(HeldState, context.StateName, StringComparison.Ordinal))
+            await _heldStateReleased.Task.WaitAsync(ct);
 
         StopIfAt(WorkerStopPoint.AfterAction, context.StateName);
     }

@@ -96,7 +96,7 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
 
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         await db.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        if (!await HasClaimableWorkAsync(db, utcNow, kinds, executionIds, ct).ConfigureAwait(false))
+        if (!await HasClaimableWorkAsync(db, leaseOwner, utcNow, kinds, executionIds, ct).ConfigureAwait(false))
             return [];
 
         var leaseUntil = utcNow.Add(leaseDuration);
@@ -401,6 +401,7 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
     /// </remarks>
     private static async Task<bool> HasClaimableWorkAsync(
         CoreDbContext db,
+        string leaseOwner,
         DateTime utcNow,
         IReadOnlyList<string>? kinds,
         IReadOnlyList<Guid> executionIds,
@@ -408,6 +409,7 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
     {
         await using var command = db.Database.GetDbConnection().CreateCommand();
         command.CommandText = BuildClaimableExistsSql(command, kinds, executionIds);
+        AddParameter(command, "leaseOwner", leaseOwner);
         AddParameter(command, "utcNow", utcNow);
         var scalar = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return IsSqlTrue(scalar);
@@ -447,13 +449,27 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
         return " AND execution_id IN (" + string.Join(", ", placeholders) + ")";
     }
 
+    /// <summary>ほかの Worker が有効な lease で所有している実行の再開を除く条件。</summary>
+    /// <remarks>
+    /// 再開を適用できるのは所有している Worker だけなので、ほかの Worker が取ると、戻すまでの間、所有者が取る機会を遅らせる。
+    /// lease が切れれば、どの Worker も取れる。
+    /// </remarks>
+    private const string ResumeOwnedElsewhereFilterSql = $"""
+         AND (kind <> '{ExecutionWorkItemKinds.Resume}' OR NOT EXISTS (
+                SELECT 1
+                FROM execution_runtime_checkpoints AS owned
+                WHERE owned.execution_id = execution_work_items.execution_id
+                  AND owned.owner_worker_id <> @leaseOwner
+                  AND owned.lease_until > @utcNow))
+        """;
+
     /// <summary>空 Claim 判定用。FOR UPDATE は付けない。</summary>
     private static string BuildClaimableExistsSql(
         IDbCommand command,
         IReadOnlyList<string>? kinds,
         IReadOnlyList<Guid> executionIds)
     {
-        var filter = BuildKindFilterSql(command, kinds) + BuildExecutionFilterSql(command, executionIds);
+        var filter = BuildKindFilterSql(command, kinds) + BuildExecutionFilterSql(command, executionIds) + ResumeOwnedElsewhereFilterSql;
         return """
             SELECT EXISTS (
                 SELECT 1
@@ -471,7 +487,7 @@ internal sealed class ExecutionWorkQueue(IDbContextFactory<CoreDbContext> dbFact
         IReadOnlyList<string>? kinds,
         IReadOnlyList<Guid> executionIds)
     {
-        var filter = BuildKindFilterSql(command, kinds) + BuildExecutionFilterSql(command, executionIds);
+        var filter = BuildKindFilterSql(command, kinds) + BuildExecutionFilterSql(command, executionIds) + ResumeOwnedElsewhereFilterSql;
         return """
             WITH candidates AS (
                 SELECT work_item_id

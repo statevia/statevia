@@ -16,7 +16,6 @@ namespace Statevia.Core.Application.Services;
 /// <param name="ownership">プロセス内所有トラッカー。</param>
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="projection">投影オーケストレータ。</param>
-/// <param name="checkpoints">checkpoint 寿命・Persist+Unload。</param>
 /// <param name="terminalRecorder">終端の記録と仕上げ。</param>
 /// <param name="leftoverEngines">所有を手放した後に残った Engine の後始末。</param>
 /// <param name="tenantContext">所有を獲得する work item のテナントの文脈。</param>
@@ -31,7 +30,6 @@ internal sealed class ExecutionOwnershipService(
     ExecutionOwnershipTracker ownership,
     ICoreTransactionExecutor executor,
     ExecutionProjectionOrchestrator projection,
-    ExecutionCheckpointService checkpoints,
     ExecutionTerminalRecorder terminalRecorder,
     LeftoverEngineCleaner leftoverEngines,
     ITenantContextAccessor tenantContext,
@@ -40,6 +38,10 @@ internal sealed class ExecutionOwnershipService(
     /// <summary>終端の断面を取る前に、動いている Action のノードが終わるのを待つ上限。</summary>
     /// <remarks>取り消しに応じる Action の後片付けには足り、応じない Action で Worker の処理枠（Cancel は既定で 1 つ）を長くふさがない長さ。Worker の後片付けの上限（10 秒）より短くする。</remarks>
     private static readonly TimeSpan RunningNodeSettleTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>無進捗の上限がステップの保存に重なったとき、保存の終わりを待つ上限。</summary>
+    /// <remarks>保存のやり直しをすべて終えられる長さ。保存が応答しないままなら、過ぎた後に打ち切る。</remarks>
+    private static readonly TimeSpan StepSaveWaitLimit = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Worker セッションの所有を獲得しトラッカーへ登録する。
@@ -112,7 +114,7 @@ internal sealed class ExecutionOwnershipService(
         CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaseDuration, TimeSpan.Zero);
-        // Wait Unload 済みでトラッカーが空なら延長不要（失敗扱いにすると heartbeat が誤キャンセルする）。
+        // Fork 展開の保存で所有を手放した後でトラッカーが空なら延長不要（失敗扱いにすると heartbeat が誤キャンセルする）。
         if (!ownership.TryGet(executionId, out _, out var generation))
             return true;
 
@@ -253,12 +255,15 @@ internal sealed class ExecutionOwnershipService(
     public bool HasStepSaveFailure(Guid executionId) => ownership.HasStepSaveFailure(executionId);
 
     /// <summary>
-    /// ローカル Engine が終端または durable Wait まで進むのを待ち、終端なら記録し、待機なら保存して、Unload する。
+    /// ローカル Engine が終端か休止に着くのを待ち、終端なら記録して、Unload する。
     /// </summary>
     /// <remarks>
     /// <para>終わりは Engine の通知（<see cref="IExecutionEngine.WaitForSettledAsync"/>）で受ける。一定の間隔で確かめる待ちは入れない
     /// （短い実行まで間隔の分だけ処理枠をふさぐため）。待ち始めより先に終わっていれば、すぐ戻る。</para>
-    /// <para>分岐の子の終わりを待つ親は、進むものが無いので、保存せずにすぐ Unload する。残すと所有を握り続け、合流の処理が所有を取れない。</para>
+    /// <para>休止（発行済みが 0 で、待機か Join 待ちだけが残る）した実行を降ろすのは、ここだけ。ほかの枝の Action が動いている間は降ろさない。
+    /// 休止に着いたステップは保存済みなので、保存し直さない。降ろす直前に再開が入ったら、待ちに戻る。</para>
+    /// <para>分岐の子の終わりを待つ親も、休止として降ろす。残すと所有を握り続け、合流の処理が所有を取れない。</para>
+    /// <para>所有はここでは手放さない。セッションの終わり（<see cref="EndOwnedSessionAsync"/>）が、降ろした後に手放す。</para>
     /// </remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="noProgressTimeout">
@@ -274,33 +279,46 @@ internal sealed class ExecutionOwnershipService(
     {
         var engineId = executionId.ToString();
         var idleWatch = System.Diagnostics.Stopwatch.StartNew();
-        await WaitForSettledOrStalledAsync(engineId, noProgressTimeout, ct).ConfigureAwait(false);
-        if (engine.GetSnapshot(engineId) is not { } snapshot)
-            return;
-
-        if (snapshot.IsTerminal)
+        while (true)
         {
-            await FinishTerminalEngineAsync(executionId, ct).ConfigureAwait(false);
+            var isSettled = await WaitForSettledOrStalledAsync(engineId, noProgressTimeout, ct).ConfigureAwait(false);
+            if (engine.GetSnapshot(engineId) is not { } snapshot)
+                return;
+
+            if (snapshot.IsTerminal)
+            {
+                await FinishTerminalEngineAsync(executionId, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var result = engine.TryUnloadParked(engineId);
+            if (result is ParkedUnloadResult.Unloaded)
+            {
+                logger.UnloadedParkedExecution(executionId);
+                return;
+            }
+
+            // 落ち着いた直後に再開や Cancel が入ると、また進み始めているか、終端に着いている。待ちに戻る。
+            if (isSettled && (result is ParkedUnloadResult.Busy || engine.GetSnapshot(engineId) is null or { IsTerminal: true }))
+                continue;
+
+            // 無進捗の上限が、ステップの保存（やり直しを含む）の途中に当たった。打ち切ると保存のやり直しも止まり、
+            // 発行済みのままの Checkpoint だけが残るので、保存が終わるのを待ってから確かめ直す。
+            if (!isSettled
+                && result is ParkedUnloadResult.Busy
+                && await WaitForStepSaveAsync(engineId, ct).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            // 保存が終わらないまま打ち切るときは、保存に失敗した実行として扱う。所有を手放して work item を終えると、
+            // lease 切れとして見つからず、発行済みのノードを残したまま止まる。
+            if (result is ParkedUnloadResult.Busy)
+                ownership.MarkStepSaveFailed(executionId);
+
+            await UnloadStalledEngineAsync(executionId, idleWatch.ElapsedMilliseconds, ct).ConfigureAwait(false);
             return;
         }
-
-        var checkpoint = engine.ExportCheckpoint(engineId);
-        var runningNonWait = HasRunningNonWaitNodes(engine.ExportExecutionGraph(engineId));
-        // Checkpoint から載せ直した後など、待機があるのに Unload されていない場合がある。
-        if (checkpoint is { PendingWaits.Count: > 0 } && !runningNonWait)
-        {
-            await PersistWaitAndUnloadAsync(executionId, checkpoint.PendingWaits[0].NodeId, ct).ConfigureAwait(false);
-            return;
-        }
-
-        if (checkpoint is { Phase: ExecutionPhase.Parked, PendingWaits.Count: 0 })
-        {
-            engine.Unload(engineId);
-            logger.UnloadedRestoredJoinWait(executionId);
-            return;
-        }
-
-        await UnloadStalledEngineAsync(executionId, idleWatch.ElapsedMilliseconds, ct).ConfigureAwait(false);
     }
 
     /// <summary>実行が進まなくなるのを待つ。動いている Action が無いまま無進捗の上限を過ぎたときも戻る。</summary>
@@ -308,12 +326,13 @@ internal sealed class ExecutionOwnershipService(
     /// <param name="engineExecutionId">Engine に渡した実行 ID。</param>
     /// <param name="noProgressTimeout">無進捗の上限。0 以下か <see cref="Timeout.InfiniteTimeSpan"/> なら上限を設けない。</param>
     /// <param name="ct">キャンセル。</param>
-    private async Task WaitForSettledOrStalledAsync(string engineExecutionId, TimeSpan noProgressTimeout, CancellationToken ct)
+    /// <returns>進むものが無くなったら <see langword="true"/>、無進捗の上限を過ぎたら <see langword="false"/>。</returns>
+    private async Task<bool> WaitForSettledOrStalledAsync(string engineExecutionId, TimeSpan noProgressTimeout, CancellationToken ct)
     {
         if (noProgressTimeout <= TimeSpan.Zero)
         {
             await engine.WaitForSettledAsync(engineExecutionId, ct).ConfigureAwait(false);
-            return;
+            return true;
         }
 
         while (true)
@@ -323,29 +342,30 @@ internal sealed class ExecutionOwnershipService(
             try
             {
                 await engine.WaitForSettledAsync(engineExecutionId, limit.Token).ConfigureAwait(false);
-                return;
+                return true;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 if (!HasRunningNonWaitNodes(engine.ExportExecutionGraph(engineExecutionId)))
-                    return;
+                    return false;
             }
         }
     }
 
-    /// <summary>待機に着いた実行を保存して降ろす。保存の間に終端になっていれば、終端を記録して降ろす。</summary>
-    /// <remarks>
-    /// 保存の間に Cancel などで Engine が終端になると、保存の側は何も保存せず、降ろさない（<see cref="ExecutionCheckpointService"/>）。
-    /// 終端は変わらないので、ここで終端の記録と Unload まで行う。
-    /// </remarks>
-    private async Task PersistWaitAndUnloadAsync(Guid executionId, string waitNodeId, CancellationToken ct)
+    /// <summary>途中のステップの保存が終わるか、<see cref="StepSaveWaitLimit"/> を過ぎるのを待つ。</summary>
+    /// <returns>保存が終わったら <see langword="true"/>。</returns>
+    private async Task<bool> WaitForStepSaveAsync(string engineExecutionId, CancellationToken ct)
     {
-        var engineId = executionId.ToString();
-        await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, waitNodeId, ct).ConfigureAwait(false);
-        if (engine.GetSnapshot(engineId) is { IsTerminal: true })
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(StepSaveWaitLimit);
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            await FinishTerminalEngineAsync(executionId, ct).ConfigureAwait(false);
+            await engine.WaitForIdleAsync(engineExecutionId, limit.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
@@ -370,7 +390,7 @@ internal sealed class ExecutionOwnershipService(
             return;
         }
 
-        // 待機の保存で所有を手放した直後に、残っていた Engine が終端に着いた。保存した Checkpoint を正とし、終端は書かない。
+        // Fork 展開の保存で所有を手放した直後に、残っていた Engine が終端に着いた。保存した Checkpoint を正とし、終端は書かない。
         engine.Unload(executionId.ToString());
         logger.UnloadedUnownedTerminalEngine(executionId);
     }

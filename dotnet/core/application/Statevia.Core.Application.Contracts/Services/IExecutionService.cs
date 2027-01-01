@@ -207,10 +207,10 @@ public interface IExecutionService
     Task UpdateProjectionAsync(Guid executionId, CancellationToken ct);
 
     /// <summary>
-    /// Wait 登録直後の suspend 通知。チェックポイントを保存してエンジンから Unload する。
+    /// Fork 展開の後に、親のチェックポイントを保存してエンジンから Unload する。
     /// </summary>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="nodeId">登録された Wait ノード ID（ログ用）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存と Unload が終わると完了するタスク。</returns>
     Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct);
@@ -219,7 +219,7 @@ public interface IExecutionService
     /// Engine 実行 ID 文字列を正としてチェックポイントを保存し Unload する。
     /// </summary>
     /// <param name="engineExecutionId">Engine 辞書キー（Start 時に渡した文字列）。</param>
-    /// <param name="nodeId">登録された Wait ノード ID（ログ用）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存と Unload が終わると完了するタスク。</returns>
     Task PersistCheckpointAndUnloadByEngineIdAsync(
@@ -289,7 +289,7 @@ public interface IExecutionService
     bool HasStepSaveFailure(Guid executionId);
 
     /// <summary>
-    /// ローカル Engine の Load が Wait Unload または終端になるまで待つ（Worker の 1 claim = 1 Load）。
+    /// ローカル Engine が休止（待機か合流待ちだけが残る）か終端に着いて降りるまで待つ（Worker の 1 claim = 1 Load）。
     /// watchdog は付けない。
     /// </summary>
     /// <param name="executionId">実行 ID。</param>

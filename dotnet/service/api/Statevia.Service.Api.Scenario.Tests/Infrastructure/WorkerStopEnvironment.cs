@@ -56,8 +56,9 @@ public sealed class WorkerStopEnvironment : IAsyncDisposable
 
     /// <summary>API と Worker を 1 つのプロセスで動かす Host を起動する。</summary>
     /// <param name="stop">この Host を落とす位置。</param>
+    /// <param name="usesLogicalFork">並列分岐の枝を、別の Execution にせずに 1 つの Execution の中で動かすか。</param>
     /// <returns>起動した Host。環境と一緒に破棄される。</returns>
-    public async Task<WebApplicationFactory<Statevia.Service.Api.Program>> StartHostAsync(WorkerStopSwitch stop)
+    public async Task<WebApplicationFactory<Statevia.Service.Api.Program>> StartHostAsync(WorkerStopSwitch stop, bool usesLogicalFork = false)
     {
 #pragma warning disable CA2000 // 元の Factory は環境が破棄する。
         var root = new StateviaScenarioWebApplicationFactory(ConnectionString);
@@ -71,6 +72,8 @@ public sealed class WorkerStopEnvironment : IAsyncDisposable
                 services.ConfigureDbContext<CoreDbContext>(options => options.AddInterceptors(new StoppedDatabaseInterceptor(stop)));
                 Decorate<IExecutionCheckpointStore>(services, inner => WorkerStopProxy<IExecutionCheckpointStore>.Wrap(inner, stop));
                 Decorate<IForkChildExecutionCoordinator>(services, inner => WorkerStopProxy<IForkChildExecutionCoordinator>.Wrap(inner, stop));
+                if (usesLogicalFork)
+                    Decorate<IExecutionEngine>(services, LogicalForkEngineProxy.Wrap);
                 Decorate<IActionCatalog>(services, catalog =>
                 {
                     Register(catalog, CountAction, ActionDeliveryPolicy.Redeliver, stop);

@@ -51,10 +51,6 @@ internal sealed class SchedulerHostRejectedExecutionEngine : IExecutionEngine
         throw Rejected(sink);
 
     /// <inheritdoc />
-    public void SetSuspendHandler(Func<string, string, Task>? handler) =>
-        throw Rejected(handler);
-
-    /// <inheritdoc />
     public void SetForkExpansionHandler(Func<ForkExpansionEvent, Task>? handler) =>
         throw Rejected(handler);
 
@@ -105,6 +101,14 @@ internal sealed class SchedulerHostRejectedExecutionEngine : IExecutionEngine
 
     /// <inheritdoc />
     public bool Unload(string executionId) =>
+        throw Rejected(executionId);
+
+    /// <inheritdoc />
+    public bool HasPendingWait(string executionId) =>
+        throw Rejected(executionId);
+
+    /// <inheritdoc />
+    public ParkedUnloadResult TryUnloadParked(string executionId) =>
         throw Rejected(executionId);
 
     private static InvalidOperationException Rejected(params object?[] arguments)

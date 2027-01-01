@@ -153,6 +153,9 @@ internal sealed class ExecutionEngineSession(
         var engineExecutionId = executionId.ToString();
         try
         {
+            // 載せてから Run が反映されるまでに別の待機の再開が入ると、その再開が発行したノードを、結果の分からない Action として
+            // 発行し直してしまう。再開の適用と同じゲートで並べる。Run は反映だけを行い、保存を待たずに戻る。
+            using var saveGate = await ExecutionCheckpointService.EnterSaveGateAsync(executionId, ct).ConfigureAwait(false);
             engine.Restore(engineExecutionId, compiled, checkpoint);
             if (cancelled)
                 await engine.CancelAsync(engineExecutionId).ConfigureAwait(false);

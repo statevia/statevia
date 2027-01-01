@@ -58,7 +58,7 @@ internal sealed class ExecutionWaitEventService(
     ExecutionForkJoinCoordinator forkJoin,
     IAuditContext auditContext,
     IForkChildExecutionCoordinator? forkChildCoordinator = null,
-    IExecutionWorkQueue? workQueue = null)
+    IExecutionWorkQueue? workQueue = null) : ILoadedExecutionResumer
 {
     /// <summary>HTTP 204 No Content。</summary>
     private const int HttpStatus204NoContent = 204;
@@ -138,38 +138,6 @@ internal sealed class ExecutionWaitEventService(
     }
 
     /// <summary>
-    /// 再開の work item を適用する前に、checkpoint から載せた Engine の待機に、再開する待機がまだ残っているかを確かめる。
-    /// </summary>
-    /// <remarks>
-    /// 残っていなければ、照合の結果をログに残して <see langword="false"/> を返す。呼び出し側は配送の判定も EventPublished も残さずに終える。
-    /// </remarks>
-    /// <param name="execution">再開する実行（Worker の文脈で読み直したもの）。</param>
-    /// <param name="tenantId">テナント ID。</param>
-    /// <param name="nodeId">Wait ノード ID。</param>
-    /// <param name="eventName">Resume イベント名。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>待機がまだ残っていれば <see langword="true"/>。</returns>
-    private async Task<bool> IsResumeWaitStillActiveAsync(
-        ExecutionRow execution,
-        Guid tenantId,
-        string nodeId,
-        string eventName,
-        CancellationToken ct)
-    {
-        var executionId = execution.ExecutionId;
-        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
-        var activeWaits = engine.ExportCheckpoint(executionId.ToString()) is { } loaded
-            ? CheckpointWaitRows.Create(executionId, loaded, DateTime.UtcNow)
-            : [];
-        var match = WaitDeliveryMatcher.MatchResume(activeWaits, nodeId, eventName);
-        if (match.IsMatched)
-            return true;
-
-        logger.ResumeSkippedWaitNoLongerActive(executionId, tenantId, nodeId, eventName, match.Outcome);
-        return false;
-    }
-
-    /// <summary>
     /// Wait ノードを Resume する。子 Wait リダイレクトと <c>child.completed</c> Join コールバックを含む。
     /// </summary>
     /// <remarks>HTTP の文脈では受け付けだけを行い（<c>Resume</c> の work item を積む）、Worker の文脈で Engine に適用する。</remarks>
@@ -204,18 +172,8 @@ internal sealed class ExecutionWaitEventService(
         if (uuid is null)
             throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
 
-        var execution = await executor.ExecuteReadOnlyAsync(
-            (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, uuid.Value, innerCt),
-            ct).ConfigureAwait(false);
-        if (execution is null)
-            throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
-
         // 振り替え先の解決は子の待機の件数を 422 の本文に出すので、親への認可より後にする。
-        await authorization.EnsureExecutionMutationWriteAsync(execution, ct).ConfigureAwait(false);
-        await authorization.EnsureCanMutateOnExecutionProjectAsync(tenantId, execution.DefinitionId, ct)
-            .ConfigureAwait(false);
-        await authorization.EnsureResourceGrantForExistingExecutionAsync(tenantId, execution.DefinitionId, ct)
-            .ConfigureAwait(false);
+        var execution = await GetAuthorizedExecutionAsync(tenantId, uuid.Value, ct).ConfigureAwait(false);
 
         var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
 
@@ -285,6 +243,28 @@ internal sealed class ExecutionWaitEventService(
         CancellationToken ct)
     {
         var executionId = execution.ExecutionId;
+        var resume = CreatePendingResume(execution, nodeId, eventName, auditOrigin, requestContext);
+        var isApplied = await IsResumeAppliedAsync(executionId, resume, ct).ConfigureAwait(false);
+        if (isApplied)
+            logger.ResumeAlreadyApplied(executionId, execution.TenantId, nodeId);
+
+        await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
+        if (isApplied)
+            return;
+
+        // 載せた直後に降りたら、適用しないまま work item を終えないように、所有を失ったものとして取り直させる。
+        if (await ApplyToLoadedEngineAsync(executionId, eventName, resume, ct).ConfigureAwait(false) is ResumeApplication.NotLoaded)
+            throw ExecutionOwnershipLostException.NotHeld(executionId);
+    }
+
+    /// <summary>再開の work item から、適用の記録に使う控えを作る。</summary>
+    private static PendingResume CreatePendingResume(
+        ExecutionRow execution,
+        string nodeId,
+        string eventName,
+        AuditOrigin auditOrigin,
+        CommandRequestContext requestContext)
+    {
         var tenantId = execution.TenantId;
         var workItemId = requestContext.WorkItemId
             ?? throw new ArgumentException("Applying a resume requires the work item ID.", nameof(requestContext));
@@ -297,23 +277,64 @@ internal sealed class ExecutionWaitEventService(
             : JsonSerializer.Serialize(
                 new { tenantId, name = eventName, nodeId },
                 JsonSerializerProfiles.CamelCase);
-        var resume = new PendingResume(
+        return new PendingResume(
             ClientEventIdResolver.FromResumeWorkItem(workItemId),
-            tenantId,
+            execution.TenantId,
             nodeId,
             payload,
             auditOrigin);
-        if (await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => resumeRecorder.IsAppliedAsync(uow, executionId, resume, innerCt),
-                ct).ConfigureAwait(false))
-        {
-            logger.ResumeAlreadyApplied(executionId, tenantId, nodeId);
-            await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
-            return;
-        }
+    }
 
-        if (!await IsResumeWaitStillActiveAsync(execution, tenantId, nodeId, eventName, ct).ConfigureAwait(false))
-            return;
+    /// <summary>再開を Engine に渡した結果。</summary>
+    private enum ResumeApplication
+    {
+        /// <summary>Engine が待機を閉じた。保存はこれから。</summary>
+        Applied,
+
+        /// <summary>待機がもう閉じている。何もしていない。</summary>
+        WaitClosed,
+
+        /// <summary>待機は開いているが、このイベントを受け付けない。何もしていない。</summary>
+        EventNotAllowed,
+
+        /// <summary>実行が Engine に載っていない。何もしていない。</summary>
+        NotLoaded,
+    }
+
+    /// <summary>載っている Engine の待機を照合し、再開を控えてから、Engine に渡す。</summary>
+    /// <remarks>
+    /// ステップの保存と並べるゲートの中で行う。控えてから渡すまでの間に保存が入ると、先に別の再開が閉じた待機を見て、
+    /// 適用していない再開を記録しうるため。Engine はステップの保存を待たずに戻るので、ゲートを長くは持たない。
+    /// </remarks>
+    /// <param name="executionId">再開する実行。</param>
+    /// <param name="eventName">再開のイベント名。</param>
+    /// <param name="resume">控える再開。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>Engine に渡した結果。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">この Worker が所有を持っていないとき。適用しても保存できないので、適用しない。</exception>
+    /// <exception cref="ApiValidationException">照合の後に、待機が閉じたか、実行が降ろされたとき。</exception>
+    private async Task<ResumeApplication> ApplyToLoadedEngineAsync(
+        Guid executionId,
+        string eventName,
+        PendingResume resume,
+        CancellationToken ct)
+    {
+        using var saveGate = await ExecutionCheckpointService.EnterSaveGateAsync(executionId, ct).ConfigureAwait(false);
+        var engineId = executionId.ToString();
+        if (engine.ExportCheckpoint(engineId) is not { } loaded)
+            return ResumeApplication.NotLoaded;
+
+        var match = WaitDeliveryMatcher.MatchResume(
+            CheckpointWaitRows.Create(executionId, loaded, DateTime.UtcNow),
+            resume.NodeId,
+            eventName);
+        if (!match.IsMatched)
+        {
+            logger.ResumeSkippedWaitNoLongerActive(executionId, resume.TenantId, resume.NodeId, eventName, match.Outcome);
+            return loaded.PendingWaits.Any(wait => string.Equals(wait.NodeId, resume.NodeId, StringComparison.OrdinalIgnoreCase))
+                ? ResumeApplication.EventNotAllowed
+                : ResumeApplication.WaitClosed;
+        }
 
         ct.ThrowIfCancellationRequested();
         if (!ownership.SetPendingResume(executionId, resume))
@@ -322,9 +343,106 @@ internal sealed class ExecutionWaitEventService(
                 $"The resume of execution '{executionId:D}' was not applied because this worker does not own the execution.");
         }
 
-        // 許可外イベント・非アクティブ Wait などは 422。
-        var engineId = executionId.ToString();
-        InvokeEngineWaitMutation(() => engine.ResumeWaitNode(engineId, nodeId, eventName));
+        try
+        {
+            engine.ResumeWaitNode(engineId, resume.NodeId, eventName);
+            return ResumeApplication.Applied;
+        }
+        catch (InvalidOperationException ex)
+        {
+            ownership.RemovePendingResume(executionId, resume);
+            throw new ApiValidationException(ex.Message, ex);
+        }
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<Guid> FindWithActiveWait(IReadOnlyCollection<Guid> executionIds)
+    {
+        ArgumentNullException.ThrowIfNull(executionIds);
+        return [.. executionIds.Where(executionId => engine.HasPendingWait(executionId.ToString()))];
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> TryResumeAsync(
+        Guid executionId,
+        string nodeId,
+        string eventName,
+        CommandRequestContext requestContext,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(requestContext);
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventName);
+
+        var execution = await GetAuthorizedExecutionAsync(tenantContext.GetRequiredTenantId(), executionId, ct)
+            .ConfigureAwait(false);
+        if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
+            return true;
+
+        var auditOrigin = await auditContext.ResolveOriginAsync(requestContext, ct).ConfigureAwait(false);
+        var resume = CreatePendingResume(execution, nodeId, eventName, auditOrigin, requestContext);
+
+        // 保存が長引いて lease が切れ、同じ work item を取り直した。適用はしてあるので、保存だけを待つ。
+        if (ownership.GetPendingResumeOrNull(executionId, resume.ApplicationId) is { } applying)
+            return await applying.Settled.WaitAsync(ct).ConfigureAwait(false);
+
+        if (await IsResumeAppliedAsync(executionId, resume, ct).ConfigureAwait(false))
+        {
+            // 続きは、載っている Engine が進めている。降りていれば、通常の再開が Checkpoint から続ける。
+            return engine.GetSnapshot(executionId.ToString()) is not null;
+        }
+
+        try
+        {
+            return await ApplyToLoadedEngineAsync(executionId, eventName.Trim(), resume, ct).ConfigureAwait(false) switch
+            {
+                ResumeApplication.Applied => await resume.Settled.WaitAsync(ct).ConfigureAwait(false),
+                ResumeApplication.WaitClosed => !await IsWaitStoredAsync(executionId, nodeId, ct).ConfigureAwait(false),
+                ResumeApplication.EventNotAllowed => true,
+                ResumeApplication.NotLoaded => false,
+                var unknown => throw new InvalidOperationException($"Unsupported resume application: {unknown}")
+            };
+        }
+        catch (ApiValidationException)
+        {
+            // 照合の後に降ろされたか、待機が閉じた。取り直したときに、どちらだったかが分かる。
+            return false;
+        }
+    }
+
+    /// <summary>保存済みの記録に、この待機がまだ残っているか。</summary>
+    /// <remarks>
+    /// Engine では閉じていても、閉じたステップの保存の前に Worker が止まると、待機は開いたまま復元される。
+    /// そのときに再開が失われないように、保存が終わるまで再開の work item を残す。
+    /// </remarks>
+    private async Task<bool> IsWaitStoredAsync(Guid executionId, string nodeId, CancellationToken ct)
+    {
+        var waits = await executor.ExecuteReadOnlyAsync(
+            (uow, innerCt) => executionWaits.ListByExecutionIdAsync(uow, executionId, innerCt),
+            ct).ConfigureAwait(false);
+        return waits.Any(wait => string.Equals(wait.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task<bool> IsResumeAppliedAsync(Guid executionId, PendingResume resume, CancellationToken ct) =>
+        await executor.ExecuteReadOnlyAsync(
+            (uow, innerCt) => resumeRecorder.IsAppliedAsync(uow, executionId, resume, innerCt),
+            ct).ConfigureAwait(false);
+
+    /// <summary>実行を読み、再開してよいかを確かめる。</summary>
+    /// <exception cref="NotFoundException">実行が無いとき。</exception>
+    private async Task<ExecutionRow> GetAuthorizedExecutionAsync(Guid tenantId, Guid executionId, CancellationToken ct)
+    {
+        var execution = await executor.ExecuteReadOnlyAsync(
+                (uow, innerCt) => executions.GetByIdAsync(uow, tenantId, executionId, innerCt),
+                ct).ConfigureAwait(false)
+            ?? throw new NotFoundException(ExecutionValidationMessages.ExecutionNotFound);
+
+        await authorization.EnsureExecutionMutationWriteAsync(execution, ct).ConfigureAwait(false);
+        await authorization.EnsureCanMutateOnExecutionProjectAsync(tenantId, execution.DefinitionId, ct)
+            .ConfigureAwait(false);
+        await authorization.EnsureResourceGrantForExistingExecutionAsync(tenantId, execution.DefinitionId, ct)
+            .ConfigureAwait(false);
+        return execution;
     }
 
     /// <summary>Worker 以外（HTTP）からの要求か。HTTP の要求は受け付けだけを行い、適用は Worker に任せる。</summary>
@@ -504,20 +622,5 @@ internal sealed class ExecutionWaitEventService(
                 ct)
             .ConfigureAwait(false);
         return true;
-    }
-
-    /// <summary>
-    /// Engine Wait 操作の <see cref="InvalidOperationException"/> を API 422 に写像する。
-    /// </summary>
-    private static void InvokeEngineWaitMutation(Action action)
-    {
-        try
-        {
-            action();
-        }
-        catch (InvalidOperationException ex)
-        {
-            throw new ApiValidationException(ex.Message, ex);
-        }
     }
 }

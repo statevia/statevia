@@ -49,9 +49,6 @@ internal sealed class StepOutcome
     /// <summary>保存したあとで Host へ渡す Fork 展開の通知。</summary>
     public List<ForkExpansionEvent> ForkExpansions { get; } = [];
 
-    /// <summary>このステップで待機（Waiting）にしたノードの ID。保存したあとで Host へ休止の候補として知らせる。</summary>
-    public List<string> Waits { get; } = [];
-
     /// <summary>入口で Fact を捨てた（ノードが無い、または完了済み）。</summary>
     public bool Dropped { get; set; }
 
@@ -61,7 +58,6 @@ internal sealed class StepOutcome
     {
         Dispatches.Clear();
         ForkExpansions.Clear();
-        Waits.Clear();
     }
 }
 
@@ -502,7 +498,6 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
 
         instance.AddActiveState(stateName);
         _log.LogStateScheduled(instance.ExecutionId, stateName, nodeId);
-        step.Waits.Add(nodeId);
     }
 
     /// <summary>
