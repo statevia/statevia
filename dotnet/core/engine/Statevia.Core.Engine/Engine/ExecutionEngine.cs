@@ -29,7 +29,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     private readonly string _workerId;
     private readonly ConcurrentDictionary<string, ExecutionInstance> _instances = new();
     private readonly ConcurrentDictionary<string, EventProvider> _eventProviders = new();
-    private Func<string, string, Task>? _suspendHandler;
     private Func<ForkExpansionEvent, Task>? _forkExpansionHandler;
     private ICheckpointSink? _checkpointSink;
     private readonly StepCommitter _committer;
@@ -141,6 +140,13 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     }
 
     /// <inheritdoc />
+    public bool HasPendingWait(string executionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        return _instances.TryGetValue(executionId, out var instance) && instance.HasPendingWait;
+    }
+
+    /// <inheritdoc />
     public async Task ParkAsync(string executionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
@@ -196,39 +202,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             : Task.CompletedTask;
     }
 
-    private void NotifySuspend(ExecutionInstance instance, string nodeId)
-    {
-        var handler = _suspendHandler;
-        if (handler is null)
-        {
-            return;
-        }
-
-        instance.BeginNotification();
-        _ = NotifySuspendAsync(handler, instance, nodeId);
-    }
-
-    private async Task NotifySuspendAsync(
-        Func<string, string, Task> handler,
-        ExecutionInstance instance,
-        string nodeId)
-    {
-        try
-        {
-            await handler(instance.ExecutionId, nodeId).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // suspend 通知失敗は実行継続を妨げない
-        catch (Exception ex)
-        {
-            _executionLog.LogExecutionRunFailed(ex, instance.ExecutionId, "suspend-handler");
-        }
-#pragma warning restore CA1031
-        finally
-        {
-            instance.EndNotification();
-        }
-    }
-
     private async Task NotifyForkExpansionAsync(
         Func<ForkExpansionEvent, Task> handler,
         ExecutionInstance instance,
@@ -263,7 +236,15 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             throw new InvalidOperationException($"Execution '{executionId}' was not found.");
         }
 
-        StartStep(instance, eventProvider, () => CommitResume(instance, nodeId, eventName));
+        StartStep(instance, eventProvider, () =>
+        {
+            // 待機を確かめてから反映するまでの間に降ろされると、反映は捨てられる。受け付けたことにすると再開が失われるので、例外にする。
+            var step = CommitResume(instance, nodeId, eventName);
+            return step.Dropped
+                ? throw new InvalidOperationException(
+                    $"The resume of node '{nodeId}' was not applied because execution '{executionId}' was unloaded or the wait had already ended.")
+                : step;
+        });
     }
 
     /// <summary>待機のノードとイベント名を確かめて、待機を完了にするステップを作る。</summary>
@@ -468,12 +449,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     public void SetCheckpointSink(ICheckpointSink? sink) => _checkpointSink = sink;
 
     /// <inheritdoc />
-    public void SetSuspendHandler(Func<string, string, Task>? handler)
-    {
-        _suspendHandler = handler;
-    }
-
-    /// <inheritdoc />
     public void SetForkExpansionHandler(Func<ForkExpansionEvent, Task>? handler)
     {
         _forkExpansionHandler = handler;
@@ -599,11 +574,6 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             }
         }
 
-        foreach (var waitNodeId in step.Waits)
-        {
-            NotifySuspend(instance, waitNodeId);
-        }
-
         foreach (var pending in step.Dispatches)
         {
             // 休止を要求した後は、新しい Action を呼ばない（ステップは記録済みで、ノードは発行済みのまま残る）。
@@ -632,14 +602,37 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
                 $"Execution '{executionId}' is neither parked, aborted nor terminal. Call Abort (or Park) before Unload.");
         }
 
+        Discard(executionId, instance);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public ParkedUnloadResult TryUnloadParked(string executionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        if (!_instances.TryGetValue(executionId, out var instance))
+        {
+            return ParkedUnloadResult.Unloaded;
+        }
+
+        var result = instance.TryMarkParkedUnloaded();
+        if (result is ParkedUnloadResult.Unloaded)
+        {
+            Discard(executionId, instance);
+        }
+
+        return result;
+    }
+
+    /// <summary>実行を一覧から外して破棄する。</summary>
+    private void Discard(string executionId, ExecutionInstance instance)
+    {
         // 一覧から外す前に知らせる。外した後だと、同じ実行が載せ直されてから、前の保存のやり直しが動きうる。
         instance.SignalDiscarded();
-        _instances.TryRemove(executionId, out _);
+        _instances.TryRemove(new KeyValuePair<string, ExecutionInstance>(executionId, instance));
         _eventProviders.TryRemove(executionId, out _);
 
         instance.Dispose();
-
-        return true;
     }
 
     /// <summary>

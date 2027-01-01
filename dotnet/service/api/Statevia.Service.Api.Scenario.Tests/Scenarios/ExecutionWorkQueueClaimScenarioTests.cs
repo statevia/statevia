@@ -10,7 +10,7 @@ using Xunit.Abstractions;
 namespace Statevia.Service.Api.Scenario.Tests.Scenarios;
 
 /// <summary>
-/// 実行 ID で絞った work item の取得（ドレイン中の Worker の Cancel の取得）を PostgreSQL で確かめるシナリオ。
+/// work item の取得の条件（実行 ID での絞り込みと、ほかの Worker が所有している実行の再開を取らないこと）を PostgreSQL で確かめるシナリオ。
 /// </summary>
 /// <remarks>
 /// <para>取得の SQL は <c>FOR UPDATE SKIP LOCKED</c> を使うので、SQLite ではなく PostgreSQL で確かめる。</para>
@@ -81,6 +81,48 @@ public sealed class ExecutionWorkQueueClaimScenarioTests : ScenarioTestBase
         // Assert
         Assert.Empty(claimed);
         Assert.Equal("other-worker", await ReadLeaseOwnerAsync(cancel.WorkItemId));
+    }
+
+    /// <summary>ほかの Worker が所有している実行の再開は取らず、所有している Worker だけが取れる。所有の lease が切れれば、ほかの Worker も取れる。</summary>
+    /// <param name="claimant">取得する Worker。</param>
+    /// <param name="ownershipExpired">所有の lease が切れているか。</param>
+    /// <param name="kind">work item の kind。</param>
+    /// <param name="expected">取れるはずか。</param>
+    [SkippableTheory]
+    [InlineData("other-worker", false, ExecutionWorkItemKinds.Resume, false)]
+    [InlineData("owner-worker", false, ExecutionWorkItemKinds.Resume, true)]
+    [InlineData("other-worker", true, ExecutionWorkItemKinds.Resume, true)]
+    [InlineData("other-worker", false, ExecutionWorkItemKinds.Cancel, true)]
+    public async Task Claim_ResumeOfOwnedExecution_IsLeftToOwner(string claimant, bool ownershipExpired, string kind, bool expected)
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        var (executionId, _) = await StartTwoParkedExecutionsAsync();
+        var enqueuedAt = DateTime.UtcNow;
+        var claimedAt = enqueuedAt.AddHours(2);
+        await SetOwnerAsync(executionId, "owner-worker", claimedAt.AddMinutes(ownershipExpired ? -1 : 1));
+        var item = NewItem(executionId, kind, enqueuedAt);
+        var queue = CreateQueue();
+        await queue.EnqueueAsync(item, CancellationToken.None);
+
+        // Act
+        var claimed = await queue.ClaimAsync(claimant, claimedAt, TimeSpan.FromMinutes(1), limit: 1000, [kind], CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, claimed.Any(x => x.WorkItemId == item.WorkItemId));
+        Assert.Equal(expected ? claimant : null, await ReadLeaseOwnerAsync(item.WorkItemId));
+    }
+
+    private async Task SetOwnerAsync(Guid executionId, string workerId, DateTime leaseUntil)
+    {
+        await using var db = new CoreDbContext(
+            new DbContextOptionsBuilder<CoreDbContext>().UseNpgsql(Fixture.ConnectionString).Options);
+        var updated = await db.ExecutionCheckpoints.IgnoreQueryFilters()
+            .Where(row => row.ExecutionId == executionId)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(row => row.OwnerWorkerId, workerId)
+                .SetProperty(row => row.LeaseUntil, leaseUntil));
+        Assert.Equal(1, updated);
     }
 
     private ExecutionWorkQueue CreateQueue() =>

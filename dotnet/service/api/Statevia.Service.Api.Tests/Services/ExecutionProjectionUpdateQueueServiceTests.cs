@@ -21,7 +21,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
     private sealed class FakeExecutionEngine : IExecutionEngine
     {
         private ICheckpointSink? _checkpointSink;
-        private Func<string, string, Task>? _suspendHandler;
         private Func<ForkExpansionEvent, Task>? _forkExpansionHandler;
 
         public string Start(
@@ -55,11 +54,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
         public void SetCheckpointSink(ICheckpointSink? sink)
         {
             _checkpointSink = sink;
-        }
-
-        public void SetSuspendHandler(Func<string, string, Task>? handler)
-        {
-            _suspendHandler = handler;
         }
 
         public void SetForkExpansionHandler(Func<ForkExpansionEvent, Task>? handler)
@@ -108,13 +102,17 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         public bool Unload(string executionId) => false;
 
-        // ステップ完了・Suspend・Fork 展開の 3 つのハンドラがすべて登録されているか。
+        public bool HasPendingWait(string executionId) => false;
+
+        public ParkedUnloadResult TryUnloadParked(string executionId) => ParkedUnloadResult.Unloaded;
+
+        // Checkpoint の渡し先と Fork 展開のハンドラが両方登録されているか。
         internal bool HasAllHandlers =>
-            _checkpointSink is not null && _suspendHandler is not null && _forkExpansionHandler is not null;
+            _checkpointSink is not null && _forkExpansionHandler is not null;
 
         // 停止で外す通知のハンドラが残っているか。Checkpoint の渡し先は、停止の後も残す。
         internal bool HasAnyHandler =>
-            _suspendHandler is not null || _forkExpansionHandler is not null;
+            _forkExpansionHandler is not null;
 
         internal Task EmitNodeCompletedAsync(Guid executionId) =>
             _checkpointSink?.AcceptAsync(CreateCheckpoint(executionId), CancellationToken.None).AsTask() ?? Task.CompletedTask;
@@ -139,9 +137,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
                 },
                 PendingWaits = []
             };
-
-        internal Task EmitSuspendAsync(string executionId, string nodeId) =>
-            _suspendHandler?.Invoke(executionId, nodeId) ?? Task.CompletedTask;
 
         internal Task EmitForkExpansionAsync(ForkExpansionEvent evt) =>
             _forkExpansionHandler?.Invoke(evt) ?? Task.CompletedTask;
@@ -640,7 +635,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
     }
 
     /// <summary>
-    /// 登録役の StartAsync が返った時点で、エンジンの通知ハンドラ 3 つが登録済みであることを確認する。
+    /// 登録役の StartAsync が返った時点で、Checkpoint の渡し先と Fork 展開のハンドラが登録済みであることを確認する。
     /// 登録を遅らせると、起動直後の Worker が始めた実行の通知を取りこぼす。
     /// </summary>
     [Fact]
@@ -837,98 +832,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
     }
 
     /// <summary>投影キューが要求する Platform lookup のスタブ。</summary>
-    /// <summary>Suspend 通知で PersistCheckpointAndUnload が呼ばれる。</summary>
-    [Fact]
-    public async Task EmitSuspendAsync_WhenTenantFound_PersistsCheckpointAndUnload()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var executionEngine = new FakeExecutionEngine();
-        var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
-        await using var serviceProvider = BuildServiceProvider(executionService);
-        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
-        {
-            MaxGlobalQueueSize = 10,
-            ProjectionFlushDebounceMs = 0
-        });
-        await pipeline.StartAsync(CancellationToken.None);
-
-        try
-        {
-            // Act
-            await executionEngine.EmitSuspendAsync(executionId.ToString("D"), "wait1");
-
-            // Assert
-            Assert.Equal(1, executionService.PersistCheckpointAndUnloadByEngineIdCallCount);
-        }
-        finally
-        {
-            await pipeline.StopAsync(CancellationToken.None);
-        }
-    }
-
-    /// <summary>不正な executionId の Suspend は checkpoint をスキップする。</summary>
-    [Fact]
-    public async Task EmitSuspendAsync_WhenExecutionIdInvalid_SkipsPersist()
-    {
-        // Arrange
-        var executionEngine = new FakeExecutionEngine();
-        var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
-        await using var serviceProvider = BuildServiceProvider(executionService);
-        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
-        {
-            MaxGlobalQueueSize = 10,
-            ProjectionFlushDebounceMs = 0
-        });
-        await pipeline.StartAsync(CancellationToken.None);
-
-        try
-        {
-            // Act
-            await executionEngine.EmitSuspendAsync("not-a-guid", "wait1");
-
-            // Assert
-            Assert.Equal(0, executionService.PersistCheckpointAndUnloadByEngineIdCallCount);
-        }
-        finally
-        {
-            await pipeline.StopAsync(CancellationToken.None);
-        }
-    }
-
-    /// <summary>テナントが無い Suspend は checkpoint をスキップする。</summary>
-    [Fact]
-    public async Task EmitSuspendAsync_WhenTenantMissing_SkipsPersist()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var executionEngine = new FakeExecutionEngine();
-        var executionService = new FakeExecutionService(failuresBeforeSuccess: 0);
-        var platform = new StubPlatformDataAccess { TenantToReturn = null };
-        await using var serviceProvider = BuildServiceProvider(
-            executionService,
-            new TenantContextAccessor(),
-            platform);
-        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
-        {
-            MaxGlobalQueueSize = 10,
-            ProjectionFlushDebounceMs = 0
-        });
-        await pipeline.StartAsync(CancellationToken.None);
-
-        try
-        {
-            // Act
-            await executionEngine.EmitSuspendAsync(executionId.ToString("D"), "wait1");
-
-            // Assert
-            Assert.Equal(0, executionService.PersistCheckpointAndUnloadByEngineIdCallCount);
-        }
-        finally
-        {
-            await pipeline.StopAsync(CancellationToken.None);
-        }
-    }
 
     /// <summary>ForkExpansion 通知で HostHandler が呼ばれる。</summary>
     [Fact]

@@ -627,7 +627,6 @@ public sealed class ExecutionEngineInProcessForkJoinTests
     {
         // Arrange
         var calls = 0;
-        var suspended = 0;
         var checkpoints = new ConcurrentQueue<ExecutionRuntimeCheckpoint>();
         var def = new DefinitionBuilder("Start")
             .Fork("Start", "A1", "W1", "Missing", "B1")
@@ -639,11 +638,6 @@ public sealed class ExecutionEngineInProcessForkJoinTests
             .Build();
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
         engine.SetCheckpointSink(new DelegateSink(checkpoints.Enqueue));
-        engine.SetSuspendHandler((_, _) =>
-        {
-            Interlocked.Increment(ref suspended);
-            return Task.CompletedTask;
-        });
 
         // Act
         var id = engine.Start(def);
@@ -655,7 +649,6 @@ public sealed class ExecutionEngineInProcessForkJoinTests
         Assert.DoesNotContain(terminal.Graph.Nodes, node => node.NodeName == "B1");
         AssertClosedAndRestorable(def, terminal);
         Assert.Equal(0, calls);
-        Assert.Equal(0, suspended);
     }
 
     /// <summary>2 本の枝が発行済みで、Action の結果がまだ無い Checkpoint を取り出す。</summary>

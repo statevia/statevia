@@ -355,4 +355,27 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Level = LogLevel.Warning,
         Message = "Execution work item {WorkItemId} stopped because a step of execution {ExecutionId} could not be saved; it will be taken over after the lease expires. TenantId={tenantId}")]
     public static partial void WorkItemStepNotSaved(this ILogger logger, Guid workItemId, Guid executionId, Guid? tenantId);
+
+    /// <summary>この Worker が動かしている実行への再開を適用し、保存を確かめて work item を終えたことを記録する。</summary>
+    /// <remarks>待機がもう閉じていて、適用するものが無かったときにも出る。そのときは、先に <c>30029</c> が出る。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70023,
+        Level = LogLevel.Information,
+        Message = "Resume work item {WorkItemId} was completed on the running execution {ExecutionId}. TenantId={TenantId}")]
+    public static partial void LoadedExecutionResumeCompleted(this ILogger logger, Guid workItemId, Guid executionId, Guid tenantId);
+
+    /// <summary>この Worker が動かしていた実行が降りたか、再開を保存できなかったので、work item を数えずに戻したことを記録する。</summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70024,
+        Level = LogLevel.Information,
+        Message = "Resume work item {WorkItemId} was released without counting an attempt because execution {ExecutionId} was unloaded or the resume was not saved. TenantId={TenantId}")]
+    public static partial void LoadedExecutionResumeReleased(this ILogger logger, Guid workItemId, Guid executionId, Guid tenantId);
 }

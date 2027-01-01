@@ -285,7 +285,7 @@ internal static partial class ExecutionServiceLogMessages
     /// <remarks>実行が既に Engine から外れているときに起きる。保存の前（何も書かない）と、保存の後の再確認（checkpoint は書き終わっていて、スナップショットが取れたときは投影も書き終わっている。Unload だけ飛ばす）の 2 か所から出る。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
-    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     [LoggerMessage(
         EventId = 30014,
         Level = LogLevel.Warning,
@@ -298,7 +298,7 @@ internal static partial class ExecutionServiceLogMessages
     /// <remarks>古いとみなすのは、保存しようとした checkpoint の連番（<c>checkpointSeq</c>）が、保存済みの連番より小さいとき。古い断面で新しい待機の状態を消さないための防御。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     /// <param name="storedCheckpointSeq">保存済みの checkpoint の連番。</param>
     /// <param name="incomingCheckpointSeq">保存しようとした checkpoint の連番。</param>
     [LoggerMessage(
@@ -359,40 +359,40 @@ internal static partial class ExecutionServiceLogMessages
         Guid executionId);
 
     /// <summary>
-    /// 待機に達した後、または Fork の展開の後の checkpoint の保存で所有の世代の不一致（fencing の喪失）が起き、checkpoint を保存せずに（投影は書いたうえで）Engine から外したことを記録する。
+    /// Fork の展開の後の checkpoint の保存で所有の世代の不一致（fencing の喪失）が起き、checkpoint を保存せずに（投影は書いたうえで）Engine から外したことを記録する。
     /// </summary>
     /// <remarks>DB の所有の列は変えず、このプロセスの所有と Engine だけを破棄する。別の Worker が正本を持つ。</remarks>
     /// <param name="logger">ロガー。</param>
-    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
         EventId = 30018,
         Level = LogLevel.Warning,
-        Message = "Unload after Wait because ownership fencing was lost. NodeId={nodeId} ExecutionId={executionId}")]
+        Message = "Unload after Fork expansion because ownership fencing was lost. NodeId={nodeId} ExecutionId={executionId}")]
     public static partial void UnloadAfterWaitFencingLost(this ILogger logger, string nodeId, Guid executionId);
 
     /// <summary>
-    /// 待機に達した実行、または Fork を展開した実行の checkpoint を保存し、Engine から外した（Unload）ことを記録する。
+    /// Fork を展開した実行の checkpoint を保存し、Engine から外した（Unload）ことを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     [LoggerMessage(
         EventId = 30019,
         Level = LogLevel.Information,
-        Message = "Persisted runtime checkpoint and unloaded execution after Wait. ExecutionId={executionId} NodeId={nodeId}")]
+        Message = "Persisted runtime checkpoint and unloaded execution after Fork expansion. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void CheckpointUnloadedAfterWait(this ILogger logger, Guid executionId, string nodeId);
 
     /// <summary>
-    /// 待機の保存の前に実行の終端がコミットされていたので、checkpoint を保存せずに Engine から外した（Unload）ことを記録する。
+    /// Fork の展開の後の保存の前に実行の終端がコミットされていたので、checkpoint を保存せずに Engine から外した（Unload）ことを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
+    /// <param name="nodeId">展開を求めた Fork の元ノード ID。</param>
     [LoggerMessage(
         EventId = 30031,
         Level = LogLevel.Information,
-        Message = "Unloaded execution without persisting the Wait because it had already reached a terminal state. ExecutionId={executionId} NodeId={nodeId}")]
+        Message = "Unloaded execution without persisting the Fork expansion because it had already reached a terminal state. ExecutionId={executionId} NodeId={nodeId}")]
     public static partial void UnloadAfterWaitAlreadyTerminal(this ILogger logger, Guid executionId, string nodeId);
 
     /// <summary>
@@ -409,7 +409,7 @@ internal static partial class ExecutionServiceLogMessages
     /// <summary>
     /// 進まない実行の見張り（no-progress watchdog）が、時間切れの実行を Engine から外したことを記録する。
     /// </summary>
-    /// <remarks>外す前の checkpoint の保存は、待機か未完了の物理 Join があるときだけ行う。待機があるときは見張りの前に別の経路で保存して外すので、ここで保存するのはほぼ未完了の物理 Join があるときに限られる。</remarks>
+    /// <remarks>ステップは保存済みなので、保存せずに外す。ステップの保存の途中だったときは、保存の終わりを待ってから外す。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="elapsedMs">進まなかった時間（ミリ秒）。</param>
@@ -509,7 +509,7 @@ internal static partial class ExecutionServiceLogMessages
         string eventName);
 
     /// <summary>Worker が <c>Resume</c> の work item を適用する直前に、checkpoint から載せた実行に指す待機がもう無かったので何もせずに終えたことを記録する。</summary>
-    /// <remarks>受け付けてから適用するまでに待機が解消された（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。再試行せず、実行を失敗にせず、<c>EventPublished</c> も残さない。</remarks>
+    /// <remarks>受け付けてから適用するまでに待機が解消された（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。待機を閉じたステップの保存がまだなら、work item を戻して取り直す（ログ 70024）。そうでなければ再試行せず、実行を失敗にせず、<c>EventPublished</c> も残さない。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="tenantId">テナント ID。</param>
@@ -624,13 +624,13 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void ResumeAlreadyApplied(this ILogger logger, Guid executionId, Guid tenantId, string nodeId);
 
     /// <summary>
-    /// 分岐の子の終わりを待つ親を Checkpoint から載せ直しただけで、進むものが無いので、保存せずに Engine から降ろしたことを記録する。
+    /// 休止した（待機か Join 待ちだけが残った）実行を、Engine から降ろしたことを記録する。休止に着いたステップは保存済みで、ここでは保存しない。
     /// </summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
     [LoggerMessage(
-        EventId = 30041,
+        EventId = 30044,
         Level = LogLevel.Information,
-        Message = "Unloaded a restored parent that only waits for its fork children. ExecutionId={executionId}")]
-    public static partial void UnloadedRestoredJoinWait(this ILogger logger, Guid executionId);
+        Message = "Unloaded a parked execution. ExecutionId={executionId}")]
+    public static partial void UnloadedParkedExecution(this ILogger logger, Guid executionId);
 }

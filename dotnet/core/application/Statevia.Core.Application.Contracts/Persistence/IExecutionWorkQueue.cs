@@ -37,6 +37,7 @@ public interface IExecutionWorkQueue
     /// 処理可能で未 lease または期限切れの項目を排他取得する。
     /// </summary>
     /// <remarks>
+    /// ほかの Worker が有効な lease で所有している実行の <c>Resume</c> は取らない（適用できるのは所有している Worker だけのため）。lease が切れれば取れる。
     /// 取得対象が無いときは書き込みトランザクションを開かない（空 UPDATE の COMMIT を避ける）。
     /// 対象が現れてから次の poll までの遅れは Worker の既存間隔（1 秒）に収める。
     /// </remarks>
@@ -59,7 +60,7 @@ public interface IExecutionWorkQueue
     /// 指定した実行の work item だけを対象に、処理可能で未 lease または期限切れの項目を排他取得する。
     /// </summary>
     /// <remarks>
-    /// <para>Worker がドレイン中（停止の合図の後、載せている実行を待機か終端まで進めている間）に、自分が載せている実行の Cancel だけを取るために使う。</para>
+    /// <para>Worker がドレイン中（停止の合図の後、載せている実行を待機か終端まで進めている間）に、自分が載せている実行の Cancel だけを取るためと、並列分岐の途中の実行へ届いた再開を、所有している Worker が取るために使う。</para>
     /// <para><paramref name="executionIds"/> が空のときは全件を対象にせず、DB に問い合わせずに空を返す。それ以外の取得の条件と順は <see cref="ClaimAsync"/> と同じ。</para>
     /// </remarks>
     /// <param name="leaseOwner">取得ワーカー ID。</param>

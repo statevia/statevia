@@ -91,11 +91,6 @@ internal sealed class StoppableHost : IDisposable
         _definition = scenario.Compile(CallActionAsync);
         Engine = ExecutionEngineTestHarness.Create(maxParallelism: 4);
         Engine.SetCheckpointSink(new Sink(this));
-        Engine.SetSuspendHandler((_, nodeId) =>
-        {
-            ResumeWait(nodeId);
-            return Task.CompletedTask;
-        });
     }
 
     /// <summary>この Host の Engine。</summary>
@@ -211,12 +206,14 @@ internal sealed class StoppableHost : IDisposable
 
         bool stopHere;
         bool allSaved;
+        List<string> reachedWaits;
         lock (_gate)
         {
             if (_stopped)
                 throw new InvalidOperationException("The host has stopped.");
             Save(checkpoint);
             _savedSeqs.Enqueue(checkpoint.CheckpointSeq);
+            reachedWaits = [.. checkpoint.PendingWaits.Select(wait => wait.NodeId).Where(nodeId => !_savedNodeIds.Contains(nodeId))];
             _savedNodeIds.UnionWith(checkpoint.Graph.Nodes.Select(node => node.NodeId));
             if (checkpoint.IsTerminal)
                 _terminalSeq = checkpoint.CheckpointSeq;
@@ -229,9 +226,15 @@ internal sealed class StoppableHost : IDisposable
         }
 
         if (stopHere)
+        {
             Stop();
-        else if (allSaved)
+            return;
+        }
+
+        if (allSaved)
             _finished.TrySetResult(false);
+        foreach (var nodeId in reachedWaits)
+            ResumeWait(nodeId);
     }
 
     private sealed class Sink(StoppableHost host) : ICheckpointSink

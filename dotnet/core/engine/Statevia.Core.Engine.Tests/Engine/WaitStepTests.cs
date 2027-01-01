@@ -99,31 +99,138 @@ public sealed class WaitStepTests
         Assert.Contains(second.ExportCheckpoint(id)!.Graph.Nodes, node => node.NodeName == "Approved" && node.State == NodeState.Completed);
     }
 
-    /// <summary>休止の候補（Wait に着いたこと）は、そのステップを保存してから Host へ知らせる。</summary>
+    /// <summary>再開を待つ Wait がある間だけ true を返す。終端か、載っていなければ false。</summary>
     [Fact]
-    public async Task Wait_SuspendNotification_ComesAfterSinkAccepted()
+    public async Task HasPendingWait_IsTrueOnlyWhileWaitIsOpen()
     {
         // Arrange
-        var order = new List<string>();
-        var sink = new RecordingSink(onAccepted: _ => { lock (order) { order.Add("sink"); } });
         using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
-        engine.SetCheckpointSink(sink);
-        engine.SetSuspendHandler((_, _) =>
-        {
-            lock (order) { order.Add("suspend"); }
-            return Task.CompletedTask;
-        });
+        var id = engine.Start(CreateWaitDefinition());
+        await engine.WaitForSettledAsync(id);
+        var waitNodeId = Assert.Single(engine.ExportCheckpoint(id)!.PendingWaits).NodeId;
 
         // Act
-        var id = engine.Start(CreateWaitDefinition());
-        await WaitUntilAsync(() => { lock (order) { return order.Contains("suspend"); } });
+        var whileWaiting = engine.HasPendingWait(id);
+        engine.ResumeWaitNode(id, waitNodeId, "approve");
+        await engine.WaitForSettledAsync(id);
+        var afterCompleted = engine.HasPendingWait(id);
 
         // Assert
-        Assert.NotNull(id);
-        lock (order)
+        Assert.True(whileWaiting);
+        Assert.False(afterCompleted);
+        Assert.False(engine.HasPendingWait("missing"));
+    }
+
+    /// <summary>待機だけになった実行は、休止として降ろせる。降ろした後の再開は、失われずに例外になる。</summary>
+    [Fact]
+    public async Task TryUnloadParked_WhenOnlyWaitIsLeft_UnloadsAndRejectsLaterResume()
+    {
+        // Arrange
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        var id = engine.Start(CreateWaitDefinition());
+        await engine.WaitForSettledAsync(id);
+        var waitNodeId = Assert.Single(engine.ExportCheckpoint(id)!.PendingWaits).NodeId;
+
+        // Act
+        var result = engine.TryUnloadParked(id);
+
+        // Assert
+        Assert.Equal(ParkedUnloadResult.Unloaded, result);
+        Assert.Null(engine.GetSnapshot(id));
+        Assert.Throws<InvalidOperationException>(() => engine.ResumeWaitNode(id, waitNodeId, "approve"));
+    }
+
+    /// <summary>待機に着いたステップの保存が終わるまでは、休止として降ろさない。</summary>
+    [Fact]
+    public async Task TryUnloadParked_WhileStepIsBeingSaved_ReturnsBusy()
+    {
+        // Arrange
+        var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        engine.SetCheckpointSink(new BlockingSink(saving.Task));
+        var id = engine.Start(CreateWaitDefinition());
+
+        // Act
+        var whileSaving = engine.TryUnloadParked(id);
+        saving.SetResult();
+        await engine.WaitForSettledAsync(id);
+        var afterSaved = engine.TryUnloadParked(id);
+
+        // Assert
+        Assert.Equal(ParkedUnloadResult.Busy, whileSaving);
+        Assert.Equal(ParkedUnloadResult.Unloaded, afterSaved);
+    }
+
+    /// <summary>終端の実行は、休止ではないので降ろさない。</summary>
+    [Fact]
+    public async Task TryUnloadParked_WhenTerminal_ReturnsNotParked()
+    {
+        // Arrange
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        var id = engine.Start(CreateWaitDefinition());
+        await engine.CancelAsync(id);
+        await engine.WaitForSettledAsync(id);
+
+        // Act
+        var result = engine.TryUnloadParked(id);
+
+        // Assert
+        Assert.Equal(ParkedUnloadResult.NotParked, result);
+        Assert.NotNull(engine.GetSnapshot(id));
+    }
+
+    /// <summary>載っていない実行は、降ろし終えたものとして扱う。</summary>
+    [Fact]
+    public void TryUnloadParked_WhenNotLoaded_ReturnsUnloaded()
+    {
+        // Arrange
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+
+        // Act
+        var result = engine.TryUnloadParked("missing");
+
+        // Assert
+        Assert.Equal(ParkedUnloadResult.Unloaded, result);
+    }
+
+    /// <summary>休止して降ろすことと再開を同時に繰り返しても、再開は反映されるか例外になるかのどちらかで、黙って失われない。</summary>
+    [Fact]
+    public async Task TryUnloadParked_RacingWithResume_NeverLosesResumeSilently()
+    {
+        // Arrange
+        using var engine = ExecutionEngineTestHarness.Create(maxParallelism: 1);
+        var definition = CreateWaitDefinition();
+
+        for (var round = 0; round < 300; round++)
         {
-            Assert.Equal(["sink", "suspend"], order.ToArray());
+            var id = engine.Start(definition);
+            await engine.WaitForSettledAsync(id);
+            var waitNodeId = Assert.Single(engine.ExportCheckpoint(id)!.PendingWaits).NodeId;
+            using var start = new Barrier(2);
+
+            // Act
+            var resume = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                return Record.Exception(() => engine.ResumeWaitNode(id, waitNodeId, "approve"));
+            });
+            start.SignalAndWait();
+            var unload = engine.TryUnloadParked(id);
+            var rejected = await resume;
+            await engine.WaitForSettledAsync(id);
+
+            // Assert
+            if (unload is ParkedUnloadResult.Unloaded)
+                Assert.IsType<InvalidOperationException>(rejected);
+            else
+                Assert.True(rejected is null && engine.GetSnapshot(id) is { IsCompleted: true });
         }
+    }
+
+    private sealed class BlockingSink(Task saving) : ICheckpointSink
+    {
+        public async ValueTask AcceptAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken cancellationToken) =>
+            await saving.ConfigureAwait(false);
     }
 
     private static CompiledWorkflowDefinition CreateWaitDefinition() => new()

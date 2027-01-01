@@ -1598,7 +1598,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             new ExecutionResumeWorkItemPayload(
                 ExecutionResumeWorkItemModes.Event,
                 NodeId: "join-1",
-                EventName: "child.completed"),
+                EventName: ExecutionWaitEventNames.ChildCompleted),
             ExecutionWorkItemPayloadJson.Options);
         var secondItem = new ExecutionWorkItemRow
         {
@@ -1675,7 +1675,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             new ExecutionResumeWorkItemPayload(
                 ExecutionResumeWorkItemModes.Event,
                 NodeId: "join-1",
-                EventName: "child.completed"),
+                EventName: ExecutionWaitEventNames.ChildCompleted),
             ExecutionWorkItemPayloadJson.Options);
         var queue = new FakeWorkerQueue
         {
@@ -2320,6 +2320,183 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(1, executions.BeginOwnedSessionCalls);
     }
 
+    /// <summary>並列数の枠を使い切っていても、動いている実行への再開を、所有のセッションを重ねずに適用し、work item を Complete する。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenResumeArrivesForRunningExecution_AppliesWithoutSecondSession()
+    {
+        // Arrange
+        var resumer = new FakeLoadedExecutionResumer();
+        await using var run = await RunningStart.BeginAsync(resumer);
+        var resume = NewEventResumeItem(run.Start.ExecutionId);
+
+        // Act
+        run.Queue.ItemsToClaim = [run.Start, resume];
+        await WaitUntilAsync(() => run.Queue.CompleteCallCount > 0, TimeSpan.FromSeconds(5));
+        var completedWhileRunning = run.Queue.CompleteCallCount;
+        await run.FinishAsync();
+
+        // Assert
+        Assert.Equal(1, completedWhileRunning);
+        Assert.Equal([(run.Start.ExecutionId, "wait-1", "Go", (Guid?)resume.WorkItemId)], resumer.Calls);
+        Assert.Equal(1, run.Executions.BeginOwnedSessionCalls);
+        Assert.Equal(0, run.Executions.ResumeCalls);
+    }
+
+    /// <summary>動いている実行への再開を適用できなかったら（降りたか、保存できなかった）、Complete せず、試行に数えずに戻す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenLoadedResumeIsNotSaved_ReleasesWithoutCounting()
+    {
+        // Arrange
+        await using var run = await RunningStart.BeginAsync(new FakeLoadedExecutionResumer { Result = () => Task.FromResult(false) });
+        var resume = NewEventResumeItem(run.Start.ExecutionId);
+
+        // Act
+        run.Queue.ItemsToClaim = [run.Start, resume];
+        await WaitUntilAsync(() => run.Queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        var completedWhileRunning = run.Queue.CompleteCallCount;
+        await run.FinishAsync();
+
+        // Assert
+        Assert.Equal(0, completedWhileRunning);
+        Assert.Equal(1, run.Queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, resume.Attempts);
+    }
+
+    /// <summary>動いている実行への再開が例外になったら、試行の上限でも、実行を失敗にせず、再開も捨てずに、数えずに戻す。</summary>
+    /// <param name="losesOwnership">所有の喪失なら true。ほかの例外なら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_WhenLoadedResumeThrowsAtMaxAttempts_ReleasesWithoutFailing(bool losesOwnership)
+    {
+        // Arrange
+        Exception exception = losesOwnership ? new ExecutionOwnershipLostException() : new InvalidOperationException("db is down");
+        await using var run = await RunningStart.BeginAsync(
+            new FakeLoadedExecutionResumer { Result = () => Task.FromException<bool>(exception) });
+        var resume = NewEventResumeItem(run.Start.ExecutionId);
+        resume.Attempts = 20;
+
+        // Act
+        run.Queue.ItemsToClaim = [run.Start, resume];
+        await WaitUntilAsync(() => run.Queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        var completedWhileRunning = run.Queue.CompleteCallCount;
+        await run.FinishAsync();
+
+        // Assert
+        Assert.Equal(0, completedWhileRunning);
+        Assert.Equal(1, run.Queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Empty(run.Executions.EndedFailureCodes);
+    }
+
+    /// <summary>一時停止中のテナントの実行へ再開が届いても、動いている実行を取り消さず、再開も捨てずに戻す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenLoadedResumeTenantSuspended_ReleasesWithoutCancelling()
+    {
+        // Arrange
+        var resumer = new FakeLoadedExecutionResumer();
+        await using var run = await RunningStart.BeginAsync(resumer);
+        run.Platform.TenantToReturn = run.Platform.TenantToReturn! with { Lifecycle = TenantLifecycle.Suspended };
+
+        // Act
+        run.Queue.ItemsToClaim = [run.Start, NewEventResumeItem(run.Start.ExecutionId)];
+        await WaitUntilAsync(
+            () => run.Queue.ReleaseWithoutCountingAttemptCallCount > 0 || run.Queue.CompleteCallCount > 0,
+            TimeSpan.FromSeconds(5));
+        var completedWhileRunning = run.Queue.CompleteCallCount;
+        await run.FinishAsync();
+
+        // Assert
+        Assert.Equal(0, completedWhileRunning);
+        Assert.Empty(resumer.Calls);
+        Assert.Equal(0, run.Executions.CancelCalls);
+    }
+
+    /// <summary>分岐の子の終わりの通知は、所有のセッションを開いて処理するので、動いている実行へは適用せずに戻す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenChildCompletedArrivesForRunningExecution_DoesNotApplyToEngine()
+    {
+        // Arrange
+        var resumer = new FakeLoadedExecutionResumer();
+        await using var run = await RunningStart.BeginAsync(resumer);
+
+        // Act
+        run.Queue.ItemsToClaim = [run.Start, NewEventResumeItem(run.Start.ExecutionId, ExecutionWaitEventNames.ChildCompleted)];
+        await WaitUntilAsync(() => run.Queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        await run.FinishAsync();
+
+        // Assert
+        Assert.Empty(resumer.Calls);
+        Assert.Equal(1, run.Queue.ReleaseWithoutCountingAttemptCallCount);
+    }
+
+    /// <summary>ドレイン中は、動いている実行への再開を取らない（新しい Action が始まり、ドレインが延びるため）。</summary>
+    [Fact]
+    public async Task StopAsync_WhileDraining_DoesNotClaimResumeOfRunningExecution()
+    {
+        // Arrange
+        var resumer = new FakeLoadedExecutionResumer();
+        await using var run = await RunningStart.BeginAsync(resumer);
+
+        // Act
+        var stop = run.Sut.StopAsync(CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        run.Queue.ItemsToClaim = [run.Start, NewEventResumeItem(run.Start.ExecutionId)];
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        run.Gate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Empty(resumer.Calls);
+        Assert.Equal(1, run.Queue.CompleteCallCount);
+    }
+
+    /// <summary>開始の work item を 1 つ動かしたままにした Worker（並列数は 1）。</summary>
+    private sealed class RunningStart : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+
+        private RunningStart(ILoadedExecutionResumer resumer)
+        {
+            Queue = new FakeWorkerQueue { ItemsToClaim = [Start] };
+            Executions = new RecordingExecutionService { AwaitLocalLoadGate = Gate };
+            _provider = BuildProvider(Queue, Executions, Platform, loadedResumer: resumer);
+            Sut = CreateSut(_provider, new WorkerRuntimeOptions { MaxConcurrency = 1, MaxAttempts = 20 });
+        }
+
+        public ExecutionWorkItemRow Start { get; } = NewStartItem();
+
+        public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public FakeWorkerQueue Queue { get; }
+
+        public RecordingExecutionService Executions { get; }
+
+        public StubPlatformDataAccess Platform { get; } = new();
+
+        public ExecutionWorkItemWorkerHostedService Sut { get; }
+
+        public static async Task<RunningStart> BeginAsync(ILoadedExecutionResumer resumer)
+        {
+            var run = new RunningStart(resumer);
+            await run.Sut.StartAsync(CancellationToken.None);
+            await WaitUntilAsync(() => run.Executions.ConcurrentAwaitLocalLoad == 1, TimeSpan.FromSeconds(5));
+            return run;
+        }
+
+        /// <summary>動かしていた開始を終わらせ、Worker を止める。</summary>
+        public async Task FinishAsync()
+        {
+            Gate.TrySetResult();
+            await Sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Sut.Dispose();
+            await _provider.DisposeAsync();
+        }
+    }
+
     /// <summary>すぐ取得できる Cancel の work item を作る。</summary>
     private static ExecutionWorkItemRow NewCancelItem(Guid executionId) =>
         new()
@@ -2334,14 +2511,14 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         };
 
     /// <summary>待機を再開する Resume（<c>mode=event</c>）の work item を作る。</summary>
-    private static ExecutionWorkItemRow NewEventResumeItem() =>
+    private static ExecutionWorkItemRow NewEventResumeItem(Guid? executionId = null, string eventName = "Go") =>
         new()
         {
             WorkItemId = Guid.NewGuid(),
-            ExecutionId = Guid.NewGuid(),
+            ExecutionId = executionId ?? Guid.NewGuid(),
             Kind = ExecutionWorkItemKinds.Resume,
             Payload = JsonSerializer.Serialize(
-                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, NodeId: "wait-1", EventName: "Go"),
+                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, NodeId: "wait-1", EventName: eventName),
                 ExecutionWorkItemPayloadJson.Options),
             AvailableAt = DateTime.UtcNow,
             Attempts = 0,
@@ -2492,10 +2669,12 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         IExecutionWorkQueue queue,
         IExecutionService executions,
         IPlatformDataAccess platform,
-        ITenantContextAccessor? tenantContext = null)
+        ITenantContextAccessor? tenantContext = null,
+        ILoadedExecutionResumer? loadedResumer = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(queue);
+        services.AddSingleton(loadedResumer ?? new FakeLoadedExecutionResumer { HasActiveWait = false });
         services.AddSingleton(platform);
         services.AddSingleton(tenantContext ?? new SettableTenantContextAccessor());
         services.AddSingleton(executions);
@@ -2785,6 +2964,33 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             int limit,
             CancellationToken ct) =>
             Task.FromResult(0);
+    }
+
+    /// <summary>載せている実行への再開を記録する。</summary>
+    private sealed class FakeLoadedExecutionResumer : ILoadedExecutionResumer
+    {
+        /// <summary>載せている実行が、どれも待機を持つと答えるか。</summary>
+        public bool HasActiveWait { get; init; } = true;
+
+        /// <summary>適用の結果。例外にするときは、例外を返す Task。</summary>
+        public Func<Task<bool>> Result { get; init; } = () => Task.FromResult(true);
+
+        /// <summary>再開の呼び出し。</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<(Guid ExecutionId, string NodeId, string EventName, Guid? WorkItemId)> Calls { get; } = new();
+
+        public IReadOnlyList<Guid> FindWithActiveWait(IReadOnlyCollection<Guid> executionIds) =>
+            HasActiveWait ? [.. executionIds] : [];
+
+        public Task<bool> TryResumeAsync(
+            Guid executionId,
+            string nodeId,
+            string eventName,
+            CommandRequestContext requestContext,
+            CancellationToken ct)
+        {
+            Calls.Enqueue((executionId, nodeId, eventName, requestContext.WorkItemId));
+            return Result();
+        }
     }
 
     private sealed class RecordingExecutionService : IExecutionService

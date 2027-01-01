@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using Statevia.Core.Engine.Abstractions;
 
 namespace Statevia.Core.Application.Services;
@@ -26,7 +27,9 @@ public sealed class ExecutionOwnershipTracker
         Guid executionId,
         string workerId,
         long ownerGeneration,
-        TenantContextState? tenant = null) =>
+        TenantContextState? tenant = null)
+    {
+        RemoveSession(executionId);
         _sessions[executionId] = new OwnedSession(workerId, ownerGeneration)
         {
             Tenant = tenant,
@@ -34,6 +37,7 @@ public sealed class ExecutionOwnershipTracker
                 ? leftover.RestoredCompletedNodeCount
                 : null
         };
+    }
 
     /// <summary>所有している実行のテナントの文脈。ステップを保存するたびにテナントを引かないために使う。</summary>
     /// <param name="executionId">Execution ID。</param>
@@ -61,28 +65,59 @@ public sealed class ExecutionOwnershipTracker
     }
 
     /// <summary>これから Engine に適用する再開を、いまの所有に控える。</summary>
-    /// <remarks>控えは所有と一緒に消える。待機を閉じたステップを保存したら <see cref="ClearPendingResume"/> で消す。</remarks>
+    /// <remarks>
+    /// 複数の待機を続けて再開できるように、再開ごとに控える。控えは所有と一緒に消える。待機を閉じたステップを保存したら
+    /// <see cref="SettleSavedResumes"/> で、適用できなかったら <see cref="RemovePendingResume"/> で消す。
+    /// 控えてから適用するまでの間に保存が入ると、適用していない再開を記録しうるので、
+    /// <see cref="ExecutionCheckpointService.EnterSaveGateAsync"/> の中で、適用と続けて呼ぶ。
+    /// </remarks>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="resume">再開の内容。</param>
     /// <returns>控えたら <see langword="true"/>。所有を持っていなければ <see langword="false"/>（適用しても保存できないので、適用しないこと）。</returns>
     internal bool SetPendingResume(Guid executionId, PendingResume resume) =>
-        TryUpdateSession(executionId, _ => true, session => session with { PendingResume = resume });
+        TryUpdateSession(executionId, _ => true, session => session with
+        {
+            PendingResumes = session.PendingResumes.SetItem(resume.ApplicationId, resume)
+        });
 
     /// <summary>まだ保存していない、適用中の再開。</summary>
     /// <param name="executionId">Execution ID。</param>
-    /// <returns>控え。無ければ <see langword="null"/>。</returns>
-    internal PendingResume? GetPendingResumeOrNull(Guid executionId) =>
-        _sessions.TryGetValue(executionId, out var session) ? session.PendingResume : null;
+    /// <returns>控え。無ければ空。</returns>
+    internal IReadOnlyCollection<PendingResume> GetPendingResumes(Guid executionId) =>
+        _sessions.TryGetValue(executionId, out var session) ? [.. session.PendingResumes.Values] : [];
 
-    /// <summary>記録を書き終えた再開の控えを消す。別の再開の控えになっていれば何もしない。</summary>
+    /// <summary>適用中の再開のうち、指定した work item のもの。</summary>
     /// <param name="executionId">Execution ID。</param>
-    /// <param name="resume">記録を書いた再開。</param>
-    internal void ClearPendingResume(Guid executionId, PendingResume resume)
+    /// <param name="applicationId">再開の適用済みの記録のキー。</param>
+    /// <returns>控え。無ければ <see langword="null"/>。</returns>
+    internal PendingResume? GetPendingResumeOrNull(Guid executionId, Guid applicationId) =>
+        _sessions.TryGetValue(executionId, out var session) ? session.PendingResumes.GetValueOrDefault(applicationId) : null;
+
+    /// <summary>Engine が受け付けなかった再開の控えを消す。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="resume">適用できなかった再開。</param>
+    internal void RemovePendingResume(Guid executionId, PendingResume resume)
     {
         TryUpdateSession(
             executionId,
-            session => session.PendingResume == resume,
-            session => session with { PendingResume = null });
+            session => session.PendingResumes.ContainsKey(resume.ApplicationId),
+            session => session with { PendingResumes = session.PendingResumes.Remove(resume.ApplicationId) });
+        resume.Settle(isSaved: false);
+    }
+
+    /// <summary>保存した断面が閉じた再開の控えを消し、待っている側へ保存できたことを知らせる。まだ閉じていない再開は残す。</summary>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="savedCheckpoint">コミットした断面。</param>
+    internal void SettleSavedResumes(Guid executionId, ExecutionRuntimeCheckpoint savedCheckpoint)
+    {
+        foreach (var resume in GetPendingResumes(executionId).Where(resume => resume.IsClosedBy(savedCheckpoint)))
+        {
+            TryUpdateSession(
+                executionId,
+                session => session.PendingResumes.ContainsKey(resume.ApplicationId),
+                session => session with { PendingResumes = session.PendingResumes.Remove(resume.ApplicationId) });
+            resume.Settle(isSaved: true);
+        }
     }
 
     /// <summary>登録済み所有を取得する。</summary>
@@ -113,7 +148,7 @@ public sealed class ExecutionOwnershipTracker
 
     /// <summary>所有登録を削除する。</summary>
     /// <param name="executionId">Execution ID。登録が無ければ何もしない。</param>
-    public void Clear(Guid executionId) => _sessions.TryRemove(executionId, out _);
+    public void Clear(Guid executionId) => RemoveSession(executionId);
 
     /// <summary>
     /// 所有を持って始めた処理が、このプロセスでまだ同じ所有を持っているかを確かめる。手放していれば例外にする。
@@ -141,11 +176,20 @@ public sealed class ExecutionOwnershipTracker
     /// <returns>別の世代の所有が残っていれば <see langword="false"/>。消したか、もともと無ければ <see langword="true"/>。</returns>
     public bool TryClear(Guid executionId, long ownerGeneration)
     {
-        if (!_sessions.TryGetValue(executionId, out var session))
-            return true;
+        // 再開の控えなどの更新と重なったら、新しい値で世代から確かめ直す。
+        while (_sessions.TryGetValue(executionId, out var session))
+        {
+            if (session.OwnerGeneration != ownerGeneration)
+                return false;
 
-        return session.OwnerGeneration == ownerGeneration
-            && _sessions.TryRemove(new KeyValuePair<Guid, OwnedSession>(executionId, session));
+            if (_sessions.TryRemove(new KeyValuePair<Guid, OwnedSession>(executionId, session)))
+            {
+                session.SettleUnsavedResumes();
+                return true;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>いまの所有で、この Fork の合流を処理していることを控える。</summary>
@@ -180,6 +224,8 @@ public sealed class ExecutionOwnershipTracker
     public void MarkStepSaveFailed(Guid executionId)
     {
         TryUpdateSession(executionId, _ => true, session => session with { StepSaveFailed = true });
+        if (_sessions.TryGetValue(executionId, out var failed))
+            failed.SettleUnsavedResumes();
     }
 
     /// <summary>いまの所有で、ステップを保存できずに Engine を打ち切ったか。</summary>
@@ -259,6 +305,13 @@ public sealed class ExecutionOwnershipTracker
     public IReadOnlyList<Guid> ListLeftoverEnginesBefore(DateTime cutoffUtc) =>
         [.. _leftoverEngines.Where(pair => pair.Value.LeftAtUtc < cutoffUtc).Select(pair => pair.Key)];
 
+    // 保存していない再開を待っている側には、保存できなかったと知らせる。
+    private void RemoveSession(Guid executionId)
+    {
+        if (_sessions.TryRemove(executionId, out var session))
+            session.SettleUnsavedResumes();
+    }
+
     // ほかの更新と重なったら、新しい値で条件から確かめ直す。
     private bool TryUpdateSession(
         Guid executionId,
@@ -285,8 +338,15 @@ public sealed class ExecutionOwnershipTracker
         /// <summary>この所有で復元した Checkpoint の、完了済みのノードの数。復元していなければ null。</summary>
         public int? RestoredCompletedNodeCount { get; init; }
 
-        /// <summary>適用中で、まだ保存していない再開。無ければ null。</summary>
-        public PendingResume? PendingResume { get; init; }
+        /// <summary>適用中で、まだ保存していない再開。キーは適用済みの記録のキー。</summary>
+        public ImmutableDictionary<Guid, PendingResume> PendingResumes { get; init; } = ImmutableDictionary<Guid, PendingResume>.Empty;
+
+        /// <summary>残っている再開を待っている側へ、この所有では保存できなかったと知らせる。</summary>
+        public void SettleUnsavedResumes()
+        {
+            foreach (var resume in PendingResumes.Values)
+                resume.Settle(isSaved: false);
+        }
     }
 
     private sealed record LeftoverEngine(long OwnerGeneration, DateTime LeftAtUtc, int? RestoredCompletedNodeCount);
