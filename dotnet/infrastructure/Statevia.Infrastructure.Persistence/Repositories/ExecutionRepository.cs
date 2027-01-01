@@ -157,21 +157,6 @@ internal sealed class ExecutionRepository : IExecutionRepository
     /// <inheritdoc />
     /// <remarks>テナント query filter は無視する（Worker が ID 指定で使う。テナントの確認は呼び出し側が済ませている）。
     /// <c>updated_at</c> は同じ値で書き直すだけにして、ロックのためだけに一覧の並び（<c>updated_at</c> 降順）を変えない。</remarks>
-    public async Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
-    {
-        var updatedRows = await uow.GetDb().Executions
-            .IgnoreQueryFilters()
-            .Where(x => x.ExecutionId == executionId
-                && !x.CancelRequested
-                && !TerminalProjectionStatuses.Contains(x.Status))
-            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, x => x.UpdatedAt), ct)
-            .ConfigureAwait(false);
-        return updatedRows > 0;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>テナント query filter を無視することと、<c>updated_at</c> を同じ値で書き直すことは
-    /// <see cref="TryLockActiveUncancelledAsync"/> と同じ。</remarks>
     public async Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
     {
         var updatedRows = await uow.GetDb().Executions
@@ -233,19 +218,6 @@ internal sealed class ExecutionRepository : IExecutionRepository
                     .SetProperty(x => x.CancelRequested, true)
                     .SetProperty(x => x.UpdatedAt, now),
                 ct);
-    }
-
-    /// <inheritdoc />
-    public async Task MarkRestartLostAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
-    {
-        var row = await uow.GetDb().Executions
-            .FirstOrDefaultAsync(item => item.ExecutionId == executionId, ct)
-            .ConfigureAwait(false);
-        if (row is null)
-            return;
-
-        row.RestartLost = true;
-        row.UpdatedAt = DateTime.UtcNow;
     }
 
     /// <summary>実行の一覧の並び順を付ける。同じ値のときは最後に実行 ID で順を決め、ページをまたいで重複・欠落させない。</summary>

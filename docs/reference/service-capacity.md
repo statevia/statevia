@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 0.19 |
-| 更新日 | 2026-12-27 |
+| Version | 0.20 |
+| 更新日 | 2026-12-31 |
 | 関連 | [capacity-load-testing.md](../guides/capacity-load-testing.md), [environment-variables.md](environment-variables.md), [data-integration.md](../specifications/data-integration.md), [wait-cancel.md](../specifications/execution/wait-cancel.md) |
 
 ---
+
+**Version 0.20（2026-12-31）**: Worker の引き継ぎの計測に、当時と扱いが変わったことを書いた。計測の値は変えていない。
 
 **Version 0.19（2026-12-27）**: Action の並列枠を設定で変えられるようにし、枠ごとの完了レートを足した。
 
@@ -255,7 +257,7 @@ Worker を 2 台にし、10 秒の Action の実行を 24 件始めて、3 秒�
 
 | 止め方 | 結果 | 最後のグラフまで |
 | --- | --- | --- |
-| 強制終了（`docker kill`） | 24 件すべてが終端に着き、グラフも追いついた。止めた Worker の 8 件は `Failed`（最初の待機より前で止まった実行。[durability.md](../concepts/durability.md)） | 約 58 s（lease が切れてから引き継ぐ） |
+| 強制終了（`docker kill`） | 24 件すべてが終端に着き、グラフも追いついた。止めた Worker の 8 件は `Failed`（計測した時点の動き。いまは保存したステップから続ける。[durability.md](../concepts/durability.md)） | 約 58 s（lease が切れてから引き継ぐ） |
 | 通常の停止（`docker stop`） | 24 件すべてが `Completed` | 約 39 s |
 
 ### 待機中 1 万件

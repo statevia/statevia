@@ -7912,9 +7912,6 @@
           "cancelRequested": {
             "type": "boolean"
           },
-          "restartLost": {
-            "type": "boolean"
-          },
           "waiting": {
             "type": "boolean"
           },
@@ -8125,9 +8122,6 @@
             "nullable": true
           },
           "cancelRequested": {
-            "type": "boolean"
-          },
-          "restartLost": {
             "type": "boolean"
           },
           "nodes": {

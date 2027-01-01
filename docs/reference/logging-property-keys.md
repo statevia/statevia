@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.24 |
+| Version | 1.25 |
 | 更新日 | 2026-12-31 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.25（2026-12-31）**: 途中で止まった実行を保存したステップから続けるログを足した。開始の work item を取り直して続けた（`30024`、Information）、続けられない実行を終端にした（`30025`、Error。キー `Status` / `FailureCode` / `FailedNodeCount`）、保存済みのステップが無いので引き継ぎを読み飛ばした（`30026`、Information）、再開が適用済みだったので続きから進めた（`30042`、Information）、ステップを保存する前に実行が終端になっていたので Engine から降ろした（`30043`、Information）、合流を処理している Fork の展開の通知が復元でもう一度届いたので展開しなかった（`70416`、Debug。キー `NodeId`）、Checkpoint の形式の版が新しいので work item を戻した（`70022`、Warning）。古い断面を保存しなかったログ（`30015`）のキーを `StoredCheckpointSeq` / `IncomingCheckpointSeq` に変えた。`30027` とキー `InterruptedNodeCount` / `GraphReadable` を廃止した。番号は使い回さない。
 
 **Version 1.24（2026-12-31）**: 期限切れの冪等キーの記録の削除のログを足した。1 回の削除に失敗した（`70601`、Error）、消した（`70602`、Information。キー `Count`）。
 
@@ -167,7 +169,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ワークフロー ID | `ExecutionId` | API enrich / 実行系 / Engine | route `{id}` 由来（display ID の場合あり） |
 | 親ワークフロー ID | `ParentExecutionId` | Fork 展開 | 物理子展開時の親 |
 | Fork ノード ID | `ForkNodeId` | Fork 展開 | 親実行グラフ上の Fork 到達インスタンス |
-| 状態名 | `StateName` | Engine / Application | State 実行ログ・Warning。プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）では、最初に閉じたノードの状態名 |
+| 状態名 | `StateName` | Engine / Application | State 実行ログ・Warning |
 | 定義名 | `DefinitionName` | Engine | 実行開始・完了・実行終端 Cancel・Cancel 次遷移抑制 |
 | 状態事実 | `Fact` | Engine | 状態完了・実行終端 Cancel・Cancel 次遷移抑制 |
 | 定義 ID | `DefinitionId` | API enrich | route `{id}` 由来（display ID の場合あり） |
@@ -189,13 +191,14 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |
 | 内側の例外型 | `InnerErrorTypes` | Engine | 状態失敗。`InnerException` をたどった完全修飾名をカンマ区切り。無ければ空 |
 | スタックトレース | `StackTrace` | Engine | 状態失敗。外側と内側のスタックを型名の見出しつきで連ねる。例外の本文は含めない |
-| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、中断は `execution.interrupted`、深すぎる値は `execution.value.too_deep`）。HTTP の `error.code` とは別 |
-| 中断したノード数 | `InterruptedNodeCount` | Application（Worker） | プロセスの停止で中断した実行を `Failed` にしたログ（`30027`）。失敗理由を残したノードの数。ノードの完了と次の開始のあいだで止まったときは 0 |
+| ノード失敗コード | `FailureCode` | Engine / Application | 状態失敗。Node に残した公開コード（`action.*`、続けられない実行は `execution.restore_failed` / `execution.restore_limit_exceeded`、深すぎる値は `execution.value.too_deep`）。HTTP の `error.code` とは別 |
+| 失敗理由を残したノード数 | `FailedNodeCount` | Application（Worker） | 続けられない実行を終端にしたログ（`30025`）。途中のノードが無かったときと、`Cancelled` にしたときは 0 |
+| 保存済みの連番 | `StoredCheckpointSeq` | Application（Worker） | 古い断面を保存しなかったログ（`30015`）。DB にある Checkpoint の連番 |
+| 保存しようとした連番 | `IncomingCheckpointSeq` | Application（Worker） | 同じログ（`30015`）。保存しなかった断面の連番 |
 | 待機のノード ID | `NodeId` | Application | 再開を受け付けたログ（`30028`）と、照合の外れた `Resume` を終えたログ（`30029`）。work item が指した待機のノード |
 | 配送回数 | `DeliveryCount` | Engine | 結果が分からない Action を呼び直さずに失敗にしたログ（`50023`）。同じ Action を呼ぶと決めた回数（1 始まり） |
 | イベント名 | `EventName` | Application | 同じログ（`30028` / `30029`）。再開のイベント名。利用者が定義した名前で、値は機密ではない |
 | 照合が外れた理由 | `SkipReason` | Application（Worker） | 照合の外れた `Resume` を終えたログ（`30029`）。`WaitNotActive`（待機が無い・解消済み）/ `EventNotAllowed` |
-| 実行グラフを読めたか | `GraphReadable` | Application（Worker） | 同じログ（`30027`）。`false` のときは実行グラフを書き換えずに `Failed` にした（ノードに失敗理由は付かない） |
 | 操作主体 Principal | `ActorPrincipalId` | 管理者パスワード更新、Project メンバー変更、テナント上限による作成の拒否 | 監査。平文・ハッシュは出さない |
 | 操作対象ユーザー | `TargetUserId` | 管理者パスワード更新 | `users.user_id` |
 | 操作対象 Principal | `TargetPrincipalId` | Project メンバー変更 | `principals.principal_id`。シークレットは出さない |

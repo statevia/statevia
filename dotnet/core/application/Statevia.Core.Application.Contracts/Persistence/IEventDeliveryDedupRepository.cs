@@ -19,12 +19,12 @@ public interface IEventDeliveryDedupRepository
         Guid clientEventId,
         CancellationToken cancellationToken);
 
-    /// <summary>受付の記録をユニットオブワークに追加する。</summary>
+    /// <summary>配送の記録をユニットオブワークに追加する。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="row">追加する受付の記録（RECEIVED）。</param>
+    /// <param name="row">追加する配送の記録。受付なら RECEIVED、適用と同じトランザクションで書くなら APPLIED。</param>
     /// <param name="cancellationToken">キャンセル トークン。</param>
     /// <returns>追加が終わると完了するタスク。</returns>
-    Task AddReceivedAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken);
+    Task AddAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken);
 
     /// <summary>配送の記録のステータスをすぐに更新する（ExecuteUpdate）。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>

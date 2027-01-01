@@ -34,7 +34,7 @@ public sealed class StateContext
 
     /// <summary>この論理的な呼び出しを届けた回数（1 始まり）。再発行のたびに増える。</summary>
     /// <remarks>
-    /// 下限の値である。発行を記録する前に止まった呼び出しは数えられないので、1 でも「初めて届いた」とは断定できない。
+    /// 届けると決めた回数である。発行を記録した後、呼ぶ前に止まった分も数えるので、2 以上でも前の呼び出しが動いたとは限らない。
     /// 重複の防止には、この値ではなく <see cref="IdempotencyKey"/> を使う。
     /// </remarks>
     public required int DeliveryCount { get; init; }

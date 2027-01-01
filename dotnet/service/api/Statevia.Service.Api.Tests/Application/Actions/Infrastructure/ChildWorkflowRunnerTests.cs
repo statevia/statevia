@@ -212,7 +212,9 @@ public sealed class ChildWorkflowRunnerTests
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
         public bool HasStepSaveFailure(Guid executionId) => false;
         public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) => Task.CompletedTask;
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);

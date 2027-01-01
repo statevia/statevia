@@ -245,13 +245,12 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         // Assert
         Assert.Equal(1, queue.CompleteCallCount);
         Assert.Equal(0, queue.ReleaseCallCount);
-        Assert.Equal(1, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Equal([NodeFailureCodes.ExecutionRestoreFailed], executions.EndedFailureCodes);
     }
 
-    /// <summary>未分類例外が試行上限に達した Resume は Failed と Complete する。</summary>
-    /// <summary>未分類例外が試行上限に達した Resume は Failed にせず Complete する。</summary>
+    /// <summary>未分類の例外で試行の上限に達した Resume は、実行を execution.restore_limit_exceeded で終えて Complete する。</summary>
     [Fact]
-    public async Task ExecuteAsync_WhenResumeReachesMaxAttempts_CompletesWithoutFailed()
+    public async Task ExecuteAsync_WhenResumeReachesMaxAttempts_EndsExecutionAndCompletes()
     {
         // Arrange
         var executionId = Guid.Parse("71717171-7171-7171-7171-717171717171");
@@ -287,8 +286,54 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         // Assert
         Assert.Equal(1, queue.CompleteCallCount);
         Assert.Equal(0, queue.ReleaseCallCount);
-        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
-        Assert.Equal(1, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Equal([NodeFailureCodes.ExecutionRestoreLimitExceeded], executions.EndedFailureCodes);
+    }
+
+    /// <summary>Checkpoint の形式の版が新しければ、試行の上限でも実行を終わらせず、新しい Worker に任せるために数えずに戻す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenCheckpointNeedsNewerWorker_ReleasesWithoutCounting()
+    {
+        // Arrange
+        var item = NewStartItem();
+        item.Attempts = 20;
+        var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var executions = new RecordingExecutionService { ExecuteQueuedStartException = new CheckpointVersionNewerException() };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+
+        // Act
+        await RunUntilReleasedAsync(provider, queue);
+
+        // Assert
+        AssertReleasedWithoutFailing(queue, executions);
+    }
+
+    /// <summary>復元できない実行への Cancel は、実行を Cancelled にし、監査イベントを足すために数えずに戻す。既に終端なら、繰り返さずに Complete する。</summary>
+    /// <param name="ended">この呼び出しで終端にできたか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_WhenCancelCannotRestore_EndsAsCancelled(bool ended)
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewCancelItem(Guid.NewGuid())] };
+        var executions = new RecordingExecutionService
+        {
+            CancelException = new CheckpointInvalidException(),
+            EndUnrecoverableResult = ended
+        };
+        await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
+        var sut = CreateSut(provider);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(
+            () => queue.ReleaseWithoutCountingAttemptCallCount + queue.CompleteCallCount > 0,
+            TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal([null], executions.EndedFailureCodes);
+        Assert.Equal(ended ? (1, 0) : (0, 1), (queue.ReleaseWithoutCountingAttemptCallCount, queue.CompleteCallCount));
     }
 
     /// <summary>
@@ -333,8 +378,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, queue.CompleteCallCount);
         Assert.Equal(1, executions.AbandonCalls);
         Assert.Equal(0, executions.EndOwnedSessionCalls);
-        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
-        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Empty(executions.EndedFailureCodes);
     }
 
     /// <summary>
@@ -382,7 +426,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, queue.CompleteCallCount);
         Assert.Equal(0, queue.ReleaseWithoutCountingAttemptCallCount);
         Assert.Equal(0, queue.ReleaseCallCount);
-        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Empty(executions.EndedFailureCodes);
     }
 
     /// <summary>
@@ -414,7 +458,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
-        Assert.Equal(1, executions.MarkUnstartedPermanentFailureCalls + executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Single(executions.EndedFailureCodes);
         Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
         Assert.Equal(0, queue.CompleteCallCount);
         Assert.Equal(1, executions.AbandonCalls);
@@ -422,10 +466,13 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
     }
 
     /// <summary>
-    /// 載せている実行への Cancel で所有を失っていたら、試行の上限でも Cancel の work item を Complete せず、試行に数えずに戻す。
+    /// 載せている実行への Cancel が、所有の喪失かほかの例外で適用できなければ、試行の上限でも Cancel の work item を Complete せず、試行に数えずに戻す。
     /// </summary>
-    [Fact]
-    public async Task ExecuteAsync_WhenLocalCancelLosesOwnership_ReleasesCancelWithoutCounting()
+    /// <param name="losesOwnership">所有の喪失なら true。ほかの例外なら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_WhenLocalCancelFails_ReleasesCancelWithoutCounting(bool losesOwnership)
     {
         // Arrange
         var start = NewStartItem();
@@ -434,7 +481,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         var executions = new RecordingExecutionService
         {
             AwaitLocalLoadGate = gate,
-            CancelException = new ExecutionOwnershipLostException()
+            CancelException = losesOwnership ? new ExecutionOwnershipLostException() : new InvalidOperationException("db is down")
         };
         await using var provider = BuildProvider(queue, executions, new StubPlatformDataAccess());
         var sut = CreateSut(provider, new WorkerRuntimeOptions { MaxAttempts = 20 });
@@ -601,8 +648,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         // Assert
         Assert.Equal(1, queue.CompleteCallCount);
         Assert.Equal(0, queue.ReleaseCallCount);
-        Assert.Equal(1, executions.MarkUnstartedPermanentFailureCalls);
-        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Equal([NodeFailureCodes.ExecutionRestoreFailed], executions.EndedFailureCodes);
     }
 
     /// <summary>所有獲得失敗は試行上限でも Release し、Failed にしない。</summary>
@@ -637,11 +683,11 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.True(queue.ReleaseWithoutCountingAttemptCallCount >= 1);
         Assert.True(queue.ReleaseCallCount >= 1);
         Assert.Equal(0, queue.CompleteCallCount);
-        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Empty(executions.EndedFailureCodes);
     }
 
     /// <summary>
-    /// 所有を取る前（所有の獲得）の例外は、試行の上限に達していても、Failed も restartLost も書かず、Complete もせずに数えずに戻す（要件2.2）。
+    /// 所有を取る前（所有の獲得）の例外は、試行の上限に達していても、実行を終わらせず、Complete もせずに数えずに戻す（要件2.2）。
     /// </summary>
     /// <param name="kind">work item の種類。</param>
     [Theory]
@@ -718,8 +764,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
     {
         Assert.True(queue.ReleaseWithoutCountingAttemptCallCount >= 1);
         Assert.Equal(0, queue.CompleteCallCount);
-        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
-        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Empty(executions.EndedFailureCodes);
         Assert.Equal(0, executions.CancelCalls);
     }
 
@@ -759,7 +804,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.True(queue.ReleaseWithoutCountingAttemptCallCount >= 3);
         Assert.Equal(0, item.Attempts);
         Assert.Equal(0, queue.CompleteCallCount);
-        Assert.Equal(0, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Empty(executions.EndedFailureCodes);
     }
 
     /// <summary>不正 Start を Complete したあと、別の正常 Start が claim できる。</summary>
@@ -828,7 +873,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(2, queue.CompleteCallCount);
         Assert.Equal(0, queue.ReleaseCallCount);
         Assert.Equal(2, executions.ExecuteQueuedStartCalls);
-        Assert.Equal(1, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Equal([NodeFailureCodes.ExecutionRestoreFailed], executions.EndedFailureCodes);
     }
 
     /// <summary>Resume(recovery) work item は RecoverExecution を呼ぶ。</summary>
@@ -949,8 +994,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             new ExecutionResumeWorkItemPayload(
                 ExecutionResumeWorkItemModes.Event,
                 NodeId: "wait-1",
-                EventName: "Go",
-                IdempotencyKey: "idem-1"),
+                EventName: "Go"),
             ExecutionWorkItemPayloadJson.Options);
         var item = new ExecutionWorkItemRow
         {
@@ -992,7 +1036,6 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
                 ExecutionResumeWorkItemModes.Event,
                 NodeId: "wait-1",
                 EventName: "Go",
-                IdempotencyKey: "idem-1",
                 PublishingExecutionId: publishingExecutionId),
             ExecutionWorkItemPayloadJson.Options);
         var item = new ExecutionWorkItemRow
@@ -1143,7 +1186,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
 
         // Assert
         Assert.Empty(reporter.Reports);
-        Assert.Equal(1, executions.MarkUnstartedPermanentFailureCalls);
+        Assert.Equal([NodeFailureCodes.ExecutionRestoreFailed], executions.EndedFailureCodes);
     }
 
     /// <summary>非 Active テナントの work item は Complete してスキップする。</summary>
@@ -1555,8 +1598,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             new ExecutionResumeWorkItemPayload(
                 ExecutionResumeWorkItemModes.Event,
                 NodeId: "join-1",
-                EventName: "child.completed",
-                IdempotencyKey: null),
+                EventName: "child.completed"),
             ExecutionWorkItemPayloadJson.Options);
         var secondItem = new ExecutionWorkItemRow
         {
@@ -1633,8 +1675,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             new ExecutionResumeWorkItemPayload(
                 ExecutionResumeWorkItemModes.Event,
                 NodeId: "join-1",
-                EventName: "child.completed",
-                IdempotencyKey: null),
+                EventName: "child.completed"),
             ExecutionWorkItemPayloadJson.Options);
         var queue = new FakeWorkerQueue
         {
@@ -1970,7 +2011,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
 
         // Assert
         Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
-        Assert.Equal(0, executions.MarkUnclassifiedAttemptLimitCalls);
+        Assert.Empty(executions.EndedFailureCodes);
         Assert.Equal(0, queue.CompleteCallCount);
     }
 
@@ -2300,7 +2341,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             ExecutionId = Guid.NewGuid(),
             Kind = ExecutionWorkItemKinds.Resume,
             Payload = JsonSerializer.Serialize(
-                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, NodeId: "wait-1", EventName: "Go", IdempotencyKey: null),
+                new ExecutionResumeWorkItemPayload(ExecutionResumeWorkItemModes.Event, NodeId: "wait-1", EventName: "Go"),
                 ExecutionWorkItemPayloadJson.Options),
             AvailableAt = DateTime.UtcNow,
             Attempts = 0,
@@ -2759,8 +2800,6 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         private int _recoverCalls;
         private int _resumeCalls;
         private int _abandonCalls;
-        private int _markUnstartedPermanentFailureCalls;
-        private int _markUnclassifiedAttemptLimitCalls;
         private int _concurrentAwaitLocalLoadPeak;
         private int _openSessions;
         private int _openSessionPeak;
@@ -2783,8 +2822,11 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public int RecoverCalls => Volatile.Read(ref _recoverCalls);
         public int ResumeCalls => Volatile.Read(ref _resumeCalls);
         public int AbandonCalls => Volatile.Read(ref _abandonCalls);
-        public int MarkUnstartedPermanentFailureCalls => Volatile.Read(ref _markUnstartedPermanentFailureCalls);
-        public int MarkUnclassifiedAttemptLimitCalls => Volatile.Read(ref _markUnclassifiedAttemptLimitCalls);
+        /// <summary>続けられない実行を終えるときに渡された失敗理由。Cancel の適用の途中なら null。</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string?> EndedFailureCodes { get; } = new();
+
+        /// <summary>続けられない実行を、この呼び出しで終端にできたことにするか。</summary>
+        public bool EndUnrecoverableResult { get; set; } = true;
 
         /// <summary>設定すると、上限・恒久の失敗を記録したときのテナント ID を <see cref="MarkTenantIds"/> に残す。</summary>
         public ITenantContextAccessor? TenantContext { get; set; }
@@ -2911,7 +2953,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         /// <summary>直近の ExecuteQueuedStartAsync に渡された枝の開始指定。</summary>
         public ForkBranchStartPayload? LastQueuedStartForkBranch { get; private set; }
 
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(
+        public Task ExecuteQueuedStartAsync(
             Guid executionId,
             StartExecutionRequest request,
             ForkBranchStartPayload? forkBranch,
@@ -2924,33 +2966,17 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             {
                 throw startEx;
             }
-            return Task.FromResult(new ExecutionResponse
-            {
-                DisplayId = "d",
-                ResourceId = executionId,
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = DateTime.UtcNow
-            });
+            return Task.CompletedTask;
         }
 
-        public Task MarkUnstartedPermanentFailureAsync(Guid executionId, CancellationToken ct)
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct)
         {
-            _ = executionId;
-            _ = ct;
-            Interlocked.Increment(ref _markUnstartedPermanentFailureCalls);
+            EndedFailureCodes.Enqueue(failureCode);
             if (TenantContext is not null)
                 MarkTenantIds.Enqueue(TenantContext.TenantId);
-            return MarkFailureException is { } markEx ? Task.FromException(markEx) : Task.CompletedTask;
-        }
-
-        public Task MarkUnclassifiedAttemptLimitAsync(Guid executionId, CancellationToken ct)
-        {
-            _ = executionId;
-            _ = ct;
-            Interlocked.Increment(ref _markUnclassifiedAttemptLimitCalls);
-            if (TenantContext is not null)
-                MarkTenantIds.Enqueue(TenantContext.TenantId);
-            return MarkFailureException is { } markEx ? Task.FromException(markEx) : Task.CompletedTask;
+            return MarkFailureException is { } markEx
+                ? Task.FromException<bool>(markEx)
+                : Task.FromResult(EndUnrecoverableResult);
         }
 
         public async Task CancelAsync(

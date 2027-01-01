@@ -12,7 +12,6 @@ describe("buildExecutionView", () => {
       status: "ACTIVE",
       startedAt: "2026-01-01T00:00:00Z",
       cancelRequested: false,
-      restartLost: false,
       waiting: false
     };
     const conditionRouting = {
@@ -58,7 +57,6 @@ describe("buildExecutionView", () => {
       status: "ACTIVE",
       startedAt: "2026-01-01T00:00:00Z",
       cancelRequested: false,
-      restartLost: false,
       waiting: false
     };
     const graph: ExecutionGraphDTO = {
@@ -101,7 +99,6 @@ describe("buildExecutionView", () => {
       status: "ACTIVE",
       startedAt: "2026-01-01T00:00:00Z",
       cancelRequested: false,
-      restartLost: false,
       waiting: false
     };
     const graph: ExecutionGraphDTO = {
@@ -135,7 +132,6 @@ describe("buildExecutionView", () => {
       status: "FAILED",
       startedAt: "2026-01-01T00:00:00Z",
       cancelRequested: false,
-      restartLost: false,
       waiting: false
     };
     const graph: ExecutionGraphDTO = {

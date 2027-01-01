@@ -30,7 +30,7 @@ public sealed class EventDeliveryDedupRepositoryTests
 
     /// <summary>InsertReceivedAsync で RECEIVED 行が永続化される。</summary>
     [Fact]
-    public async Task AddReceivedAsync_PersistsReceivedRow()
+    public async Task AddAsync_PersistsReceivedRow()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -52,7 +52,7 @@ public sealed class EventDeliveryDedupRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.AddReceivedAsync(uow, row, default);
+        await repo.AddAsync(uow, row, default);
         await uow.SaveChangesAsync(CancellationToken.None);
         await using var readUow = await uowFactory.CreateAsync();
         var found = await repo.FindAsync(readUow, TestTenantIds.T1TenantId, executionId, clientEventId, default);
@@ -66,7 +66,7 @@ public sealed class EventDeliveryDedupRepositoryTests
 
     /// <summary>同一キーの二重 INSERT は DbUpdateException となり一意制約違反と判定できる。</summary>
     [Fact]
-    public async Task AddReceivedAsync_ThrowsDbUpdateException_WhenDuplicateKey()
+    public async Task AddAsync_ThrowsDbUpdateException_WhenDuplicateKey()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -86,14 +86,14 @@ public sealed class EventDeliveryDedupRepositoryTests
         };
 
         await using var uow = await uowFactory.CreateAsync();
-        await repo.AddReceivedAsync(uow, row, default);
+        await repo.AddAsync(uow, row, default);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         // Act
         var ex = await Assert.ThrowsAsync<DbUpdateException>(async () =>
         {
             await using var uow2 = await uowFactory.CreateAsync();
-            await repo.AddReceivedAsync(uow2, row, default);
+            await repo.AddAsync(uow2, row, default);
             await uow2.SaveChangesAsync(CancellationToken.None);
         });
 
@@ -181,9 +181,9 @@ public sealed class EventDeliveryDedupRepositoryTests
         Assert.False(updated);
     }
 
-    /// <summary>AddReceivedAsync は SaveChanges 前は DB に反映されない。</summary>
+    /// <summary>AddAsync は SaveChanges 前は DB に反映されない。</summary>
     [Fact]
-    public async Task AddReceivedAsync_DoesNotPersistUntilSaveChanges()
+    public async Task AddAsync_DoesNotPersistUntilSaveChanges()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
@@ -204,7 +204,7 @@ public sealed class EventDeliveryDedupRepositoryTests
 
         // Act
         await using var uow = await uowFactory.CreateAsync();
-        await repo.AddReceivedAsync(uow, row, default);
+        await repo.AddAsync(uow, row, default);
         var beforeSave = await repo.FindAsync(uow, TestTenantIds.T1TenantId, executionId, clientEventId, default);
         await uow.SaveChangesAsync(CancellationToken.None);
         await using var readUow = await uowFactory.CreateAsync();

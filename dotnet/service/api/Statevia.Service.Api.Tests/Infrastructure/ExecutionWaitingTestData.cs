@@ -60,7 +60,6 @@ internal sealed class ExecutionWaitingTestData(CoreDbContext ctx)
             StartedAt = startedAt,
             UpdatedAt = startedAt,
             CancelRequested = false,
-            RestartLost = false
         });
         if (displayId is not null)
         {

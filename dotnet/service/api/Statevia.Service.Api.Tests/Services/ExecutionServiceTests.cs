@@ -229,6 +229,20 @@ public sealed class ExecutionServiceTests
 
         public string ExportExecutionGraph(string executionId) => GraphJsonToReturn;
 
+        /// <summary>実 Engine と同じく、動いている Action が終わるまで戻らない。</summary>
+        public async Task WaitForIdleAsync(string executionId, CancellationToken cancellationToken = default)
+        {
+            while (ExecutionOwnershipService.HasRunningNonWaitNodes(GraphJsonToReturn))
+                await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
+        }
+
+        /// <summary>実 Engine と同じく、終端でなく Action が動いている間は戻らない。</summary>
+        public Task WaitForSettledAsync(string executionId, CancellationToken cancellationToken = default) =>
+            SnapshotToReturn is { IsTerminal: false }
+            && ExecutionOwnershipService.HasRunningNonWaitNodes(GraphJsonToReturn)
+                ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
+                : Task.CompletedTask;
+
         public void SetCheckpointSink(ICheckpointSink? sink)
         {
             // no-op for tests
@@ -416,7 +430,7 @@ public sealed class ExecutionServiceTests
             return Task.FromResult(_rows.TryGetValue((tenantId, executionId, clientEventId), out var row) ? Clone(row) : null);
         }
 
-        public Task AddReceivedAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken)
+        public Task AddAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken)
         {
             _ = uow;
             var key = (row.TenantId, row.ExecutionId, row.ClientEventId);
@@ -491,13 +505,13 @@ public sealed class ExecutionServiceTests
             CancellationToken cancellationToken) =>
             _inner.FindAsync(uow, tenantId, executionId, clientEventId, cancellationToken);
 
-        public Task AddReceivedAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken)
+        public Task AddAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken)
         {
             InsertReceivedCallCount++;
             if (InsertReceivedCallCount <= _transientFailuresBeforeSuccess)
                 throw _transientFailure;
 
-            return _inner.AddReceivedAsync(uow, row, cancellationToken);
+            return _inner.AddAsync(uow, row, cancellationToken);
         }
 
         public Task<bool> TryUpdateStatusAsync(
@@ -698,36 +712,11 @@ public sealed class ExecutionServiceTests
             return Task.CompletedTask;
         }
 
-        public int MarkRestartLostCalls { get; private set; }
-
-        public Task MarkRestartLostAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
-        {
-            _ = uow;
-            _ = ct;
-            MarkRestartLostCalls += 1;
-            if (ByIdResult is not null && ByIdResult.ExecutionId == executionId)
-                ByIdResult.RestartLost = true;
-
-            return Task.CompletedTask;
-        }
-
         /// <summary>
-        /// 設定すると <see cref="TryLockActiveUncancelledAsync"/> と <see cref="TryLockActiveAsync"/> の直前に呼ぶ
+        /// 設定すると <see cref="TryLockActiveAsync"/> と <see cref="LockAndGetStatusAsync"/> の直前に呼ぶ
         /// （判定のあとに Cancel が届いた場面や、実行が終端になった場面を作る）。
         /// </summary>
         public Action<ExecutionRow>? BeforeLock { get; set; }
-
-        public Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
-        {
-            _ = uow;
-            _ = ct;
-            if (ByIdResult is null || ByIdResult.ExecutionId != executionId)
-                return Task.FromResult(false);
-
-            BeforeLock?.Invoke(ByIdResult);
-            return Task.FromResult(
-                !ByIdResult.CancelRequested && !ExecutionProjectionStatuses.IsTerminal(ByIdResult.Status));
-        }
 
         public Task<bool> TryLockActiveAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct)
         {
@@ -831,11 +820,16 @@ public sealed class ExecutionServiceTests
 
     private sealed class FakeExecutionCheckpointStore : IExecutionCheckpointStore
     {
-        public int UpsertCalls { get; private set; }
         public int AcquireCalls { get; private set; }
         public int RenewCalls { get; private set; }
         public int ClearOwnershipCalls { get; private set; }
         public int GenerationUpsertCalls { get; private set; }
+
+        /// <summary><see cref="TrySaveStepAsync"/> に渡された保存の履歴。</summary>
+        public List<ExecutionStepSave> StepSaves { get; } = [];
+
+        /// <summary><see cref="TrySaveStepAsync"/> が書けたことにするか。</summary>
+        public bool StepSaveResult { get; set; } = true;
         public long? AcquireGenerationToReturn { get; set; } = 1;
         public bool RenewResult { get; set; } = true;
         public bool GenerationUpsertResult { get; set; } = true;
@@ -848,6 +842,9 @@ public sealed class ExecutionServiceTests
         /// <summary>設定時、<see cref="TryLockOwnershipAsync"/> で呼ぶ（状態を書いた後、Checkpoint を扱う前に割り込む動きを作る）。</summary>
         public Action? OnLockOwnership { get; set; }
 
+        /// <summary>設定時、<see cref="TryUpsertRuntimeWithGenerationAsync"/> で呼ぶ（Checkpoint を書く間に割り込む動きを作る）。</summary>
+        public Action? OnGenerationUpsert { get; set; }
+
         /// <summary>設定時、<see cref="TryClearOwnershipAsync"/> で呼ぶ（所有を手放した直後に割り込む動きを作る）。</summary>
         public Action? OnClearOwnership { get; set; }
 
@@ -856,24 +853,19 @@ public sealed class ExecutionServiceTests
         /// <summary>最後に <see cref="TryClearOwnershipAsync"/> へ渡された世代。</summary>
         public long? LastClearedOwnerGeneration { get; private set; }
 
-        public Task UpsertAsync(
-            ICoreUnitOfWork uow,
-            ExecutionCheckpointDocument document,
-            CancellationToken ct)
-        {
-            _ = uow;
-            UpsertCalls += 1;
-            // 実装と同じく、既存の文書は Checkpoint の列だけを書き換え、所有の列は残す。
-            if (DocumentById is not null && DocumentById.ExecutionId == document.ExecutionId)
-            {
-                DocumentById.CheckpointJson = document.CheckpointJson;
-                DocumentById.SchemaVersion = document.SchemaVersion;
-                DocumentById.UpdatedAt = document.UpdatedAt;
-                return Task.CompletedTask;
-            }
+        /// <summary><see cref="TryCountRestoreAsync"/> の呼び出し回数。</summary>
+        public int CountRestoreCalls { get; private set; }
 
-            DocumentById = document;
-            return Task.CompletedTask;
+        /// <summary><see cref="TryCountRestoreAsync"/> の世代が一致することにするか。</summary>
+        public bool CountRestoreResult { get; set; } = true;
+
+        public Task<int?> TryCountRestoreAsync(ICoreUnitOfWork uow, Guid executionId, long ownerGeneration, CancellationToken ct)
+        {
+            CountRestoreCalls += 1;
+            if (!CountRestoreResult)
+                return Task.FromResult<int?>(null);
+
+            return Task.FromResult<int?>(DocumentById is { } document ? ++document.RestoreCount : CountRestoreCalls);
         }
 
         public Task<ExecutionCheckpointDocument?> GetByExecutionIdAsync(
@@ -947,7 +939,7 @@ public sealed class ExecutionServiceTests
             return Task.FromResult(RenewResult);
         }
 
-        public Task<bool> TryUpsertRuntimeWithGenerationAsync(
+        public Task<ExecutionCheckpointSaveResult> TryUpsertRuntimeWithGenerationAsync(
             ICoreUnitOfWork uow,
             ExecutionCheckpointRuntimeUpsert upsert,
             CancellationToken ct)
@@ -955,7 +947,15 @@ public sealed class ExecutionServiceTests
             _ = uow;
             _ = upsert;
             GenerationUpsertCalls += 1;
-            return Task.FromResult(GenerationUpsertResult);
+            OnGenerationUpsert?.Invoke();
+            return Task.FromResult(
+                GenerationUpsertResult ? ExecutionCheckpointSaveResult.Saved : ExecutionCheckpointSaveResult.OwnershipLost);
+        }
+
+        public Task<bool> TrySaveStepAsync(ICoreUnitOfWork uow, ExecutionStepSave step, CancellationToken ct)
+        {
+            StepSaves.Add(step);
+            return Task.FromResult(StepSaveResult);
         }
 
         public Task<bool> TryClearOwnershipAsync(
@@ -1376,13 +1376,12 @@ public sealed class ExecutionServiceTests
             CancellationToken.None);
 
         // Assert
-        // Assert
-        Assert.True(engine.StartCalled);
+        Assert.False(engine.StartCalled);
         Assert.Single(executionRepo.Added);
         Assert.Single(dedupRepo.SavedRows);
         Assert.Equal("WF-DISP-2", res.DisplayId);
         Assert.Equal(executionId, res.ResourceId);
-        Assert.Equal("COMPLETED", res.Status);
+        Assert.Equal(ExecutionContractStatuses.Active, res.Status);
         Assert.False(string.IsNullOrWhiteSpace(dedupService.LastRequestHash));
         Assert.Equal(dedupService.LastRequestHash, dedupRepo.SavedRows[0].RequestHash);
 
@@ -1472,12 +1471,12 @@ public sealed class ExecutionServiceTests
             CancellationToken.None);
 
         // Assert
-        Assert.True(engine.StartCalled);
+        Assert.False(engine.StartCalled);
         Assert.Single(executionRepo.Added);
         Assert.Single(dedupRepo.SavedRows);
         Assert.Equal("WF-DISP-3", res.DisplayId);
         Assert.Equal(executionId, res.ResourceId);
-        Assert.Equal("COMPLETED", res.Status);
+        Assert.Equal(ExecutionContractStatuses.Active, res.Status);
         Assert.False(string.IsNullOrWhiteSpace(dedupService.LastRequestHash));
         Assert.Equal(dedupService.LastRequestHash, dedupRepo.SavedRows[0].RequestHash);
 
@@ -1595,7 +1594,7 @@ public sealed class ExecutionServiceTests
             CancellationToken.None);
 
         // Assert
-        Assert.True(engine.StartCalled);
+        Assert.False(engine.StartCalled);
         Assert.Single(executionRepo.Added);
         var childSnapshot = ExecutionSecuritySnapshotJson.TryDeserialize(
             executionRepo.Added[0].Execution.SecuritySnapshotJson);
@@ -1768,7 +1767,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow.AddMinutes(-10),
                 UpdatedAt = DateTime.UtcNow.AddMinutes(-5),
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -1871,7 +1869,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow.AddMinutes(-10),
                 UpdatedAt = DateTime.UtcNow.AddMinutes(-5),
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -1935,7 +1932,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow.AddMinutes(-10),
                 UpdatedAt = DateTime.UtcNow.AddMinutes(-5),
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -2011,7 +2007,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -2102,7 +2097,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = t0,
                 UpdatedAt = t0,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -2220,7 +2214,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
         var eventStore = new FakeEventStoreRepository();
@@ -2295,9 +2288,9 @@ public sealed class ExecutionServiceTests
         Assert.False(engine.CancelCalled);
     }
 
-    /// <summary>取消処理が通ると投影更新と追記保存まで実施する。</summary>
+    /// <summary>Worker の取消処理が通ると、終端の記録・監査イベント・冪等の記録まで残す。</summary>
     [Fact]
-    public async Task CancelAsync_WhenProceeding_UpdatesExecutionAndSnapshot_AppendsCancelledEvent_AndSavesDedupRow()
+    public async Task CancelAsync_WhenProceeding_RecordsCancelled_AppendsCancelledEvent_AndSavesDedupRow()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -2342,7 +2335,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -2354,19 +2346,17 @@ public sealed class ExecutionServiceTests
             engine: engine,
             display: display,
             executionRepo: executionRepo,
-            eventStore: eventStore);
+            eventStore: eventStore,
+            new MakeSutOptions { OwnershipTracker = OwnedBy(executionId) });
 
         // Act
-        await sut.CancelAsync(idOrUuid: "X", idempotencyKey: "idem", new CommandRequestContext("POST", "/v1/executions/cancel"), CancellationToken.None);
+        await sut.CancelAsync(idOrUuid: "X", idempotencyKey: "idem", WorkerContext(), CancellationToken.None);
 
         // Assert
         Assert.True(engine.CancelCalled);
         var expectedCancelClientEventId = ClientEventIdResolver.FromIdempotencyKey("idem", new FixedIdGenerator(Guid.NewGuid()));
         Assert.Equal(expectedCancelClientEventId, engine.CancelAsyncLastClientEventId);
-        Assert.Single(executionRepo.Updates);
-        Assert.Equal(executionId, executionRepo.Updates[0].ExecutionId);
-        Assert.Equal("Cancelled", executionRepo.Updates[0].Status);
-        Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, Assert.Single(executionRepo.TerminalStatuses).Status);
 
         Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.WorkflowCancelled, eventStore.Appended[0].Type);
@@ -2433,7 +2423,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -2501,7 +2490,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -2516,11 +2504,12 @@ public sealed class ExecutionServiceTests
             engine: engine,
             display: display,
             executionRepo: executionRepo,
-            eventStore: eventStore);
+            eventStore: eventStore,
+            new MakeSutOptions { OwnershipTracker = OwnedBy(executionId) });
 
         // Act
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            sut.CancelAsync(idOrUuid: "X", idempotencyKey: null, new CommandRequestContext("POST", "/v1/executions/cancel"), CancellationToken.None));
+            sut.CancelAsync(idOrUuid: "X", idempotencyKey: null, WorkerContext(), CancellationToken.None));
 
         // Assert
         Assert.Equal("append failed", ex.Message);
@@ -2633,17 +2622,11 @@ public sealed class ExecutionServiceTests
     }
 
     /// <summary>
-    /// 分岐の子の終わりを待つ親は、保存済みの Checkpoint から進んでいなければ、無進捗の上限を待たずに降ろす。
-    /// 進んでいれば（Fork に着いた直後で、子を作る処理が動いているとき）、降ろさずに待つ。
+    /// 分岐の子の終わりを待つ親は、落ち着いたら無進捗の上限を待たずに、打ち切らずに降ろす。
+    /// 子を作る処理が動いている間は、Engine の待ち（<see cref="IExecutionEngine.WaitForSettledAsync"/>）が戻らない。
     /// </summary>
-    /// <param name="engineSeq">Engine の断面の連番。保存済みの連番は 7。</param>
-    /// <param name="unloads">降ろすか。</param>
-    [Theory]
-    [InlineData(7, true)]
-    [InlineData(8, false)]
-    public async Task AwaitLocalExecutionLoadAsync_WhenParentWaitsForForkChildren_UnloadsOnlyIfUnchangedSinceSave(
-        long engineSeq,
-        bool unloads)
+    [Fact]
+    public async Task AwaitLocalExecutionLoadAsync_WhenParentWaitsForForkChildren_UnloadsWithoutTimeout()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -2661,7 +2644,7 @@ public sealed class ExecutionServiceTests
                 IsFailed = false
             },
             CheckpointToExport = CreateMinimalCheckpoint(
-                engineId, phase: ExecutionPhase.Parked, checkpointSeq: engineSeq)
+                engineId, phase: ExecutionPhase.Parked, checkpointSeq: 7)
         };
         var sut = BuildExecutionService(
             sqlite,
@@ -2690,16 +2673,14 @@ public sealed class ExecutionServiceTests
                     }
                 },
             });
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
 
         // Act
-        var exception = await Record.ExceptionAsync(() =>
-            sut.AwaitLocalExecutionLoadAsync(executionId, TimeSpan.FromMinutes(10), cts.Token));
+        await sut.AwaitLocalExecutionLoadAsync(executionId, TimeSpan.FromMinutes(10), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
 
         // Assert
-        Assert.Equal(unloads ? 1 : 0, engine.UnloadCalls);
+        Assert.Equal(1, engine.UnloadCalls);
         Assert.Equal(0, engine.AbortCalls);
-        Assert.Equal(unloads, exception is null);
     }
 
     /// <summary>watchdog Unload 後の WORKER Cancel は Engine Cancel を適用できる。</summary>
@@ -2773,7 +2754,7 @@ public sealed class ExecutionServiceTests
         await sut.CancelAsync(
             executionId.ToString("D"),
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -2818,7 +2799,6 @@ public sealed class ExecutionServiceTests
                 DefinitionName = "def",
                 ActiveStates = Array.Empty<string>(),
                 StateAttempts = new Dictionary<string, int>(),
-                StateOutputs = new Dictionary<string, JsonElement?>(),
                 AppliedPublishClientEventIds = Array.Empty<Guid>(),
                 AppliedCancelClientEventIds = Array.Empty<Guid>(),
                 Context = checkpointContext,
@@ -2914,7 +2894,6 @@ public sealed class ExecutionServiceTests
                         StartedAt = DateTime.UtcNow,
                         UpdatedAt = DateTime.UtcNow,
                         CancelRequested = false,
-                        RestartLost = false
                     }
                 },
                 Definitions = new StubDefinitionRepository(),
@@ -2960,7 +2939,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
         var eventStore = new FakeEventStoreRepository();
@@ -3045,7 +3023,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
         using var sqlite = new SqliteTestDatabase();
@@ -3120,7 +3097,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
         var eventStore = new FakeEventStoreRepository();
@@ -3199,6 +3175,8 @@ public sealed class ExecutionServiceTests
             ResumeWaitNodeExceptionToThrow = new InvalidOperationException(engineMessage)
         };
 
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
         var sut = MakeSut(
             dedupService: new FakeCommandDedupService(null),
             dedupRepo: new FakeCommandDedupRepository { NextFindValid = null },
@@ -3215,12 +3193,11 @@ public sealed class ExecutionServiceTests
                     StartedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow,
                     CancelRequested = false,
-                    RestartLost = false
                 }
             },
             eventStore: new FakeEventStoreRepository(),
             // 実行グラフの待機は reject を許すが、Engine が拒む（照合を通った後の Engine の拒否を 422 に写す）。
-            options: new MakeSutOptions { WaitRepo = new FakeExecutionWaitRepository() });
+            options: new MakeSutOptions { WaitRepo = new FakeExecutionWaitRepository(), OwnershipTracker = ownership });
 
         // Act
         var ex = await Assert.ThrowsAsync<ApiValidationException>(() =>
@@ -3229,7 +3206,7 @@ public sealed class ExecutionServiceTests
                 nodeId: "wait-1",
                 resumeKey: "reject",
                 idempotencyKey: null,
-                new CommandRequestContext("WORKER", "/internal"),
+                new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
                 CancellationToken.None));
 
         // Assert
@@ -3237,9 +3214,9 @@ public sealed class ExecutionServiceTests
         Assert.IsType<InvalidOperationException>(ex.InnerException);
     }
 
-    /// <summary>取消で Engine が AlreadyApplied のときも投影更新し、冪等 event_store 追記が 1 回だけ行われる。</summary>
+    /// <summary>取消で Engine が AlreadyApplied のときも終端を記録し、冪等 event_store 追記が 1 回だけ行われる。</summary>
     [Fact]
-    public async Task CancelAsync_WhenEngineAlreadyApplied_UpdatesProjection_AndSingleDedupAppend()
+    public async Task CancelAsync_WhenEngineAlreadyApplied_RecordsTerminal_AndSingleDedupAppend()
     {
         // Arrange
         var executionId = Guid.NewGuid();
@@ -3280,7 +3257,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -3291,15 +3267,16 @@ public sealed class ExecutionServiceTests
             engine: engine,
             display: display,
             executionRepo: executionRepo,
-            eventStore: eventStore);
+            eventStore: eventStore,
+            new MakeSutOptions { OwnershipTracker = OwnedBy(executionId) });
 
         // Act
-        await sut.CancelAsync(idOrUuid: "X", idempotencyKey: "idem", new CommandRequestContext("POST", "/v1/executions/cancel"), CancellationToken.None);
+        await sut.CancelAsync(idOrUuid: "X", idempotencyKey: "idem", WorkerContext(), CancellationToken.None);
 
         // Assert
         Assert.Equal(expectedClientEventId, engine.CancelAsyncLastClientEventId);
         Assert.True(engine.CancelCalled);
-        Assert.Single(executionRepo.Updates);
+        Assert.Single(executionRepo.TerminalStatuses);
         Assert.Single(eventStore.Appended);
         Assert.Equal(EventStoreEventType.WorkflowCancelled, eventStore.Appended[0].Type);
         Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
@@ -3370,7 +3347,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -3417,7 +3393,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
         var eventStore = new FakeEventStoreRepository();
@@ -3500,7 +3475,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -3543,7 +3517,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -3578,7 +3551,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -3619,177 +3591,6 @@ public sealed class ExecutionServiceTests
         Assert.Equal(["go"], response.Waits[0].AllowedEvents);
     }
 
-    /// <summary>有効なノード識別子と再開キーで ResumeWaitNode と投影更新を実施する。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenValidNodeAndResumeKey_ResumesWaitNodeAndUpdatesExecution()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var nodeId = "node-1";
-        var resumeKey = "Approve";
-
-        using var sqlite = new SqliteTestDatabase();
-
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = true,
-                IsFailed = false
-            },
-            // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
-            GraphJsonToReturn = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}"""
-        };
-
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository();
-
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = eventStore,
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-            });
-
-        // Act
-        await sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext("WORKER", "/internal"), CancellationToken.None);
-
-        // Assert
-        Assert.Equal(executionId.ToString(), engine.ResumeWaitNodeLastExecutionId);
-        Assert.Equal(nodeId, engine.ResumeWaitNodeLastNodeId);
-        Assert.Equal(resumeKey, engine.ResumeWaitNodeLastEventName);
-        Assert.Null(engine.PublishEventLastExecutionId);
-
-        Assert.Single(eventStore.Appended);
-        Assert.Equal(EventStoreEventType.EventPublished, eventStore.Appended[0].Type);
-        Assert.Equal(executionId, eventStore.Appended[0].ExecutionId);
-        Assert.Equal(FixedAuditContext.DefaultOrigin, eventStore.Appended[0].Origin);
-
-        var payload = eventStore.Appended[0].Payload;
-        Assert.NotNull(payload);
-        using var payloadDoc = JsonDocument.Parse(payload);
-        Assert.Equal(TestTenantIds.T1TenantId.ToString("D"), payloadDoc.RootElement.GetProperty("tenantId").GetString());
-        Assert.Equal(resumeKey, payloadDoc.RootElement.GetProperty("name").GetString());
-        Assert.Equal(nodeId, payloadDoc.RootElement.GetProperty("nodeId").GetString());
-        Assert.False(payloadDoc.RootElement.TryGetProperty("publishingExecutionId", out _));
-
-        Assert.Single(executionRepo.Updates);
-        Assert.Equal("Cancelled", executionRepo.Updates[0].Status);
-        Assert.Equal(engine.GraphJsonToReturn, executionRepo.Updates[0].GraphJson);
-    }
-
-    /// <summary>event.publish の Resume を Worker が処理すると、EventPublished に system と発行した実行を残す。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenPublishedByExecution_RecordsSystemAndPublishingExecutionId()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var nodeId = "node-1";
-        var resumeKey = "Approve";
-        var publishingExecutionId = Guid.Parse("44444444-4444-4444-8444-444444444444");
-
-        using var sqlite = new SqliteTestDatabase();
-
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = true,
-                IsFailed = false
-            },
-            // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
-            GraphJsonToReturn = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}"""
-        };
-
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository();
-
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = eventStore,
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-            });
-
-        // Act
-        await sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext(
-                "WORKER",
-                "/internal/execution-work-items",
-                AuditOrigin: AuditOrigin.System,
-                PublishingExecutionId: publishingExecutionId),
-            CancellationToken.None);
-
-        // Assert
-        var appended = Assert.Single(eventStore.Appended);
-        Assert.Equal(EventStoreEventType.EventPublished, appended.Type);
-        Assert.Equal(AuditOrigin.System, appended.Origin);
-        Assert.NotNull(appended.Payload);
-        using var payloadDoc = JsonDocument.Parse(appended.Payload);
-        Assert.Equal(
-            publishingExecutionId.ToString("D"),
-            payloadDoc.RootElement.GetProperty("publishingExecutionId").GetString());
-    }
-
     /// <summary>投影がすでに Completed の遅い Resume は 204 相当で終わり、Engine を呼ばない。</summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenAlreadyCompleted_DoesNotCallResumeWaitNode()
@@ -3808,7 +3609,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -3858,7 +3658,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             OnGetById = static (row, call) =>
             {
@@ -3888,7 +3687,7 @@ public sealed class ExecutionServiceTests
             nodeId: "node-1",
             resumeKey: "go",
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         Assert.Null(engine.ResumeWaitNodeLastExecutionId);
@@ -3909,7 +3708,6 @@ public sealed class ExecutionServiceTests
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
             CancelRequested = false,
-            RestartLost = false
         };
         var w2 = new ExecutionRow
         {
@@ -3920,7 +3718,6 @@ public sealed class ExecutionServiceTests
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
             CancelRequested = true,
-            RestartLost = true
         };
 
         var executionRepo = new FakeExecutionRepository
@@ -3952,7 +3749,6 @@ public sealed class ExecutionServiceTests
         Assert.Equal(w2.ExecutionId, page.Items[1].ResourceId);
         Assert.Equal("WF-DISP-2", page.Items[1].DisplayId);
         Assert.True(page.Items[1].CancelRequested);
-        Assert.True(page.Items[1].RestartLost);
     }
 
     /// <summary>ページングで総件数と件数上限から続き有無を切り替える。</summary>
@@ -4066,7 +3862,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -4149,7 +3944,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -4195,7 +3989,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -4241,7 +4034,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -4287,7 +4079,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -4333,7 +4124,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = null
         };
@@ -4371,7 +4161,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             }
         };
 
@@ -4553,6 +4342,7 @@ public sealed class ExecutionServiceTests
             CheckpointJson = JsonSerializer.Serialize(
                 CreateMinimalCheckpoint(row.ExecutionId.ToString("D")),
                 new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            CheckpointSeq = 1,
             SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
             UpdatedAt = DateTime.UtcNow
         };
@@ -4609,7 +4399,7 @@ public sealed class ExecutionServiceTests
         await sut.CancelAsync(
             executionId.ToString("D"),
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -4921,9 +4711,6 @@ public sealed class ExecutionServiceTests
             return EvaluateJoinResult;
         }
 
-        public Task<bool> HasPendingPhysicalJoinBranchesAsync(Guid parentExecutionId, CancellationToken ct) =>
-            Task.FromResult(false);
-
         /// <summary><see cref="CascadeCancelToRunningChildrenAsync"/> に渡された親 execution ID（呼び出し順）。</summary>
         public List<Guid> CascadeCancelParentIds { get; } = [];
 
@@ -4994,6 +4781,9 @@ public sealed class ExecutionServiceTests
         public IActionDeliveryPolicyResolver? DeliveryPolicies { get; init; }
     }
 
+    /// <summary>組み立てる <see cref="ExecutionService"/> の、進まない復元の連続回数の上限。</summary>
+    private const int MaxConsecutiveRestores = 3;
+
     /// <summary>テスト用の <see cref="ExecutionService"/> を組み立てる。</summary>
     private static ExecutionService BuildExecutionService(SqliteTestDatabase sqlite, ExecutionServiceTestDeps deps)
     {
@@ -5013,7 +4803,7 @@ public sealed class ExecutionServiceTests
         var projectAuthorization = deps.ProjectAuthorization;
         var waitRepo = deps.WaitRepo;
         var forkChildCoordinator = deps.ForkChildCoordinator;
-        var workQueue = deps.WorkQueue;
+        var workQueue = deps.WorkQueue ?? new CapturingWorkQueue();
         var checkpointStore = deps.CheckpointStore;
         var ownershipTracker = deps.OwnershipTracker;
 
@@ -5055,6 +4845,7 @@ public sealed class ExecutionServiceTests
             sqlite.TenantAccessor,
             deps.Principals ?? new MissingPrincipalDataAccess());
         var checkpointStoreResolved = checkpointStore ?? new FakeExecutionCheckpointStore();
+        var ownership = ownershipTracker ?? new ExecutionOwnershipTracker();
         var engineSession = new ExecutionEngineSession(
             engine,
             compiler,
@@ -5062,6 +4853,8 @@ public sealed class ExecutionServiceTests
             checkpointStoreResolved,
             executor,
             deps.DeliveryPolicies ?? new StubDeliveryPolicyResolver(),
+            ownership,
+            Options.Create(new ExecutionRestoreOptions { MaxConsecutiveRestores = MaxConsecutiveRestores }),
             NullLogger<ExecutionEngineSession>.Instance);
         var query = new ExecutionQueryService(
             displayIds,
@@ -5082,20 +4875,20 @@ public sealed class ExecutionServiceTests
             retryOptions,
             new FixedCorrelationIdAccessor(),
             NullLogger<ExecutionIdempotencyService>.Instance);
-        var ownership = ownershipTracker ?? new ExecutionOwnershipTracker();
         var waits = waitRepo ?? new FakeExecutionWaitRepository();
         var terminalWriteGuard = new ExecutionTerminalWriteGuard(executions, checkpointStoreResolved);
+        var resumeRecorder = new ExecutionResumeRecorder(ownership, eventDeliveryDedup, eventStore);
         var terminalRecorder = new ExecutionTerminalRecorder(
-            engine, executions, waits, checkpointStoreResolved, terminalWriteGuard, forkChildCoordinator);
+            engine, executions, waits, checkpointStoreResolved, terminalWriteGuard, resumeRecorder, forkChildCoordinator);
         var progressRecorder = new ExecutionProgressRecorder(
             engine,
             ownership,
             executions,
             waits,
             checkpointStoreResolved,
+            resumeRecorder,
             terminalRecorder,
-            NullLogger<ExecutionProgressRecorder>.Instance,
-            forkChildCoordinator);
+            NullLogger<ExecutionProgressRecorder>.Instance);
         var graphs = new FakeGraphProjectionRepository(executions);
         var checkpointProjector = new ExecutionCheckpointProjector(
             checkpointStoreResolved,
@@ -5133,11 +4926,9 @@ public sealed class ExecutionServiceTests
             checkpointStoreResolved,
             ownership,
             idempotency,
-            projection,
             auditContext,
             terminalWriteGuard,
             terminalRecorder,
-            progressRecorder,
             workQueue,
             forkChildCoordinator);
         var checkpointService = new ExecutionCheckpointService(
@@ -5147,7 +4938,9 @@ public sealed class ExecutionServiceTests
             executor,
             projection,
             NullLogger<ExecutionCheckpointService>.Instance,
-            progressRecorder);
+            progressRecorder,
+            terminalRecorder,
+            sqlite.TenantAccessor);
         var forkJoin = new ExecutionForkJoinCoordinator(
             engine,
             executions,
@@ -5171,19 +4964,17 @@ public sealed class ExecutionServiceTests
             authorization,
             sqlite.TenantAccessor,
             dedup,
-            eventStore,
-            eventDeliveryDedup,
             executor,
-            mutationPersistence,
             NullLogger<ExecutionWaitEventService>.Instance,
             idempotency,
             projection,
             engineSession,
-            progressRecorder,
+            ownership,
+            resumeRecorder,
             forkJoin,
             auditContext,
             forkChildCoordinator,
-            workQueue ?? new CapturingWorkQueue());
+            workQueue);
         var ownershipSessions = new ExecutionOwnershipService(
             engine,
             checkpointStoreResolved,
@@ -5193,18 +4984,15 @@ public sealed class ExecutionServiceTests
             checkpointService,
             terminalRecorder,
             new LeftoverEngineCleaner(engine, ownership, NullLogger<LeftoverEngineCleaner>.Instance),
+            sqlite.TenantAccessor,
             NullLogger<ExecutionOwnershipService>.Instance);
         var recovery = new ExecutionRecoveryService(
-            engine,
             executions,
             authorization,
             sqlite.TenantAccessor,
             executor,
             engineSession,
-            waitEvents,
-            projection,
-            checkpointService,
-            progressRecorder);
+            NullLogger<ExecutionRecoveryService>.Instance);
 
         return new ExecutionService(
             query,
@@ -5648,7 +5436,6 @@ public sealed class ExecutionServiceTests
                     StartedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow,
                     CancelRequested = false,
-                    RestartLost = false
                 }
             },
             Definitions = TestRepositoryFactory.CreateDefinitionRepository(),
@@ -5709,7 +5496,7 @@ public sealed class ExecutionServiceTests
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -5722,65 +5509,27 @@ public sealed class ExecutionServiceTests
     public async Task ResumeNodeAsync_ChildCompleted_WhenJoinFailed_MarksParentFailed()
     {
         // Arrange
-        var executionId = Guid.Parse("b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2");
-        var coordinator = new FakeForkChildCoordinator
-        {
-            EvaluateJoinResult = new ForkJoinEvaluation(
-                ForkJoinEvaluationKind.Failed,
-                "Join1",
-                FailureStatus: ExecutionProjectionStatuses.Failed)
-        };
-        var engine = new FakeExecutionEngine();
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = Guid.NewGuid(),
-                DefinitionVersionId = Guid.NewGuid(),
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = """{"nodes":[],"edges":[]}""",
-                UpdatedAt = DateTime.UtcNow
-            }
-        };
         using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService { ResolveResultExecution = executionId },
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                ForkChildCoordinator = coordinator,
-            });
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Coordinator.EvaluateJoinResult = new ForkJoinEvaluation(
+            ForkJoinEvaluationKind.Failed,
+            "Join1",
+            FailureStatus: ExecutionProjectionStatuses.Failed);
 
         // Act
-        await sut.ResumeNodeAsync(
-            executionId.ToString("D"),
+        await scenario.Service.ResumeNodeAsync(
+            scenario.ExecutionId.ToString("D"),
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
-        Assert.Equal(1, coordinator.EvaluateJoinCalls);
-        Assert.Equal([(executionId, ExecutionProjectionStatuses.Failed)], executionRepo.TerminalStatuses);
-        Assert.Equal(1, engine.UnloadCalls);
+        Assert.Equal(1, scenario.Coordinator.EvaluateJoinCalls);
+        Assert.Equal([(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)], scenario.Executions.TerminalStatuses);
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+        Assert.Equal(1, scenario.Engine.UnloadCalls);
     }
 
     /// <summary>
@@ -5804,7 +5553,7 @@ public sealed class ExecutionServiceTests
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None));
 
         // Assert
@@ -5833,7 +5582,7 @@ public sealed class ExecutionServiceTests
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -5849,64 +5598,25 @@ public sealed class ExecutionServiceTests
     public async Task ResumeNodeAsync_ChildCompleted_WhenJoinFailed_CascadesCancelToRunningSiblings()
     {
         // Arrange
-        var executionId = Guid.Parse("b3b3b3b3-b3b3-b3b3-b3b3-b3b3b3b3b3b3");
-        var coordinator = new FakeForkChildCoordinator
-        {
-            EvaluateJoinResult = new ForkJoinEvaluation(
-                ForkJoinEvaluationKind.Failed,
-                "Join1",
-                FailureStatus: ExecutionProjectionStatuses.Failed)
-        };
-        var engine = new FakeExecutionEngine();
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = Guid.NewGuid(),
-                DefinitionVersionId = Guid.NewGuid(),
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = """{"nodes":[],"edges":[]}""",
-                UpdatedAt = DateTime.UtcNow
-            }
-        };
         using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService { ResolveResultExecution = executionId },
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                ForkChildCoordinator = coordinator,
-            });
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Coordinator.EvaluateJoinResult = new ForkJoinEvaluation(
+            ForkJoinEvaluationKind.Failed,
+            "Join1",
+            FailureStatus: ExecutionProjectionStatuses.Failed);
 
         // Act
-        await sut.ResumeNodeAsync(
-            executionId.ToString("D"),
+        await scenario.Service.ResumeNodeAsync(
+            scenario.ExecutionId.ToString("D"),
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
-        Assert.Equal([executionId], coordinator.CascadeCancelParentIds);
-        Assert.Equal([(executionId, ExecutionProjectionStatuses.Failed)], executionRepo.TerminalStatuses);
+        Assert.Equal([scenario.ExecutionId], scenario.Coordinator.CascadeCancelParentIds);
+        Assert.Equal([(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)], scenario.Executions.TerminalStatuses);
     }
 
     /// <summary>
@@ -5992,6 +5702,7 @@ public sealed class ExecutionServiceTests
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 ForkChildCoordinator = coordinator,
+                OwnershipTracker = OwnedBy(executionId),
             });
 
         // Act
@@ -6000,12 +5711,12 @@ public sealed class ExecutionServiceTests
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
         Assert.Equal(1, coordinator.EvaluateJoinCalls);
-        Assert.NotEmpty(executionRepo.Updates);
+        Assert.NotEmpty(executionRepo.TerminalStatuses);
     }
 
     /// <summary>
@@ -6035,7 +5746,7 @@ public sealed class ExecutionServiceTests
             "fork1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -6061,7 +5772,7 @@ public sealed class ExecutionServiceTests
             "fork1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -6194,7 +5905,7 @@ public sealed class ExecutionServiceTests
             "fork1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
     /// <summary>合流の前の親のグラフ（Fork だけがあり、Join のノードが無い）。</summary>
@@ -6259,14 +5970,14 @@ public sealed class ExecutionServiceTests
             });
 
     /// <summary>
-    /// checkpoint がある Recover は Engine に載せて実行の記録を更新する。受け付け済みの Cancel は、Action を再発行する Run より前に Engine へ渡す。
+    /// checkpoint がある Recover は Engine に載せるだけで、実行の状態を書かない（続きのステップの保存が書く）。受け付け済みの Cancel は、Action を再発行する Run より前に Engine へ渡す。
     /// </summary>
     /// <param name="cancelRequested">Cancel を受け付け済みか。</param>
     /// <param name="expectedCalls">Engine の呼び出しの順（カンマ区切り）。</param>
     [Theory]
     [InlineData(false, "Restore,Run")]
     [InlineData(true, "Restore,Cancel,Run")]
-    public async Task RecoverExecutionAsync_WhenCheckpointExists_RestoresAndUpdatesProjection(
+    public async Task RecoverExecutionAsync_WhenCheckpointExists_RestoresWithoutWritingState(
         bool cancelRequested,
         string expectedCalls)
     {
@@ -6314,6 +6025,7 @@ public sealed class ExecutionServiceTests
             {
                 ExecutionId = executionId,
                 CheckpointJson = checkpointJson,
+                CheckpointSeq = 1,
                 SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
                 UpdatedAt = now
             }
@@ -6353,17 +6065,18 @@ public sealed class ExecutionServiceTests
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
+                OwnershipTracker = OwnedBy(executionId),
             });
 
         // Act
         await sut.RecoverExecutionAsync(
             executionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
         Assert.Equal(expectedCalls, string.Join(',', engine.RuntimeCallOrder));
-        Assert.NotEmpty(executionRepo.Updates);
+        Assert.Empty(executionRepo.Updates);
     }
 
     /// <summary>発行済みのまま残った Action の配送ポリシーを Run に渡す。待機と完了済みのノードの分は確かめない。</summary>
@@ -6379,7 +6092,7 @@ public sealed class ExecutionServiceTests
         // Act
         await sut.RecoverExecutionAsync(
             DispatchedRecoverExecutionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -6389,7 +6102,7 @@ public sealed class ExecutionServiceTests
 
     /// <summary>
     /// 発行済みのまま止まった no-redeliver の Action は、回復しても呼ばれず、ノードは結果不明（action.outcome_unknown）の Failed、
-    /// 実行は Failed として保存される。本物の Engine で確かめる。
+    /// 実行は Failed になる。本物の Engine で確かめる。
     /// </summary>
     [Fact]
     public async Task RecoverExecutionAsync_WhenNoRedeliverActionWasDispatched_FailsWithoutInvokingAction()
@@ -6402,7 +6115,6 @@ public sealed class ExecutionServiceTests
             new Statevia.Core.Engine.Infrastructure.UuidV7ExecutionIdGenerator(),
             Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
         var action = new CountingExecutorFactory();
-        var executions = new FakeExecutionRepository();
         var baseline = DummyCompiledDefinition("def");
         var definition = new CompiledWorkflowDefinition
         {
@@ -6419,20 +6131,19 @@ public sealed class ExecutionServiceTests
             engine,
             new StubDeliveryPolicyResolver { Policy = ActionDeliveryPolicy.NoRedeliver },
             cancelRequested: false,
-            definition,
-            executions);
+            definition);
 
         // Act
         await sut.RecoverExecutionAsync(
             DispatchedRecoverExecutionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
         Assert.Equal(0, action.Calls);
-        var (_, status, graphJson) = executions.Updates[^1];
-        Assert.Equal(ExecutionProjectionStatuses.Failed, status);
-        Assert.Contains(NodeFailureCodes.ActionOutcomeUnknown, graphJson, StringComparison.Ordinal);
+        var engineId = DispatchedRecoverExecutionId.ToString();
+        Assert.True(engine.GetSnapshot(engineId)!.IsFailed);
+        Assert.Contains(NodeFailureCodes.ActionOutcomeUnknown, engine.ExportExecutionGraph(engineId), StringComparison.Ordinal);
     }
 
     /// <summary>呼ばれた回数を数える executor を、どの State にも返す。</summary>
@@ -6463,7 +6174,7 @@ public sealed class ExecutionServiceTests
         // Act
         var act = () => sut.RecoverExecutionAsync(
             DispatchedRecoverExecutionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -6483,7 +6194,7 @@ public sealed class ExecutionServiceTests
         // Act
         await sut.RecoverExecutionAsync(
             DispatchedRecoverExecutionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -6498,8 +6209,7 @@ public sealed class ExecutionServiceTests
         IExecutionEngine engine,
         IActionDeliveryPolicyResolver policies,
         bool cancelRequested,
-        CompiledWorkflowDefinition? definition = null,
-        FakeExecutionRepository? executions = null)
+        CompiledWorkflowDefinition? definition = null)
     {
         var now = DateTime.UtcNow;
         var definitionId = Guid.NewGuid();
@@ -6516,11 +6226,11 @@ public sealed class ExecutionServiceTests
         var checkpoint = new ExecutionRuntimeCheckpoint
         {
             ExecutionId = baseline.ExecutionId,
+            CheckpointSeq = baseline.CheckpointSeq,
             DefinitionName = baseline.DefinitionName,
             GraphHash = definition is null ? string.Empty : Statevia.Core.Engine.Definition.GraphHasher.Compute(definition),
             ActiveStates = ["Charge"],
             StateAttempts = new Dictionary<string, int> { ["Prepare"] = 1, ["Charge"] = 1, ["Approve"] = 1 },
-            StateOutputs = baseline.StateOutputs,
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,
@@ -6537,7 +6247,7 @@ public sealed class ExecutionServiceTests
                 Edges = [new CheckpointGraphEdge { From = "n1", To = "n2", Type = "Next" }],
             },
         };
-        executions ??= new FakeExecutionRepository();
+        var executions = new FakeExecutionRepository();
         executions.ByIdResult = new ExecutionRow
         {
             ExecutionId = DispatchedRecoverExecutionId,
@@ -6590,11 +6300,13 @@ public sealed class ExecutionServiceTests
                         CheckpointJson = JsonSerializer.Serialize(
                             checkpoint,
                             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                        CheckpointSeq = 1,
                         SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
                         UpdatedAt = now
                     }
                 },
                 DeliveryPolicies = policies,
+                OwnershipTracker = OwnedBy(DispatchedRecoverExecutionId),
             });
     }
 
@@ -7025,7 +6737,7 @@ public sealed class ExecutionServiceTests
             "wait-1",
             "Approve",
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -7262,68 +6974,6 @@ public sealed class ExecutionServiceTests
         Assert.Equal(FixedAuditContext.DefaultOrigin, started.Origin);
     }
 
-    /// <summary>キュー無しのスケジュール発火も、要求の文脈が渡す scheduler を WorkflowStarted に残す。</summary>
-    [Fact]
-    public async Task StartAsync_WhenSchedulerContextInProcess_RecordsSchedulerActor()
-    {
-        // Arrange
-        var defUuid = Guid.Parse("0d0d0d0d-0d0d-0d0d-0d0d-0d0d0d0d0d0d");
-        var executionId = Guid.Parse("0e0e0e0e-0e0e-0e0e-0e0e-0e0e0e0e0e0e");
-        var scheduleId = Guid.Parse("0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f");
-        var eventStore = new FakeEventStoreRepository();
-        var engineSnapshot = new ExecutionSnapshot
-        {
-            ExecutionId = executionId.ToString(),
-            WorkflowName = "wf",
-            ActiveStates = Array.Empty<string>(),
-            IsCompleted = true,
-            IsCancelled = false,
-            IsFailed = false
-        };
-        var display = new FakeDisplayIdService
-        {
-            ResolveResultDefinition = defUuid,
-            AllocateResultWorkflow = "WF-SCHED-SYNC",
-            GetDisplayIdResult = "def-disp"
-        };
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = new FakeExecutionEngine
-                {
-                    SnapshotToReturn = engineSnapshot,
-                    GraphJsonToReturn = "{\"nodes\":[]}"
-                },
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = new FakeExecutionRepository(),
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defUuid, TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = eventStore,
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-            });
-
-        // Act
-        await sut.StartAsync(
-            new StartExecutionRequest { DefinitionId = "def-sched-sync" },
-            idempotencyKey: $"{scheduleId:N}:2026-09-19T03:00:00.0000000Z",
-            new CommandRequestContext(
-                "SCHEDULER",
-                $"/v1/schedules/{scheduleId:D}/fires",
-                ScheduleId: scheduleId,
-                AuditOrigin: new AuditOrigin(AuditActor.ForScheduler(scheduleId), null)),
-            CancellationToken.None);
-
-        // Assert
-        var started = Assert.Single(eventStore.Appended);
-        Assert.Equal(EventStoreEventType.WorkflowStarted, started.Type);
-        Assert.Equal(new AuditOrigin(AuditActor.ForScheduler(scheduleId), null), started.Origin);
-    }
-
     /// <summary>Owned session 獲得失敗時は null を返す。</summary>
     [Fact]
     public async Task BeginOwnedSessionAsync_WhenAcquireFails_ReturnsNull()
@@ -7394,43 +7044,61 @@ public sealed class ExecutionServiceTests
         Assert.True(renewed);
     }
 
-    /// <summary>KeepLoaded の fencing 失敗でも例外にしない。</summary>
+    /// <summary>所有を失っていたら、ステップの保存は所有の喪失の例外にする（Engine に次の Action を呼ばせない）。</summary>
     [Fact]
-    public async Task PersistCheckpointKeepLoadedAsync_WhenGenerationUpsertFails_DoesNotThrow()
+    public async Task PersistCheckpointKeepLoadedAsync_WhenOwnershipLost_Throws()
     {
         // Arrange
-        var executionId = Guid.Parse("03030303-0303-0303-0303-030303030303");
-        var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
-        var checkpointStore = new FakeExecutionCheckpointStore { GenerationUpsertResult = false };
-        var engine = new FakeExecutionEngine
-        {
-            CheckpointToExport = CreateCheckpointWithPendingWait(executionId.ToString())
-        };
         using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = CreateRunningExecutionRepository(executionId),
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-                OwnershipTracker = ownership,
-            });
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.StepSaveResult = false;
+        scenario.Checkpoints.LockOwnershipResult = false;
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
+        var act = () => scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString()),
+            CancellationToken.None);
 
         // Assert
-        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(act);
+    }
+
+    /// <summary>同じか新しい断面が保存済みで書かなかったなら、成功とみなし、Engine を降ろさない。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenNewerCheckpointSaved_Succeeds()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.StepSaveResult = false;
+        scenario.Checkpoints.DocumentById!.CheckpointSeq = 2;
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 2),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Single(scenario.Checkpoints.StepSaves);
+        Assert.Equal(0, scenario.Engine.AbortCalls);
+    }
+
+    /// <summary>書けなかった理由が分からなければ、保存できたことにせず例外にする。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenRefusedWithoutReason_Throws()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.StepSaveResult = false;
+
+        // Act
+        var act = () => scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 2),
+            CancellationToken.None);
+
+        // Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(act);
     }
 
     /// <summary>HTTP Start で work queue があるとき Engine を回さず Start work item を enqueue する。</summary>
@@ -7537,169 +7205,6 @@ public sealed class ExecutionServiceTests
             ex.Message);
         Assert.Empty(executionRepo.Added);
         Assert.Empty(workQueue.Items);
-    }
-
-    /// <summary>未 Start の恒久失敗は投影を Failed にし、既に終端なら触らない。</summary>
-    [Fact]
-    public async Task MarkUnstartedPermanentFailureAsync_WhenRunning_SetsFailed()
-    {
-        // Arrange
-        var executionId = Guid.Parse("33333333-3333-3333-3333-333333333334");
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = Guid.Parse("11111111-1111-1111-1111-111111111113"),
-                DefinitionVersionId = Guid.Parse("44444444-4444-4444-4444-444444444444"),
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false,
-                SecuritySnapshotJson = "{}"
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = "{}",
-                UpdatedAt = DateTime.UtcNow
-            }
-        };
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = new FakeExecutionEngine(),
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(
-                    Guid.Parse("11111111-1111-1111-1111-111111111113"),
-                    TestTenantIds.T1TenantId,
-                    "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                OwnershipTracker = OwnedBy(executionId),
-            });
-
-        // Act
-        await sut.MarkUnstartedPermanentFailureAsync(executionId, CancellationToken.None);
-
-        // Assert
-        Assert.Contains(
-            executionRepo.Updates,
-            update => update.Status == ExecutionProjectionStatuses.Failed && update.ExecutionId == executionId);
-    }
-
-    /// <summary>
-    /// 開始できなかった子の恒久失敗は、同じトランザクションで親へ Failed を知らせ（分岐が Running のまま残らない）、
-    /// 下の子へ Cancel を積む（Fork を展開した直後に止まった親の子を残さない）。
-    /// </summary>
-    [Fact]
-    public async Task MarkUnstartedPermanentFailureAsync_WhenForkChild_NotifiesParentAndCascadesInTransaction()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
-
-        // Act
-        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(
-            [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
-            scenario.Coordinator.NotifiedChildStatuses);
-        Assert.Equal([scenario.ExecutionId], scenario.Coordinator.InTransactionCascadeCancelParentIds);
-    }
-
-    /// <summary>載荷済み（非空 graph）の未分類上限は Failed にせず restartLost を付ける。</summary>
-    [Fact]
-    public async Task MarkUnclassifiedAttemptLimitAsync_WhenHydratedGraph_KeepsRunningAndSetsRestartLost()
-    {
-        // Arrange
-        var executionId = Guid.Parse("33333333-3333-3333-3333-333333333335");
-        using var sqlite = new SqliteTestDatabase();
-        var (sut, executionRepo, checkpointStore) = BuildAttemptLimitSut(
-            sqlite,
-            executionId,
-            graphJson: """{"nodes":[{"id":"n1"}],"edges":[]}""",
-            checkpoint: null);
-
-        // Act
-        await sut.MarkUnclassifiedAttemptLimitAsync(executionId, CancellationToken.None);
-
-        // Assert
-        Assert.Empty(executionRepo.Updates);
-        Assert.Equal(1, executionRepo.MarkRestartLostCalls);
-        Assert.True(executionRepo.ByIdResult?.RestartLost);
-        Assert.Equal(ExecutionProjectionStatuses.Running, executionRepo.ByIdResult?.Status);
-        Assert.Equal(0, checkpointStore.DeleteCalls);
-    }
-
-    /// <summary>正当な checkpoint がある未分類上限は checkpoint を残し Failed にしない。</summary>
-    [Fact]
-    public async Task MarkUnclassifiedAttemptLimitAsync_WhenValidCheckpoint_KeepsCheckpointAndSetsRestartLost()
-    {
-        // Arrange
-        var executionId = Guid.Parse("33333333-3333-3333-3333-333333333336");
-        var checkpoint = CreateMinimalCheckpoint(executionId.ToString("D"));
-        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
-            checkpoint,
-            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        using var sqlite = new SqliteTestDatabase();
-        var (sut, executionRepo, checkpointStore) = BuildAttemptLimitSut(
-            sqlite,
-            executionId,
-            graphJson: """{"nodes":[],"edges":[]}""",
-            checkpoint: new ExecutionCheckpointDocument
-            {
-                ExecutionId = executionId,
-                CheckpointJson = checkpointJson,
-                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
-                UpdatedAt = DateTime.UtcNow
-            });
-
-        // Act
-        await sut.MarkUnclassifiedAttemptLimitAsync(executionId, CancellationToken.None);
-
-        // Assert
-        Assert.Empty(executionRepo.Updates);
-        Assert.Equal(1, executionRepo.MarkRestartLostCalls);
-        Assert.True(executionRepo.ByIdResult?.RestartLost);
-        Assert.Equal(ExecutionProjectionStatuses.Running, executionRepo.ByIdResult?.Status);
-        Assert.Equal(0, checkpointStore.DeleteCalls);
-        Assert.NotNull(checkpointStore.DocumentById);
-    }
-
-    /// <summary>未載荷の未分類上限は sibling どおり Failed にする。</summary>
-    [Fact]
-    public async Task MarkUnclassifiedAttemptLimitAsync_WhenUnloaded_SetsFailed()
-    {
-        // Arrange
-        var executionId = Guid.Parse("33333333-3333-3333-3333-333333333337");
-        using var sqlite = new SqliteTestDatabase();
-        var (sut, executionRepo, checkpointStore) = BuildAttemptLimitSut(
-            sqlite,
-            executionId,
-            graphJson: """{"nodes":[],"edges":[]}""",
-            checkpoint: null);
-
-        // Act
-        await sut.MarkUnclassifiedAttemptLimitAsync(executionId, CancellationToken.None);
-
-        // Assert
-        Assert.Contains(
-            executionRepo.Updates,
-            update => update.Status == ExecutionProjectionStatuses.Failed && update.ExecutionId == executionId);
-        Assert.Equal(0, executionRepo.MarkRestartLostCalls);
-        Assert.False(executionRepo.ByIdResult?.RestartLost);
-        Assert.Equal(1, checkpointStore.DeleteCalls);
     }
 
     /// <summary>
@@ -7952,152 +7457,105 @@ public sealed class ExecutionServiceTests
         Assert.False(ownership.TryGet(executionId, out _, out _));
     }
 
-    /// <summary>KeepLoaded checkpoint は ownership 無しで Upsert する。</summary>
+    /// <summary>所有を持つ Engine のステップは、渡された断面のまま、テナント・世代・連番を付けて保存する。</summary>
     [Fact]
-    public async Task PersistCheckpointKeepLoadedAsync_WithoutOwnership_UpsertsDocument()
-    {
-        // Arrange
-        var executionId = Guid.Parse("66666666-6666-6666-6666-666666666666");
-        var checkpointStore = new FakeExecutionCheckpointStore();
-        var engine = new FakeExecutionEngine
-        {
-            CheckpointToExport = CreateCheckpointWithPendingWait(executionId.ToString())
-        };
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = CreateRunningExecutionRepository(executionId),
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-            });
-
-        // Act
-        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(1, checkpointStore.UpsertCalls);
-        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
-    }
-
-    /// <summary>KeepLoaded checkpoint は ownership ありで世代付き Upsert する。</summary>
-    [Fact]
-    public async Task PersistCheckpointKeepLoadedAsync_WithOwnership_UsesGenerationUpsert()
-    {
-        // Arrange
-        var executionId = Guid.Parse("77777777-7777-7777-7777-777777777777");
-        var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
-        var checkpointStore = new FakeExecutionCheckpointStore();
-        var engine = new FakeExecutionEngine
-        {
-            CheckpointToExport = CreateCheckpointWithPendingWait(executionId.ToString())
-        };
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = CreateRunningExecutionRepository(executionId),
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-                OwnershipTracker = ownership,
-            });
-
-        // Act
-        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
-        Assert.Equal(0, checkpointStore.UpsertCalls);
-    }
-
-    /// <summary>断面を取った後に終端が記録されていたら、KeepLoaded は終端の Checkpoint を上書きしない。</summary>
-    [Fact]
-    public async Task PersistCheckpointKeepLoadedAsync_WhenTerminalRecorded_WritesNothing()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Cancelled, owned: true);
-        scenario.Executions.ByIdResult!.Status = ExecutionProjectionStatuses.Cancelled;
-        scenario.Engine.CheckpointToExport = CreateCheckpointWithPendingWait(scenario.ExecutionId.ToString());
-
-        // Act
-        await scenario.Service.PersistCheckpointKeepLoadedAsync(scenario.Engine.CheckpointToExport, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
-    }
-
-    /// <summary>渡された断面は待機でも、保存の直前に Engine が先へ進んで休止する断面でなくなっていれば、KeepLoaded は書かない。</summary>
-    [Fact]
-    public async Task PersistCheckpointKeepLoadedAsync_WhenEngineMovedPastPause_WritesNothing()
+    public async Task PersistCheckpointKeepLoadedAsync_WithOwnership_SavesGivenStep()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
         var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
-        var step = CreateCheckpointWithPendingWait(scenario.ExecutionId.ToString());
-        scenario.Engine.CheckpointToExport = CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 5);
+        scenario.Engine.CheckpointToExport = CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 9);
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 5),
+            CancellationToken.None);
+
+        // Assert
+        var saved = Assert.Single(scenario.Checkpoints.StepSaves);
+        Assert.Equal(TestTenantIds.T1TenantId, saved.TenantId);
+        Assert.Equal((1L, 5L), (saved.Checkpoint.OwnerGeneration, saved.Checkpoint.CheckpointSeq));
+    }
+
+    /// <summary>保存済みの連番と同じか古いステップは、保存先に問い合わせずに成功とみなす。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenSameStepAlreadySaved_SkipsStore()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        var step = CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 5);
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(step, CancellationToken.None);
 
         // Act
         await scenario.Service.PersistCheckpointKeepLoadedAsync(step, CancellationToken.None);
 
         // Assert
+        Assert.Single(scenario.Checkpoints.StepSaves);
+    }
+
+    /// <summary>終端のステップは、所有を手放さずに、終端の状態と渡された断面を記録する。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenTerminal_RecordsTerminalAndKeepsOwnership()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), (Completed: true, Cancelled: false, Failed: false)),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, scenario.Checkpoints.GenerationUpsertCalls);
+        Assert.Equal(0, scenario.Checkpoints.ClearOwnershipCalls);
+        Assert.Empty(scenario.Checkpoints.StepSaves);
+    }
+
+    /// <summary>所有の登録が無い Engine の終端は書かない。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenTerminalWithoutOwnership_WritesNothing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: false);
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), (Completed: true, Cancelled: false, Failed: false)),
+            CancellationToken.None);
+
+        // Assert
         Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
     }
 
-    /// <summary>Wait も物理 Join も無い KeepLoaded は checkpoint を書かない。</summary>
+    /// <summary>DB で実行が終端になっていたら、終わった実行を進めないように Engine を降ろす。</summary>
     [Fact]
-    public async Task PersistCheckpointKeepLoadedAsync_WhenNoPendingWaits_SkipsPersist()
+    public async Task PersistCheckpointKeepLoadedAsync_WhenTerminalRecorded_UnloadsEngine()
     {
         // Arrange
-        var executionId = Guid.Parse("88888888-8888-8888-8888-888888888888");
-        var checkpointStore = new FakeExecutionCheckpointStore();
-        var engine = new FakeExecutionEngine
-        {
-            CheckpointToExport = CreateMinimalCheckpoint(executionId.ToString())
-        };
         using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = new FakeExecutionRepository(),
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-            });
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Cancelled, owned: true);
+        scenario.Checkpoints.StepSaveResult = false;
+        scenario.Engine.SnapshotToReturn = new ExecutionSnapshot
+        {
+            ExecutionId = "engine",
+            WorkflowName = "wf",
+            ActiveStates = ["A"],
+            IsCompleted = false,
+            IsCancelled = false,
+            IsFailed = false
+        };
 
         // Act
-        await sut.PersistCheckpointKeepLoadedAsync(engine.CheckpointToExport, CancellationToken.None);
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString()),
+            CancellationToken.None);
 
         // Assert
-        Assert.Equal(0, checkpointStore.UpsertCalls);
-        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
+        Assert.Equal(1, scenario.Engine.AbortCalls);
+        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
     }
 
     /// <summary>不正な executionId の KeepLoaded は何もしない。</summary>
@@ -8128,7 +7586,6 @@ public sealed class ExecutionServiceTests
         await sut.PersistCheckpointKeepLoadedAsync(CreateMinimalCheckpoint("not-a-guid"), CancellationToken.None);
 
         // Assert
-        Assert.Equal(0, checkpointStore.UpsertCalls);
     }
 
     /// <summary>キュー投入済み Start を Worker が実行する経路をカバーする。</summary>
@@ -8144,199 +7601,11 @@ public sealed class ExecutionServiceTests
         var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
 
         // Act
-        var response = await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
+        await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
 
         // Assert
         Assert.True(engine.StartCalled);
         Assert.Null(engine.LastForkBranch);
-        Assert.Equal(executionId, response.ResourceId);
-    }
-
-    /// <summary>回復の復元で所有を失っていたら、実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げる。</summary>
-    [Fact]
-    public async Task RecoverExecutionAsync_WhenOwnershipLost_ThrowsInsideTransactionBeforeCheckpoint()
-    {
-        // Arrange
-        var defUuid = Guid.Parse("d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4");
-        var versionId = Guid.Parse("e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5");
-        var executionId = Guid.Parse("f6f6f6f6-f6f6-f6f6-f6f6-f6f6f6f6f6f6");
-        var now = DateTime.UtcNow;
-        var version = new DefinitionVersionRow
-        {
-            DefinitionVersionId = versionId,
-            DefinitionId = defUuid,
-            Version = 1,
-            SourceYaml = "yaml",
-            CompiledJson = "{}",
-            CreatedAt = now
-        };
-        var definitionsRepo = new StubDefinitionRepository
-        {
-            LatestDetail = new DefinitionDetail
-            {
-                Definition = new DefinitionRow
-                {
-                    DefinitionId = defUuid,
-                    TenantId = TestTenantIds.T1TenantId,
-                    ProjectId = Guid.NewGuid(),
-                    Slug = "def",
-                    Name = "def",
-                    LatestVersion = 1,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                },
-                Version = version
-            },
-            VersionById = version,
-            VersionByNumber = version
-        };
-        var checkpoint = CreateMinimalCheckpoint(executionId.ToString());
-        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
-            checkpoint,
-            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        var checkpointStore = new FakeExecutionCheckpointStore
-        {
-            DocumentById = new ExecutionCheckpointDocument
-            {
-                ExecutionId = executionId,
-                CheckpointJson = checkpointJson,
-                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
-                UpdatedAt = now
-            },
-            LockOwnershipResult = false
-        };
-        var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = null,
-            GraphJsonToReturn = """{"nodes":[],"edges":[]}"""
-        };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defUuid,
-                DefinitionVersionId = versionId,
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = now,
-                UpdatedAt = now
-            }
-        };
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = definitionsRepo,
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-                OwnershipTracker = ownership,
-            });
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => sut.RecoverExecutionAsync(
-            executionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
-            CancellationToken.None));
-
-        // Assert
-        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
-        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Single(executionRepo.Updates);
-        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
-    }
-
-    /// <summary>
-    /// 待機の再開の永続化で所有を失っていたら、終端でない状態を書いた後、監査イベントより前にトランザクションの中で例外を投げる。
-    /// 終端を書くときは書く前に確かめる（<see cref="ExecutionProgressRecorder"/>）。
-    /// </summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenOwnershipLost_ThrowsInsideTransactionBeforeAudit()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var defId = Guid.NewGuid();
-        var nodeId = "node-1";
-        var resumeKey = "Approve";
-
-        using var sqlite = new SqliteTestDatabase();
-
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "wf",
-                ActiveStates = Array.Empty<string>(),
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            },
-            // 適用の直前の照合は、載せた Engine の実行グラフで行う（node-1 の待機が Approve を待っている）。
-            GraphJsonToReturn = """{"nodes":[{"nodeId":"node-1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-05-26T00:00:00Z","allowedEvents":["Approve"]}]}"""
-        };
-
-        engine.OnResumeWaitNode = () => engine.GraphJsonToReturn = """{"nodes":[]}""";
-
-        var display = new FakeDisplayIdService { ResolveResultExecution = executionId };
-
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defId,
-                Status = "Running",
-                StartedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CancelRequested = false,
-                RestartLost = false
-            }
-        };
-
-        var eventStore = new FakeEventStoreRepository();
-        var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
-        var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
-
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = display,
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(Guid.NewGuid()),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = new StubDefinitionRepository(),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = eventStore,
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-                OwnershipTracker = ownership,
-            });
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => sut.ResumeNodeAsync(idOrUuid: "X", nodeId: nodeId, resumeKey: resumeKey, idempotencyKey: null, new CommandRequestContext("WORKER", "/internal"), CancellationToken.None));
-
-        // Assert
-        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
-        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Single(executionRepo.Updates);
-        Assert.Empty(eventStore.Appended);
     }
 
     /// <summary>物理 Join の完了で親が終端（Completed）に進んだとき、親の所有を失っていたら、終端を書く前に例外を投げ、状態も Checkpoint も書かない。</summary>
@@ -8407,7 +7676,7 @@ public sealed class ExecutionServiceTests
             "fork-1",
             ExecutionWaitEventNames.ChildCompleted,
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal"),
+            new CommandRequestContext("WORKER", "/internal", WorkItemId: Guid.NewGuid()),
             CancellationToken.None));
 
         // Assert
@@ -8422,7 +7691,6 @@ public sealed class ExecutionServiceTests
     /// </summary>
     /// <param name="path">Running を書く経路。</param>
     [Theory]
-    [InlineData("recover")]
     [InlineData("resume")]
     [InlineData("join")]
     [InlineData("persist")]
@@ -8441,141 +7709,139 @@ public sealed class ExecutionServiceTests
         Assert.Empty(scenario.Executions.Updates);
         Assert.Equal(0, scenario.Waits.ReplaceWaitsCalls);
         Assert.Empty(scenario.Waits.DeletedByNodeId);
-        Assert.Equal(0, scenario.Checkpoints.UpsertCalls + scenario.Checkpoints.GenerationUpsertCalls);
+        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
-    /// <summary>再開を適用した時点で実行が既に終端でも、適用した再開の監査イベント（EventPublished）は残す。</summary>
+    /// <summary>再開は適用しただけでは記録されず、待機を閉じたステップの保存と一緒に、発行した実行と Actor を持つ監査イベントが 1 件残る。</summary>
     [Fact]
-    public async Task ResumeNodeAsync_WhenExecutionAlreadyTerminal_StillAppendsEventPublished()
+    public async Task ResumeNodeAsync_WhenClosingStepSaved_RecordsEventPublishedOnce()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.Executions.RejectRunningUpdates = true;
+        var scenario = new RunningPersistScenario("resume") { PublishingExecutionId = Guid.NewGuid() };
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 1));
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 2));
 
         // Act
         await scenario.RunAsync(sqlite);
 
         // Assert
-        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+        Assert.Equal("node-1", scenario.Engine.ResumeWaitNodeLastNodeId);
+        Assert.Equal("Approve", scenario.Engine.ResumeWaitNodeLastEventName);
+        Assert.Equal(2, scenario.Checkpoints.StepSaves.Count);
+        var appended = Assert.Single(scenario.EventStore.Appended);
+        Assert.Equal(EventStoreEventType.EventPublished, appended.Type);
+        Assert.Equal(AuditOrigin.System, appended.Origin);
+        using var payload = JsonDocument.Parse(appended.Payload!);
+        Assert.Equal(TestTenantIds.T1TenantId, payload.RootElement.GetProperty("tenantId").GetGuid());
+        Assert.Equal("Approve", payload.RootElement.GetProperty("name").GetString());
+        Assert.Equal("node-1", payload.RootElement.GetProperty("nodeId").GetString());
+        Assert.Equal(scenario.PublishingExecutionId, payload.RootElement.GetProperty("publishingExecutionId").GetGuid());
     }
 
-    /// <summary>
-    /// 再開の記録の時点で、同じ所有の間に投影の更新が終端を書いて Checkpoint の行を消していても、所有の喪失とみなさず、EventPublished を残す。
-    /// </summary>
-    /// <remarks>実機（60 件の負荷）で、再開の記録が投影キューの終端の書き込みとやり直しになったときに、監査イベントを失った場面。</remarks>
+    /// <summary>待機を閉じたステップが保存されていなければ、監査イベントを残さない（取り直した work item が、待機から再開し直す）。</summary>
     [Fact]
-    public async Task ResumeNodeAsync_WhenTerminalAndOwnershipRowRemoved_StillAppendsEventPublished()
+    public async Task ResumeNodeAsync_WhenClosingStepNotSaved_RecordsNothing()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
         var scenario = new RunningPersistScenario("resume");
-        scenario.Executions.RejectRunningUpdates = true;
-        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Missing;
 
         // Act
         await scenario.RunAsync(sqlite);
 
         // Assert
-        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
-    }
-
-    /// <summary>
-    /// 再開で Engine が終端まで進み、終端を書こうとした時点で、同じ所有の間に投影の更新が終端と Checkpoint の削除をコミットしていたら、
-    /// 状態は書き直さず、EventPublished を残す。
-    /// </summary>
-    /// <remarks>実機（60 件の負荷）で、やり直した再開の記録が Engine から作った終端を書き、所有の行が無いことで誤判定した場面。</remarks>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenEngineTerminalAndAlreadyReleased_KeepsEventWithoutRewriting()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        var resumeGraph = scenario.Engine.OnResumeWaitNode;
-        scenario.Engine.OnResumeWaitNode = () =>
-        {
-            resumeGraph?.Invoke();
-            scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;
-        };
-        scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Cancelled;
-        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.Missing;
-
-        // Act
-        await scenario.RunAsync(sqlite);
-
-        // Assert
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-    }
-
-    /// <summary>
-    /// Engine に再開を適用した直後に呼び出し元のトークンが取り消されても（ローカルの Cancel の割り込み）、再開の記録は打ち切らず、EventPublished と実行の状態を書く（要件2.2）。
-    /// </summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenCancelledAfterEngineResume_StillPersistsEventPublished()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        using var cts = new CancellationTokenSource();
-        var scenario = new RunningPersistScenario("resume");
-        var resumeGraph = scenario.Engine.OnResumeWaitNode;
-        scenario.Engine.OnResumeWaitNode = () =>
-        {
-            resumeGraph?.Invoke();
-            cts.Cancel();
-        };
-
-        // Act
-        await scenario.RunAsync(sqlite, cts.Token);
-
-        // Assert
-        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
-        Assert.NotEmpty(scenario.Executions.Updates);
-    }
-
-    /// <summary>
-    /// Engine に再開を適用した後の記録が、呼び出し元の取り消しなしに打ち切られたら（記録の上限の超過）、割り込みではなく失敗として
-    /// <see cref="TimeoutException"/> を返す。取り消しの例外のままだと、Worker は lease の喪失と取り違えて所有も work item も手放さない。
-    /// </summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenAppliedRecordCancelledWithoutCaller_ThrowsTimeoutException()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.EventStore.ThrowFromAppendWithDb = new OperationCanceledException();
-
-        // Act
-        var exception = await Assert.ThrowsAsync<TimeoutException>(() => scenario.RunAsync(sqlite));
-
-        // Assert
-        Assert.IsAssignableFrom<OperationCanceledException>(exception.InnerException);
+        Assert.NotNull(scenario.Engine.ResumeWaitNodeLastNodeId);
         Assert.Empty(scenario.EventStore.Appended);
     }
 
-    /// <summary>Engine に再開を適用した後に呼び出し元も取り消していたら、取り消しの例外のまま返す（Worker が割り込みとして扱う）。</summary>
+    /// <summary>再開から終端まで 1 つのステップで進んだときも、終端の記録と一緒に監査イベントを残す。</summary>
     [Fact]
-    public async Task ResumeNodeAsync_WhenAppliedRecordCancelledWithCaller_KeepsOperationCanceled()
+    public async Task ResumeNodeAsync_WhenClosingStepIsTerminal_RecordsEventPublished()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 1, isCompleted: true));
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Equal(ExecutionProjectionStatuses.Completed, Assert.Single(scenario.Executions.TerminalStatuses).Status);
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+    }
+
+    /// <summary>再開より先に Cancel が待機を閉じていたら、再開は適用されていないので、監査イベントを残さない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenCancelClosedWait_RecordsNothing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 1, fact: "Cancelled"));
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
+    /// <summary>適用済みの work item を取り直しても、再開をもう一度適用せず、監査イベントも足さず、失敗にもしない。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenRetakenAfterApplied_DoesNotApplyAgain()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 1));
+        await scenario.RunAsync(sqlite);
+        var reapplied = false;
+        scenario.Engine.OnResumeWaitNode = () => reapplied = true;
+        scenario.StepsAfterResume.Clear();
+
+        // Act
+        await scenario.RunAsync(sqlite);
+
+        // Assert
+        Assert.False(reapplied);
+        Assert.Single(scenario.EventStore.Appended);
+    }
+
+    /// <summary>所有を持っていなければ、適用しても保存できないので、Engine に適用せずに所有の喪失として返す。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WithoutOwnership_ThrowsWithoutApplying()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.ReleaseOwnership();
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.RunAsync(sqlite));
+
+        // Assert
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+    }
+
+    /// <summary>Engine に適用した直後に呼び出し元が取り消されても（ローカルの Cancel の割り込みやドレイン）、待機を閉じたステップの保存が監査イベントを残す。</summary>
+    [Fact]
+    public async Task ResumeNodeAsync_WhenCancelledAfterEngineResume_StepStillRecordsEventPublished()
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
         using var cts = new CancellationTokenSource();
         var scenario = new RunningPersistScenario("resume");
-        var resumeGraph = scenario.Engine.OnResumeWaitNode;
-        scenario.Engine.OnResumeWaitNode = () =>
-        {
-            resumeGraph?.Invoke();
-            cts.Cancel();
-        };
-        scenario.EventStore.ThrowFromAppendWithDb = new OperationCanceledException();
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 1));
+        scenario.Engine.OnResumeWaitNode = () => cts.Cancel();
 
         // Act
-        var exception = await Record.ExceptionAsync(() => scenario.RunAsync(sqlite, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scenario.RunAsync(sqlite, cts.Token));
 
         // Assert
-        Assert.IsAssignableFrom<OperationCanceledException>(exception);
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
     }
 
     /// <summary>Engine に再開を適用する前に取り消されていたら、今までどおり打ち切り、Engine も監査イベントも変えない（要件2.3）。</summary>
@@ -8594,25 +7860,6 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
         Assert.Empty(scenario.EventStore.Appended);
-    }
-
-    /// <summary>既に終端なら、所有の行が別の世代でも、状態と Checkpoint は書かずに、再開の監査イベントを残す。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenTerminalAndOtherGeneration_KeepsAuditOnly()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.Executions.RejectRunningUpdates = true;
-        scenario.Checkpoints.LockOwnershipOutcome = ExecutionOwnershipLockResult.OtherGeneration;
-
-        // Act
-        await scenario.RunAsync(sqlite);
-
-        // Assert
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal((0, 0, 0), (scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.DeleteCalls));
-        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
     }
 
     /// <summary>
@@ -8675,15 +7922,12 @@ public sealed class ExecutionServiceTests
         Assert.Equal(1, scenario.Checkpoints.GenerationUpsertCalls);
     }
 
-    /// <summary>グラフの書き込みが失敗し続けても、待機・再開・recovery・合流の実行の記録は残る。グラフの書き込みは、記録のトランザクションに入らない。</summary>
+    /// <summary>グラフの書き込みが失敗し続けても、待機・合流の実行の記録は残る。グラフの書き込みは、記録のトランザクションに入らない。</summary>
     /// <param name="path">実行の記録を書く経路。</param>
-    /// <param name="expectedSaves">Checkpoint を保存する回数（待機に着いたときだけ保存する）。</param>
     [Theory]
-    [InlineData("persist", 1)]
-    [InlineData("resume", 0)]
-    [InlineData("recover", 0)]
-    [InlineData("join", 0)]
-    public async Task ExecutionRecord_WhenGraphWritesFail_IsKept(string path, int expectedSaves)
+    [InlineData("persist")]
+    [InlineData("join")]
+    public async Task ExecutionRecord_WhenGraphWritesFail_IsKept(string path)
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
@@ -8695,8 +7939,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(ExecutionProjectionStatuses.Running, Assert.Single(scenario.Executions.Updates).Status);
-        Assert.Equal(expectedSaves, scenario.Checkpoints.GenerationUpsertCalls);
-        Assert.Equal(path == "resume" ? 1 : 0, scenario.EventStore.Appended.Count);
+        Assert.Equal(1, scenario.Checkpoints.GenerationUpsertCalls);
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
@@ -8715,79 +7958,8 @@ public sealed class ExecutionServiceTests
         Assert.Equal([RunningPersistScenario.WaitingGraph], scenario.Executions.EngineGraphs);
         Assert.Empty(scenario.Executions.Updates);
         Assert.Equal(0, scenario.Waits.ReplaceWaitsCalls);
-        Assert.Equal((0, 0, 0), (scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.DeleteCalls));
+        Assert.Equal((0, 0), (scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.DeleteCalls));
         Assert.Equal(0, scenario.Engine.UnloadCalls);
-    }
-
-    /// <summary>再開した後、次の待機に着いた側が先に保存して Engine を降ろしていたら、状態を書き直さずに、監査イベントだけを残す。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenNextPauseAlreadySaved_KeepsSavedState()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.StoreCheckpointAndUnloadOnResume(pendingWaitNodeId: "node-2");
-
-        // Act
-        await scenario.RunAsync(sqlite);
-
-        // Assert
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
-    }
-
-    /// <summary>再開した Engine が、結果を保存できずに降ろされていたら、適用済みと記録せずに例外にする（保存済みの待機からやり直せるように）。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenUnloadedWithoutSaving_ThrowsBeforeAudit()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.StoreCheckpointAndUnloadOnResume(pendingWaitNodeId: "node-1");
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.RunAsync(sqlite));
-
-        // Assert
-        Assert.Empty(scenario.EventStore.Appended);
-    }
-
-    /// <summary>再開した待機が Engine でまだ終わっていなければ、適用済みと記録せず、待機も書き直さずに例外にする。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenResumedWaitStillPending_ThrowsBeforeAudit()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.Engine.OnResumeWaitNode = () =>
-            scenario.Engine.CheckpointToExport = scenario.CreateCheckpoint(waitNodeId: "node-1", nodeCount: 1);
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.RunAsync(sqlite));
-
-        // Assert
-        Assert.Empty(scenario.EventStore.Appended);
-        Assert.Equal(0, scenario.Waits.ReplaceWaitsCalls);
-    }
-
-    /// <summary>ほかの Worker がもっと進んだ断面を保存していたら、古い断面を保存しないだけでなく、適用済みとも記録せずに例外にする。</summary>
-    [Fact]
-    public async Task ResumeNodeAsync_WhenAnotherWorkerSavedFurther_ThrowsBeforeAudit()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = new RunningPersistScenario("resume");
-        scenario.StoreFurtherCheckpoint();
-        scenario.Checkpoints.LockOwnershipResult = false;
-        scenario.Engine.OnResumeWaitNode = () =>
-            scenario.Engine.CheckpointToExport = scenario.CreateCheckpoint(waitNodeId: "node-2", nodeCount: 1);
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.RunAsync(sqlite));
-
-        // Assert
-        Assert.Empty(scenario.EventStore.Appended);
-        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
     }
 
     /// <summary>合流の失敗は、反映済みのグラフを書き戻さず、まだ反映していない Checkpoint があるときだけ反映してから、Checkpoint を消す。</summary>
@@ -8870,51 +8042,24 @@ public sealed class ExecutionServiceTests
         Assert.Null(scenario.Engine.SnapshotToReturn);
     }
 
-    /// <summary>キュー済みの Start の投影の時点で実行が既に終端なら、状態・待機・Checkpoint のどれも書かない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenExecutionBecameTerminal_WritesNothing()
-    {
-        // Arrange
-        var executionId = Guid.Parse("abababab-bbbb-cccc-dddd-eeeeeeeeeeee");
-        var engine = new FakeExecutionEngine
-        {
-            GraphJsonToReturn = RunningPersistScenario.WaitingGraph,
-            CheckpointToExport = CreateCheckpointWithPendingWait(executionId.ToString())
-        };
-        var checkpointStore = new FakeExecutionCheckpointStore();
-        var executionRepo = new FakeExecutionRepository { RejectRunningUpdates = true };
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildQueuedStartService(sqlite, engine, executionId, executionRepo, checkpointStore);
-
-        // Act
-        await sut.ExecuteQueuedStartAsync(executionId, new StartExecutionRequest { DefinitionId = "def" }, forkBranch: null, CancellationToken.None);
-
-        // Assert
-        Assert.True(engine.StartCalled);
-        Assert.Empty(executionRepo.Updates);
-        Assert.Equal(0, checkpointStore.UpsertCalls + checkpointStore.GenerationUpsertCalls);
-    }
-
     /// <summary>Running を書いた後、Checkpoint を扱う前に Cancel で Engine が終端になっても、所有を持つ実行の Checkpoint を消さない。</summary>
     /// <remarks>Checkpoint のテーブルは所有の情報も持つ。Running のまま消えると、所有を失ったのと見分けられない。</remarks>
     /// <param name="path">Running を書く経路。</param>
     [Theory]
-    [InlineData("recover")]
-    [InlineData("resume")]
     [InlineData("join")]
     public async Task RunningPersist_WhenEngineCancelledBeforeCheckpointStep_KeepsOwnedCheckpoint(string path)
     {
         // Arrange
         using var sqlite = new SqliteTestDatabase();
         var scenario = new RunningPersistScenario(path);
-        scenario.Checkpoints.OnLockOwnership = () => scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;
+        scenario.Checkpoints.OnGenerationUpsert = () => scenario.Engine.SnapshotToReturn = scenario.CancelledSnapshot;
 
         // Act
         await scenario.RunAsync(sqlite);
 
         // Assert
         Assert.Equal(ExecutionProjectionStatuses.Running, scenario.Executions.Updates[0].Status);
-        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
+        Assert.Equal(1, scenario.Checkpoints.GenerationUpsertCalls);
         Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
     }
 
@@ -8929,14 +8074,15 @@ public sealed class ExecutionServiceTests
         private readonly string _path;
         private readonly Guid _executionId = Guid.NewGuid();
         private readonly ExecutionOwnershipTracker _ownership = new();
+        private readonly FakeEventDeliveryDedupRepository _eventDeliveryDedup = new();
 
         public RunningPersistScenario(string path)
         {
             _path = path;
             _ownership.Set(_executionId, "worker-1", 3, checkpointSeq: 0);
-            Engine = CreateRunningForkParentEngine(_executionId, path is "recover" or "join" ? GraphWithoutWaits : WaitingGraph);
+            Engine = CreateRunningForkParentEngine(_executionId, path is "join" ? GraphWithoutWaits : WaitingGraph);
             Engine.OnResumeWaitNode = () => Engine.GraphJsonToReturn = GraphWithoutWaits;
-            Engine.CheckpointToExport = path is "recover" or "resume" or "join"
+            Engine.CheckpointToExport = path is "resume" or "join"
                 ? null
                 : CreateCheckpointWithPendingWait(_executionId.ToString());
             Executions = new FakeExecutionRepository
@@ -8963,31 +8109,6 @@ public sealed class ExecutionServiceTests
         /// <summary>同じ Worker の別の work item が所有を取り直した状態にする。</summary>
         public void ReacquireOwnership() => _ownership.Set(_executionId, "worker-1", ReacquiredGeneration, checkpointSeq: 1);
 
-        /// <summary>再開したときに、待機を 1 つ持つ断面が保存済みで、Engine が降りている状態にする。</summary>
-        /// <param name="pendingWaitNodeId">保存済みの断面が持つ待機のノード ID。</param>
-        public void StoreCheckpointAndUnloadOnResume(string pendingWaitNodeId) =>
-            Engine.OnResumeWaitNode = () =>
-            {
-                Checkpoints.DocumentById = CreateDocument(
-                    checkpointSeq: 2,
-                    [new CheckpointPendingWait { NodeId = pendingWaitNodeId, NodeName = "next", AllowedEvents = ["go"] }]);
-                Engine.SnapshotToReturn = null;
-            };
-
-        /// <summary>ほかの Worker が、この Worker の断面より多くのノードを持つ断面を保存した状態にする。</summary>
-        public void StoreFurtherCheckpoint() =>
-            Checkpoints.DocumentById = new ExecutionCheckpointDocument
-            {
-                ExecutionId = _executionId,
-                CheckpointJson = JsonSerializer.Serialize(
-                    CreateCheckpoint(waitNodeId: "node-3", nodeCount: 3),
-                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
-                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
-                UpdatedAt = DateTime.UtcNow,
-                OwnerGeneration = 4,
-                CheckpointSeq = 3
-            };
-
         /// <summary>待機を 1 つ持ち、グラフのノード数を指定した断面を作る。</summary>
         public ExecutionRuntimeCheckpoint CreateCheckpoint(string waitNodeId, int nodeCount)
         {
@@ -8995,10 +8116,10 @@ public sealed class ExecutionServiceTests
             return new ExecutionRuntimeCheckpoint
             {
                 ExecutionId = baseline.ExecutionId,
+                CheckpointSeq = baseline.CheckpointSeq,
                 DefinitionName = baseline.DefinitionName,
                 ActiveStates = baseline.ActiveStates,
                 StateAttempts = baseline.StateAttempts,
-                StateOutputs = baseline.StateOutputs,
                 AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
                 AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
                 Context = baseline.Context,
@@ -9049,6 +8170,68 @@ public sealed class ExecutionServiceTests
                 CheckpointSeq = checkpointSeq
             };
 
+        /// <summary>再開を適用し、Engine が渡すステップの代わりに <see cref="StepsAfterResume"/> を順に保存する。</summary>
+        private async Task ResumeAndSaveStepsAsync(ExecutionService sut, CommandRequestContext context, CancellationToken ct)
+        {
+            try
+            {
+                await sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, ct);
+            }
+            finally
+            {
+                foreach (var step in StepsAfterResume)
+                    await sut.PersistCheckpointKeepLoadedAsync(step, CancellationToken.None);
+            }
+        }
+
+        /// <summary>node-1 の待機を閉じたステップの断面を作る。</summary>
+        /// <param name="checkpointSeq">保存の連番。</param>
+        /// <param name="fact">待機のノードの Fact。Cancel が閉じたときは Cancelled。</param>
+        /// <param name="isCompleted">実行も終端にするか。</param>
+        public ExecutionRuntimeCheckpoint CreateClosedStep(long checkpointSeq, string fact = "Completed", bool isCompleted = false)
+        {
+            var baseline = CreateMinimalCheckpoint(_executionId.ToString());
+            return new ExecutionRuntimeCheckpoint
+            {
+                ExecutionId = baseline.ExecutionId,
+                DefinitionName = baseline.DefinitionName,
+                CheckpointSeq = checkpointSeq,
+                IsCompleted = isCompleted,
+                ActiveStates = baseline.ActiveStates,
+                StateAttempts = baseline.StateAttempts,
+                AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
+                AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
+                Context = baseline.Context,
+                Graph = new CheckpointGraphData
+                {
+                    Nodes =
+                    [
+                        new CheckpointGraphNode
+                        {
+                            NodeId = "node-1",
+                            NodeName = "flow.wait",
+                            NodeType = "Wait",
+                            StartedAt = DateTime.UtcNow,
+                            CompletedAt = DateTime.UtcNow,
+                            Fact = fact
+                        }
+                    ],
+                    Edges = []
+                },
+                Join = baseline.Join,
+                PendingWaits = []
+            };
+        }
+
+        /// <summary>再開の後に保存するステップ（path が resume のときに使う）。</summary>
+        public List<ExecutionRuntimeCheckpoint> StepsAfterResume { get; } = [];
+
+        /// <summary>処理している work item の ID。変えなければ、もう一度流すと取り直しになる。</summary>
+        public Guid WorkItemId { get; } = Guid.NewGuid();
+
+        /// <summary><c>event.publish</c> で発行した実行。無ければ null。</summary>
+        public Guid? PublishingExecutionId { get; set; }
+
         /// <summary>この Worker が所有を手放した状態にする。</summary>
         public void ReleaseOwnership() => _ownership.Clear(_executionId);
 
@@ -9091,18 +8274,22 @@ public sealed class ExecutionServiceTests
                     Definitions = StubDefinitionRepositoryFactory.ForDefinition(Guid.NewGuid(), TestTenantIds.T1TenantId, "def"),
                     Dedup = new FakeCommandDedupRepository(),
                     EventStore = EventStore,
-                    EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
+                    EventDeliveryDedup = _eventDeliveryDedup,
                     ForkChildCoordinator = _path == "join" ? JoinCoordinator : null,
                     WaitRepo = Waits,
                     CheckpointStore = Checkpoints,
                     OwnershipTracker = _ownership,
                 });
-            var context = new CommandRequestContext("WORKER", "/internal");
+            var context = new CommandRequestContext(
+                "WORKER",
+                "/internal",
+                AuditOrigin: AuditOrigin.System,
+                PublishingExecutionId: PublishingExecutionId,
+                WorkItemId: WorkItemId);
 
             await (_path switch
             {
-                "recover" => sut.RecoverExecutionAsync(_executionId, context, CancellationToken.None),
-                "resume" => sut.ResumeNodeAsync("X", "node-1", "Approve", idempotencyKey: null, context, ct),
+                "resume" => ResumeAndSaveStepsAsync(sut, context, ct),
                 "join" => ResumeChildCompletedAsync(sut, _executionId),
                 "persist" => sut.PersistCheckpointAndUnloadAsync(_executionId, "node-1", CancellationToken.None),
                 "await" => sut.AwaitLocalExecutionLoadAsync(_executionId, Timeout.InfiniteTimeSpan, CancellationToken.None),
@@ -9110,34 +8297,6 @@ public sealed class ExecutionServiceTests
                 _ => throw new InvalidOperationException($"Unknown path: {_path}")
             });
         }
-    }
-
-    /// <summary>キュー済みの Start の投影で所有を失っていたら、実行の状態を書いた後、Checkpoint の保存より前にトランザクションの中で例外を投げ、Engine から降ろす。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenOwnershipLost_ThrowsInsideTransactionAndUnloads()
-    {
-        // Arrange
-        var executionId = Guid.Parse("abababab-bbbb-cccc-dddd-eeeeeeeeeeee");
-        var engine = new FakeExecutionEngine();
-        var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(executionId, "worker-1", 3, checkpointSeq: 0);
-        var checkpointStore = new FakeExecutionCheckpointStore { LockOwnershipResult = false };
-        var executionRepo = new FakeExecutionRepository();
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildQueuedStartService(sqlite, engine, executionId, executionRepo, checkpointStore, ownership);
-        using var inputDoc = JsonDocument.Parse("{}");
-        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
-            sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None));
-
-        // Assert
-        // 実行の状態は書いた後に所有を確かめる（ロックの順序を投影の更新とそろえる）。実際の DB では例外でロールバックされる（テストの実行器はロールバックしない）。
-        Assert.Equal(1, checkpointStore.LockOwnershipCalls);
-        Assert.Single(executionRepo.Updates);
-        Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
-        Assert.Equal(1, engine.UnloadCalls);
     }
 
     /// <summary>Fork の枝の Queued Start では、親の開始 input を枝の開始指定として Engine へ渡す。</summary>
@@ -9340,22 +8499,15 @@ public sealed class ExecutionServiceTests
         var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
 
         // Act
-        var response = await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
+        await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
 
         // Assert
         Assert.False(engine.StartCalled);
-        Assert.Equal(executionId, response.ResourceId);
-        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
-        Assert.True(response.CancelRequested);
     }
 
     /// <summary>最初の待機より前で途中になったノードを持つ実行グラフ（Start は完了、Task は未完了）。</summary>
-    private const string InterruptedBeforeFirstWaitGraphJson =
+    private const string StoppedInActionGraphJson =
         """{"nodes":[{"nodeId":"n1","nodeName":"flow.start","nodeType":"Start","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:01Z","fact":"Completed"},{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:01Z","completedAt":null,"fact":null}],"edges":[]}""";
-
-    /// <summary>待機から再開した後で途中になったノードを持つ実行グラフ（Wait は完了、Task は未完了）。</summary>
-    private const string ResumedAfterWaitGraphJson =
-        """{"nodes":[{"nodeId":"n1","nodeName":"flow.wait","nodeType":"Wait","startedAt":"2026-12-09T00:00:00Z","completedAt":"2026-12-09T00:00:05Z","fact":"Completed"},{"nodeId":"n2","nodeName":"flow.work","nodeType":"Task","startedAt":"2026-12-09T00:00:05Z","completedAt":null,"fact":null}],"edges":[]}""";
 
     /// <summary>開始前の実行の Cancel を通すための <see cref="ExecutionService"/> と記録用の偽物。</summary>
     private sealed record UnstartedCancelScenario(
@@ -9421,7 +8573,6 @@ public sealed class ExecutionServiceTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -9477,39 +8628,47 @@ public sealed class ExecutionServiceTests
         scenario.Sut.CancelAsync(
             idOrUuid: "X",
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
-    /// <summary>取り直した開始の work item の判定を通すための <see cref="ExecutionService"/> と記録用の偽物。</summary>
-    private sealed record InterruptedQueuedStartScenario(
+    /// <summary>止まった実行を取り直す場面の <see cref="ExecutionService"/> と記録用の偽物。</summary>
+    private sealed record StoppedExecutionScenario(
         ExecutionService Sut,
         FakeExecutionEngine Engine,
         FakeExecutionRepository Executions,
         FakeExecutionCheckpointStore Checkpoints,
         FakeForkChildCoordinator Coordinator,
         Guid ExecutionId,
-        StartExecutionRequest Request);
+        StartExecutionRequest Request)
+    {
+        /// <summary>開始の work item を Worker として適用する。</summary>
+        public Task StartAsync() =>
+            Sut.ExecuteQueuedStartAsync(ExecutionId, Request, forkBranch: null, CancellationToken.None);
+    }
 
     /// <summary>Running の実行と指定の実行グラフで、開始の work item を取り直す場面を組み立てる。</summary>
     /// <param name="sqlite">テスト用 DB。</param>
     /// <param name="graphJson">保存済みの実行グラフ JSON。</param>
     /// <param name="engine">Engine（同じプロセスに載っている場面では snapshot を返すもの）。</param>
     /// <param name="checkpoint">保存済みの runtime checkpoint。無ければ null。</param>
-    private static InterruptedQueuedStartScenario BuildInterruptedQueuedStartScenario(
+    /// <param name="isOwned">この Worker が実行の所有を持つか。</param>
+    /// <param name="cancelRequested">Cancel を受け付け済みか。</param>
+    private static StoppedExecutionScenario BuildStoppedExecution(
         SqliteTestDatabase sqlite,
         string graphJson,
         FakeExecutionEngine? engine = null,
         ExecutionCheckpointDocument? checkpoint = null,
-        bool isOwned = false)
+        bool isOwned = true,
+        bool cancelRequested = false)
     {
         var defUuid = Guid.Parse("16161616-1616-1616-1616-161616161616");
-        var versionId = Guid.Parse("17171717-1717-1717-1717-171717171717");
         var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
         var ownership = new ExecutionOwnershipTracker();
         if (isOwned)
             ownership.Set(executionId, "worker-1", 1, checkpointSeq: 0);
 
         var now = DateTime.UtcNow;
+        var definition = StubDefinitionRepositoryFactory.ForDefinition(defUuid, TestTenantIds.T1TenantId, "def").LatestDetail!;
         var fakeEngine = engine ?? new FakeExecutionEngine();
         var executionRepo = new FakeExecutionRepository
         {
@@ -9518,10 +8677,11 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defUuid,
-                DefinitionVersionId = versionId,
+                DefinitionVersionId = definition.Version.DefinitionVersionId,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = now,
-                UpdatedAt = now
+                UpdatedAt = now,
+                CancelRequested = cancelRequested
             },
             SnapshotByExecutionId = new ExecutionGraphSnapshotRow
             {
@@ -9542,7 +8702,7 @@ public sealed class ExecutionServiceTests
                 IdGenerator = new FixedIdGenerator(executionId),
                 DedupService = new FakeCommandDedupService(null),
                 Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defUuid, TestTenantIds.T1TenantId, "def"),
+                Definitions = new StubDefinitionRepository { LatestDetail = definition, VersionById = definition.Version },
                 Dedup = new FakeCommandDedupRepository(),
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
@@ -9553,615 +8713,7 @@ public sealed class ExecutionServiceTests
 
         using var inputDoc = JsonDocument.Parse("{}");
         var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement.Clone() };
-        return new InterruptedQueuedStartScenario(sut, fakeEngine, executionRepo, checkpointStore, coordinator, executionId, request);
-    }
-
-    /// <summary>
-    /// 最初の待機より前で途中になった実行（非空 graph・checkpoint 無し・未載荷・完了済みの待機無し）は、開始をやり直さずに Failed にし、
-    /// 途中だったノードに execution.interrupted を残して checkpoint を消す。
-    /// </summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenInterruptedBeforeFirstWait_MarksFailedWithoutStartingEngine()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.False(scenario.Engine.StartCalled);
-        Assert.Equal(ExecutionContractStatuses.Failed, response.Status);
-        var update = Assert.Single(scenario.Executions.Updates);
-        Assert.Equal(ExecutionProjectionStatuses.Failed, update.Status);
-        var node = JsonNode.Parse(update.GraphJson)!["nodes"]![1]!;
-        Assert.Equal("Failed", node["fact"]!.GetValue<string>());
-        Assert.Equal(NodeFailureCodes.ExecutionInterrupted, node["failure"]!["code"]!.GetValue<string>());
-        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
-    }
-
-    /// <summary>中断で Failed にした実行は、分岐の子なら同じトランザクションで親へ Failed を知らせる。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenInterruptedBeforeFirstWait_NotifiesParentInTransaction()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
-
-        // Act
-        await scenario.Sut.ExecuteQueuedStartAsync(scenario.ExecutionId, scenario.Request, forkBranch: null, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(
-            [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
-            scenario.Coordinator.NotifiedChildStatuses);
-    }
-
-    /// <summary>中断で Failed にした実行は、Fork を展開済みの親なら、同じトランザクションで走っている子へ Cancel を積む。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenInterruptedBeforeFirstWait_CascadesCancelToChildrenInTransaction()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
-
-        // Act
-        await scenario.Sut.ExecuteQueuedStartAsync(scenario.ExecutionId, scenario.Request, forkBranch: null, CancellationToken.None);
-
-        // Assert
-        Assert.Equal([scenario.ExecutionId], scenario.Coordinator.InTransactionCascadeCancelParentIds);
-        Assert.Empty(scenario.Coordinator.CascadeCancelParentIds);
-    }
-
-    /// <summary>中断で Failed にした後にもう一度取り直しても、終端なので何も書かない（冪等）。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenCalledAgainAfterInterrupted_DoesNotWriteAgain()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
-        await scenario.Sut.ExecuteQueuedStartAsync(scenario.ExecutionId, scenario.Request, forkBranch: null, CancellationToken.None);
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.Single(scenario.Executions.Updates);
-        Assert.Single(scenario.Coordinator.NotifiedChildStatuses);
-        Assert.Equal(ExecutionContractStatuses.Failed, response.Status);
-    }
-
-    /// <summary>判定のあとにトランザクションの外で Cancel を受け付けた実行は、Failed にせず、Cancel の受け付けを消さない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenCancelAcceptedAfterJudgement_DoesNotMarkFailed()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
-        scenario.Executions.BeforeLock = row => row.CancelRequested = true;
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.False(scenario.Engine.StartCalled);
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-        Assert.True(response.CancelRequested);
-        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
-    }
-
-    /// <summary>判定のあと、ロックを取るまでに正当な checkpoint が書かれた実行は、ロックの後の読み直しで Failed にしない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenCheckpointWrittenBeforeLock_DoesNotMarkFailed()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson);
-        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
-            CreateMinimalCheckpoint(scenario.ExecutionId.ToString("D")),
-            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        scenario.Executions.BeforeLock = _ => scenario.Checkpoints.DocumentById = new ExecutionCheckpointDocument
-        {
-            ExecutionId = scenario.ExecutionId,
-            CheckpointJson = checkpointJson,
-            SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
-            UpdatedAt = DateTime.UtcNow
-        };
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-        Assert.Empty(scenario.Coordinator.InTransactionCascadeCancelParentIds);
-        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
-    }
-
-    /// <summary>開始できなかった子が試行の上限に達したときも、同じトランザクションで親へ Failed を知らせる。</summary>
-    [Fact]
-    public async Task MarkUnclassifiedAttemptLimitAsync_WhenUnloadedForkChild_NotifiesParentInTransaction()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
-
-        // Act
-        await scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(
-            [(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)],
-            scenario.Coordinator.NotifiedChildStatuses);
-    }
-
-    /// <summary>所有を失った Worker の恒久失敗は、checkpoint の削除と親・子への通知の前に例外になる（トランザクションごと戻る）。</summary>
-    [Fact]
-    public async Task MarkUnstartedPermanentFailureAsync_WhenOwnershipLost_ThrowsBeforeCheckpointDelete()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
-        scenario.Checkpoints.LockOwnershipResult = false;
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
-            scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None));
-
-        // Assert
-        AssertFailedNotCommittedAfterOwnershipLost(scenario);
-    }
-
-    /// <summary>所有を失った Worker の試行上限の失敗は、checkpoint の削除と親・子への通知の前に例外になる。</summary>
-    [Fact]
-    public async Task MarkUnclassifiedAttemptLimitAsync_WhenOwnershipLost_ThrowsBeforeCheckpointDelete()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
-        scenario.Checkpoints.LockOwnershipResult = false;
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
-            scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
-
-        // Assert
-        AssertFailedNotCommittedAfterOwnershipLost(scenario);
-    }
-
-    /// <summary>所有を失った Worker は、載荷済みの実行にも restartLost を付けない（ほかの Worker が進めている実行にフラグを立てない）。</summary>
-    [Fact]
-    public async Task MarkUnclassifiedAttemptLimitAsync_WhenHydratedButOwnershipLost_DoesNotMarkRestartLost()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, isOwned: true);
-        scenario.Checkpoints.LockOwnershipResult = false;
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() =>
-            scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
-
-        // Assert
-        Assert.Equal(0, scenario.Executions.MarkRestartLostCalls);
-    }
-
-    /// <summary>失敗を記録する直前に実行が終端になっていたら、終端を Failed で上書きしない。</summary>
-    /// <param name="permanent">恒久の失敗なら true。試行の上限なら false。</param>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task MarkFailure_WhenTerminalBeforeLock_DoesNotOverwrite(bool permanent)
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
-        scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Cancelled;
-
-        // Act
-        await (permanent
-            ? scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None)
-            : scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
-
-        // Assert
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-    }
-
-    /// <summary>所有を失った Worker が中断した実行を取り直しても、checkpoint の削除と親・子への通知の前に例外になる。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenInterruptedButOwnershipLost_ThrowsBeforeCheckpointDelete()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, isOwned: true);
-        scenario.Checkpoints.LockOwnershipResult = false;
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None));
-
-        // Assert
-        AssertFailedNotCommittedAfterOwnershipLost(scenario);
-    }
-
-    /// <summary>所有を持ったままの恒久失敗は、所有を確かめてから Failed にし、親へ知らせる。</summary>
-    [Fact]
-    public async Task MarkUnstartedPermanentFailureAsync_WhenOwnershipHeld_MarksFailedAndNotifiesParent()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""", isOwned: true);
-
-        // Act
-        await scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
-        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
-        Assert.Equal(ExecutionProjectionStatuses.Failed, Assert.Single(scenario.Executions.Updates).Status);
-        Assert.Single(scenario.Coordinator.NotifiedChildStatuses);
-    }
-
-    /// <summary>
-    /// 所有の確認が、checkpoint の削除と親・子への通知より前で止めたことを確かめる。
-    /// フェイクはロールバックしないので、所有の確認より前の実行の状態の書き込みは見ない。
-    /// </summary>
-    private static void AssertFailedNotCommittedAfterOwnershipLost(InterruptedQueuedStartScenario scenario)
-    {
-        Assert.Equal(1, scenario.Checkpoints.LockOwnershipCalls);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-        Assert.Empty(scenario.Coordinator.NotifiedChildStatuses);
-        Assert.Empty(scenario.Coordinator.InTransactionCascadeCancelParentIds);
-    }
-
-    /// <summary>
-    /// 完了済みの待機のノードがある実行は、checkpoint が無くても Failed にしない
-    /// （HTTP のノード再開の後を Service API が動かしている途中かもしれない）。
-    /// </summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenGraphHasCompletedWaitNode_DoesNotMarkFailed()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, ResumedAfterWaitGraphJson);
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.False(scenario.Engine.StartCalled);
-        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-        Assert.Empty(scenario.Coordinator.NotifiedChildStatuses);
-    }
-
-    /// <summary>非空 graph でも正当な checkpoint がある実行（待機に達した後）は Failed にしない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenGraphIsNonEmptyAndCheckpointIsValid_DoesNotMarkFailed()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var executionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
-        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
-            CreateMinimalCheckpoint(executionId.ToString("D")),
-            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        var scenario = BuildInterruptedQueuedStartScenario(
-            sqlite,
-            InterruptedBeforeFirstWaitGraphJson,
-            checkpoint: new ExecutionCheckpointDocument
-            {
-                ExecutionId = executionId,
-                CheckpointJson = checkpointJson,
-                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
-                UpdatedAt = DateTime.UtcNow
-            });
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.False(scenario.Engine.StartCalled);
-        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-    }
-
-    /// <summary>非空 graph でも同じプロセスの Engine に載っている実行は Failed にしない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenGraphIsNonEmptyAndEngineHydrated_DoesNotMarkFailed()
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = "18181818-1818-1818-1818-181818181818",
-                WorkflowName = "def",
-                ActiveStates = ["flow.work"],
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            }
-        };
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, InterruptedBeforeFirstWaitGraphJson, engine);
-
-        // Act
-        var response = await scenario.Sut.ExecuteQueuedStartAsync(
-            scenario.ExecutionId,
-            scenario.Request,
-            forkBranch: null,
-            CancellationToken.None);
-
-        // Assert
-        Assert.False(scenario.Engine.StartCalled);
-        Assert.Equal(ExecutionContractStatuses.Active, response.Status);
-        Assert.Empty(scenario.Executions.Updates);
-    }
-
-    /// <summary>空グラフの queued Start は engine.Start する。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenGraphIsEmpty_StartsEngine()
-    {
-        // Arrange
-        var defUuid = Guid.Parse("19191919-1919-1919-1919-191919191919");
-        var versionId = Guid.Parse("1a1a1a1a-1a1a-1a1a-1a1a-1a1a1a1a1a1a");
-        var executionId = Guid.Parse("1b1b1b1b-1b1b-1b1b-1b1b-1b1b1b1b1b1b");
-        var now = DateTime.UtcNow;
-        var engine = new FakeExecutionEngine();
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defUuid,
-                DefinitionVersionId = versionId,
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = now,
-                UpdatedAt = now
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = """{"nodes":[],"edges":[]}""",
-                UpdatedAt = now
-            }
-        };
-        var definitionsRepo = new StubDefinitionRepository
-        {
-            LatestDetail = new DefinitionDetail
-            {
-                Definition = new DefinitionRow
-                {
-                    DefinitionId = defUuid,
-                    TenantId = TestTenantIds.T1TenantId,
-                    ProjectId = Guid.NewGuid(),
-                    Slug = "def",
-                    Name = "def",
-                    LatestVersion = 1,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                },
-                Version = new DefinitionVersionRow
-                {
-                    DefinitionVersionId = versionId,
-                    DefinitionId = defUuid,
-                    Version = 1,
-                    SourceYaml = "yaml",
-                    CompiledJson = "{}",
-                    CreatedAt = now
-                }
-            },
-            VersionById = new DefinitionVersionRow
-            {
-                DefinitionVersionId = versionId,
-                DefinitionId = defUuid,
-                Version = 1,
-                SourceYaml = "yaml",
-                CompiledJson = "{}",
-                CreatedAt = now
-            }
-        };
-
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService { AllocateResultWorkflow = "WF-QS-E", GetDisplayIdResult = "def-disp" },
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = definitionsRepo,
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-            });
-
-        using var inputDoc = JsonDocument.Parse("{}");
-        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
-
-        // Act
-        var response = await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
-
-        // Assert
-        Assert.True(engine.StartCalled);
-        Assert.Equal(executionId, response.ResourceId);
-    }
-
-    /// <summary>正当な runtime checkpoint がある queued Start は engine.Start しない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenValidCheckpointExists_DoesNotStartEngine()
-    {
-        // Arrange
-        var defUuid = Guid.Parse("1c1c1c1c-1c1c-1c1c-1c1c-1c1c1c1c1c1c");
-        var versionId = Guid.Parse("1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d");
-        var executionId = Guid.Parse("1e1e1e1e-1e1e-1e1e-1e1e-1e1e1e1e1e1e");
-        var now = DateTime.UtcNow;
-        var engine = new FakeExecutionEngine();
-        var checkpoint = CreateMinimalCheckpoint(executionId.ToString("D"));
-        var checkpointJson = System.Text.Json.JsonSerializer.Serialize(
-            checkpoint,
-            new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defUuid,
-                DefinitionVersionId = versionId,
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = now,
-                UpdatedAt = now
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = """{"nodes":[],"edges":[]}""",
-                UpdatedAt = now
-            }
-        };
-
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService { AllocateResultWorkflow = "WF-QS-CP", GetDisplayIdResult = "def-disp" },
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defUuid, TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = new FakeExecutionCheckpointStore
-                {
-                    DocumentById = new ExecutionCheckpointDocument
-                    {
-                        ExecutionId = executionId,
-                        CheckpointJson = checkpointJson,
-                        SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
-                        UpdatedAt = now
-                    }
-                }
-            });
-
-        using var inputDoc = JsonDocument.Parse("{}");
-        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
-
-        // Act
-        var response = await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
-
-        // Assert
-        Assert.False(engine.StartCalled);
-        Assert.Equal(executionId, response.ResourceId);
-    }
-
-    /// <summary>同一プロセスに Engine 載荷済みの queued Start は engine.Start しない。</summary>
-    [Fact]
-    public async Task ExecuteQueuedStartAsync_WhenEngineAlreadyHydrated_DoesNotStartEngine()
-    {
-        // Arrange
-        var defUuid = Guid.Parse("1f1f1f1f-1f1f-1f1f-1f1f-1f1f1f1f1f1f");
-        var versionId = Guid.Parse("20202020-2020-2020-2020-202020202020");
-        var executionId = Guid.Parse("21212121-2121-2121-2121-212121212121");
-        var now = DateTime.UtcNow;
-        var engine = new FakeExecutionEngine
-        {
-            SnapshotToReturn = new ExecutionSnapshot
-            {
-                ExecutionId = executionId.ToString(),
-                WorkflowName = "def",
-                ActiveStates = ["Initial"],
-                IsCompleted = false,
-                IsCancelled = false,
-                IsFailed = false
-            }
-        };
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = defUuid,
-                DefinitionVersionId = versionId,
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = now,
-                UpdatedAt = now
-            },
-            SnapshotByExecutionId = new ExecutionGraphSnapshotRow
-            {
-                ExecutionId = executionId,
-                GraphJson = """{"nodes":[],"edges":[]}""",
-                UpdatedAt = now
-            }
-        };
-
-        using var sqlite = new SqliteTestDatabase();
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = engine,
-                DisplayIds = new FakeDisplayIdService { AllocateResultWorkflow = "WF-QS-EN", GetDisplayIdResult = "def-disp" },
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(defUuid, TestTenantIds.T1TenantId, "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-            });
-
-        using var inputDoc = JsonDocument.Parse("{}");
-        var request = new StartExecutionRequest { DefinitionId = "def-q", Input = inputDoc.RootElement };
-
-        // Act
-        var response = await sut.ExecuteQueuedStartAsync(executionId, request, forkBranch: null, CancellationToken.None);
-
-        // Assert
-        Assert.False(engine.StartCalled);
-        Assert.Equal(executionId, response.ResourceId);
+        return new StoppedExecutionScenario(sut, fakeEngine, executionRepo, checkpointStore, coordinator, executionId, request);
     }
 
     /// <summary>正当な runtime checkpoint がある Cancel は未 Start に落とさず hydrate する。</summary>
@@ -10202,6 +8754,7 @@ public sealed class ExecutionServiceTests
             {
                 ExecutionId = executionId,
                 CheckpointJson = checkpointJson,
+                CheckpointSeq = 1,
                 SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
                 UpdatedAt = DateTime.UtcNow
             }
@@ -10264,7 +8817,7 @@ public sealed class ExecutionServiceTests
         await sut.CancelAsync(
             idOrUuid: "X",
             idempotencyKey: null,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
@@ -10312,12 +8865,446 @@ public sealed class ExecutionServiceTests
         // Act
         await sut.RecoverExecutionAsync(
             executionId,
-            new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
             CancellationToken.None);
 
         // Assert
         Assert.Equal(0, engine.RestoreCalls);
         Assert.Equal(0, engine.UnloadCalls);
+    }
+
+    /// <summary>止まった実行の保存済みの Checkpoint を作る。Task のノードが途中で残っている。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="restoreCount">保存済みの復元の連続回数。</param>
+    /// <param name="checkpointJson">中身を差し替えるときの JSON。</param>
+    /// <param name="schemaVersion">形式の版。省略時は現行。</param>
+    private static ExecutionCheckpointDocument StoppedInActionCheckpoint(
+        Guid executionId,
+        int restoreCount = 0,
+        string? checkpointJson = null,
+        int schemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion) =>
+        new()
+        {
+            ExecutionId = executionId,
+            CheckpointJson = checkpointJson ?? JsonSerializer.Serialize(
+                CreateDispatchedCheckpoint(executionId.ToString("D")),
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            CheckpointSeq = 2,
+            SchemaVersion = schemaVersion,
+            UpdatedAt = DateTime.UtcNow,
+            OwnerGeneration = 1,
+            RestoreCount = restoreCount
+        };
+
+    internal static ExecutionRuntimeCheckpoint CreateDispatchedCheckpoint(string executionId, bool isCompleted = false)
+    {
+        var baseline = CreateMinimalCheckpoint(executionId);
+        return new ExecutionRuntimeCheckpoint
+        {
+            ExecutionId = baseline.ExecutionId,
+            CheckpointSeq = 2,
+            DefinitionName = baseline.DefinitionName,
+            ActiveStates = baseline.ActiveStates,
+            StateAttempts = baseline.StateAttempts,
+            AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
+            AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
+            Context = baseline.Context,
+            Graph = new CheckpointGraphData
+            {
+                Nodes =
+                [
+                    new CheckpointGraphNode
+                    {
+                        NodeId = "saved-1",
+                        NodeName = "flow.work",
+                        NodeType = "Task",
+                        StartedAt = DateTime.UtcNow,
+                        CompletedAt = isCompleted ? DateTime.UtcNow : null
+                    }
+                ],
+                Edges = []
+            },
+            Join = baseline.Join,
+            PendingWaits = []
+        };
+    }
+
+    private static readonly Guid StoppedExecutionId = Guid.Parse("18181818-1818-1818-1818-181818181818");
+
+    /// <summary>保存済みのステップがある開始の work item は、最初からやり直さずに復元して続ける。実行の状態は書かない（ステップの保存が書く）。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenStepSaved_RestoresInsteadOfStarting()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId));
+
+        // Act
+        await scenario.StartAsync();
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(["Restore", "Run"], scenario.Engine.RuntimeCallOrder);
+        Assert.Equal(1, scenario.Checkpoints.CountRestoreCalls);
+        Assert.Empty(scenario.Executions.Updates);
+    }
+
+    /// <summary>保存済みのステップが無ければ、投影のグラフにノードがあっても、開始の入力から始める（投影では判断しない）。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenNoStepSaved_StartsRegardlessOfGraph()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: new ExecutionCheckpointDocument
+            {
+                ExecutionId = StoppedExecutionId,
+                CheckpointJson = "{}",
+                SchemaVersion = 1,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+        // Act
+        await scenario.StartAsync();
+
+        // Assert
+        Assert.True(scenario.Engine.StartCalled);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
+        Assert.Empty(scenario.Executions.Updates);
+    }
+
+    /// <summary>同じプロセスの Engine に載っている実行は、もう一度始めない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenEngineAlreadyLoaded_DoesNothing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var engine = CreateRunningForkParentEngine(StoppedExecutionId, """{"nodes":[],"edges":[]}""");
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson, engine);
+
+        // Act
+        await scenario.StartAsync();
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
+    }
+
+    /// <summary>読めない Checkpoint は恒久の失敗、形式の版が新しい Checkpoint は別の例外にし、どちらも最初からやり直さず、復元の回数にも数えない。</summary>
+    /// <param name="isNewer">形式の版が新しいなら true。壊れているなら false。</param>
+    /// <param name="expected">投げる例外の型。</param>
+    [Theory]
+    [InlineData(false, typeof(CheckpointInvalidException))]
+    [InlineData(true, typeof(CheckpointVersionNewerException))]
+    public async Task ExecuteQueuedStartAsync_WhenCheckpointCannotBeRead_ThrowsWithoutStarting(bool isNewer, Type expected)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var checkpoint = isNewer
+            ? StoppedInActionCheckpoint(StoppedExecutionId, schemaVersion: ExecutionRuntimeCheckpoint.CurrentSchemaVersion + 1)
+            : StoppedInActionCheckpoint(StoppedExecutionId, checkpointJson: "{broken");
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson, checkpoint: checkpoint);
+
+        // Act
+        await Assert.ThrowsAsync(expected, scenario.StartAsync);
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
+        Assert.Equal(0, scenario.Checkpoints.CountRestoreCalls);
+    }
+
+    /// <summary>進まない復元は上限の回数まで載せ、達していれば載せずに例外にする。</summary>
+    /// <param name="restoreCount">保存済みの連続回数（上限は 3）。</param>
+    /// <param name="expectedRestores">Engine に載せる回数。</param>
+    [Theory]
+    [InlineData(MaxConsecutiveRestores - 1, 1)]
+    [InlineData(MaxConsecutiveRestores, 0)]
+    public async Task ExecuteQueuedStartAsync_StopsRestoringAtLimit(int restoreCount, int expectedRestores)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId, restoreCount));
+
+        // Act
+        var exception = await Record.ExceptionAsync(scenario.StartAsync);
+
+        // Assert
+        Assert.Equal(expectedRestores == 0, exception is ExecutionRestoreLimitExceededException);
+        Assert.Equal(expectedRestores, scenario.Engine.RestoreCalls);
+    }
+
+    /// <summary>発行済みの Action が無い断面（待機か合流待ちだけ）は、上限に達していても数えずに載せ、進んだら回数を 0 に戻せるようにする。</summary>
+    /// <param name="waitsForJoin">合流待ちだけの断面なら true。待機の断面なら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteQueuedStartAsync_WhenParkedAtRestoreLimit_RestoresWithoutCounting(bool waitsForJoin)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(
+                StoppedExecutionId,
+                MaxConsecutiveRestores,
+                CreateParkedCheckpointJson(StoppedExecutionId, waitsForJoin)));
+
+        // Act
+        await scenario.StartAsync();
+        await scenario.Sut.PersistCheckpointKeepLoadedAsync(
+            CreateDispatchedCheckpoint(StoppedExecutionId.ToString("D"), isCompleted: true),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, scenario.Engine.RestoreCalls);
+        Assert.Equal(0, scenario.Checkpoints.CountRestoreCalls);
+        Assert.True(Assert.Single(scenario.Checkpoints.StepSaves).Checkpoint.ResetsRestoreCount);
+    }
+
+    private static string CreateParkedCheckpointJson(Guid executionId, bool waitsForJoin)
+    {
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var json = JsonSerializer.SerializeToNode(CreateMinimalCheckpoint(executionId.ToString("D")), options)!.AsObject();
+        json["phase"] = JsonSerializer.SerializeToNode(ExecutionPhase.Parked, options);
+        json["pendingWaits"] = JsonSerializer.SerializeToNode<IReadOnlyList<CheckpointPendingWait>>(
+            waitsForJoin ? [] : [new CheckpointPendingWait { NodeId = "wait-1", NodeName = "flow.wait", AllowedEvents = ["go"] }],
+            options);
+        json["pendingForks"] = JsonSerializer.SerializeToNode<IReadOnlyList<CheckpointPendingFork>>(
+            waitsForJoin ? [new CheckpointPendingFork { NodeId = "fork-1", Branches = [] }] : [],
+            options);
+        return json.ToJsonString();
+    }
+
+    /// <summary>復元を数えるときに所有を失っていたら、Engine に載せない。</summary>
+    [Fact]
+    public async Task ExecuteQueuedStartAsync_WhenOwnershipLostWhileCounting_DoesNotRestore()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId));
+        scenario.Checkpoints.CountRestoreResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(scenario.StartAsync);
+
+        // Assert
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
+    }
+
+    /// <summary>Cancel を受け付け済みなら、上限に達していても、数えずに載せて取り消す。</summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenCancelRequestedAtRestoreLimit_CancelsWithoutCounting()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId, MaxConsecutiveRestores),
+            cancelRequested: true);
+
+        // Act
+        await scenario.Sut.RecoverExecutionAsync(scenario.ExecutionId, WorkerContext(), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["Restore", "Cancel", "Run"], scenario.Engine.RuntimeCallOrder);
+        Assert.Equal(0, scenario.Checkpoints.CountRestoreCalls);
+    }
+
+    /// <summary>保存済みのステップが無い実行の回復は、何もしない（開始の work item が始める）。</summary>
+    [Fact]
+    public async Task RecoverExecutionAsync_WhenNoStepSaved_DoesNothing()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson);
+
+        // Act
+        await scenario.Sut.RecoverExecutionAsync(scenario.ExecutionId, WorkerContext(), CancellationToken.None);
+
+        // Assert
+        Assert.False(scenario.Engine.StartCalled);
+        Assert.Equal(0, scenario.Engine.RestoreCalls);
+    }
+
+    /// <summary>復元した後に新しく完了したノードを含む断面を保存するときだけ、復元の連続回数を 0 に戻す。</summary>
+    /// <param name="completesNode">途中だったノードが完了した断面か。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PersistCheckpointKeepLoadedAsync_AfterRestore_ResetsRestoreCountOnlyOnProgress(bool completesNode)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId));
+        await scenario.StartAsync();
+        var step = CreateDispatchedCheckpoint(StoppedExecutionId.ToString("D"), completesNode);
+
+        // Act
+        await scenario.Sut.PersistCheckpointKeepLoadedAsync(step, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(completesNode, Assert.Single(scenario.Checkpoints.StepSaves).Checkpoint.ResetsRestoreCount);
+    }
+
+    private static CommandRequestContext WorkerContext() =>
+        new("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid());
+
+    /// <summary>続けられない実行は、最後に保存したグラフの途中のノードに失敗理由を付けて Failed にし、同じトランザクションで親と子へ知らせ、Engine を降ろす。</summary>
+    [Fact]
+    public async Task EndUnrecoverableAsync_WhenCheckpointReadable_FailsOpenNodeOfSavedGraph()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId));
+
+        // Act
+        var ended = await scenario.Sut.EndUnrecoverableAsync(
+            scenario.ExecutionId,
+            NodeFailureCodes.ExecutionRestoreLimitExceeded,
+            CancellationToken.None);
+
+        // Assert
+        Assert.True(ended);
+        var update = Assert.Single(scenario.Executions.Updates);
+        Assert.Equal(ExecutionProjectionStatuses.Failed, update.Status);
+        var node = Assert.Single(JsonNode.Parse(update.GraphJson)!["nodes"]!.AsArray())!;
+        Assert.Equal("saved-1", node["nodeId"]!.GetValue<string>());
+        Assert.Equal(NodeFailureCodes.ExecutionRestoreLimitExceeded, node["failure"]!["code"]!.GetValue<string>());
+        Assert.Equal(1, scenario.Checkpoints.DeleteCalls);
+        Assert.Equal([(scenario.ExecutionId, ExecutionProjectionStatuses.Failed)], scenario.Coordinator.NotifiedChildStatuses);
+        Assert.Equal([scenario.ExecutionId], scenario.Coordinator.InTransactionCascadeCancelParentIds);
+        Assert.Equal(1, scenario.Engine.UnloadCalls);
+    }
+
+    /// <summary>Checkpoint を読めなければ、投影のグラフの途中のノードに失敗理由を付ける。</summary>
+    [Fact]
+    public async Task EndUnrecoverableAsync_WhenCheckpointUnreadable_FailsOpenNodeOfProjectedGraph()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(
+            sqlite,
+            StoppedInActionGraphJson,
+            checkpoint: StoppedInActionCheckpoint(StoppedExecutionId, checkpointJson: "{broken"));
+
+        // Act
+        await scenario.Sut.EndUnrecoverableAsync(
+            scenario.ExecutionId,
+            NodeFailureCodes.ExecutionRestoreFailed,
+            CancellationToken.None);
+
+        // Assert
+        var node = JsonNode.Parse(Assert.Single(scenario.Executions.Updates).GraphJson)!["nodes"]![1]!;
+        Assert.Equal("n2", node["nodeId"]!.GetValue<string>());
+        Assert.Equal(NodeFailureCodes.ExecutionRestoreFailed, node["failure"]!["code"]!.GetValue<string>());
+    }
+
+    /// <summary>Cancel を受け付け済みか、Cancel を適用する途中なら、失敗ではなく Cancelled にし、ノードに失敗理由を付けない。</summary>
+    /// <param name="acceptedBeforeLock">失敗を記録する直前に Cancel を受け付けたなら true。Cancel の適用の途中なら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EndUnrecoverableAsync_WhenCancelling_EndsAsCancelled(bool acceptedBeforeLock)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson);
+        if (acceptedBeforeLock)
+            scenario.Executions.BeforeLock = row => row.CancelRequested = true;
+
+        // Act
+        await scenario.Sut.EndUnrecoverableAsync(
+            scenario.ExecutionId,
+            acceptedBeforeLock ? NodeFailureCodes.ExecutionRestoreFailed : null,
+            CancellationToken.None);
+
+        // Assert
+        var update = Assert.Single(scenario.Executions.Updates);
+        Assert.Equal(ExecutionProjectionStatuses.Cancelled, update.Status);
+        Assert.Equal(StoppedInActionGraphJson, update.GraphJson);
+        Assert.Equal([(scenario.ExecutionId, ExecutionProjectionStatuses.Cancelled)], scenario.Coordinator.NotifiedChildStatuses);
+    }
+
+    /// <summary>直前に実行が終端になっていたら、上書きせずに false を返す。</summary>
+    [Fact]
+    public async Task EndUnrecoverableAsync_WhenTerminalBeforeLock_DoesNotOverwrite()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson);
+        scenario.Executions.BeforeLock = row => row.Status = ExecutionProjectionStatuses.Completed;
+
+        // Act
+        var ended = await scenario.Sut.EndUnrecoverableAsync(
+            scenario.ExecutionId,
+            NodeFailureCodes.ExecutionRestoreFailed,
+            CancellationToken.None);
+
+        // Assert
+        Assert.False(ended);
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+    }
+
+    /// <summary>所有が無いか失っている Worker は、ほかの Worker が進めている実行を終わらせない。</summary>
+    /// <param name="isOwned">所有を持っていたが失ったなら true。はじめから持たないなら false。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EndUnrecoverableAsync_WithoutOwnership_ThrowsWithoutWriting(bool isOwned)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson, isOwned: isOwned);
+        scenario.Checkpoints.LockOwnershipResult = false;
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.Sut.EndUnrecoverableAsync(
+            scenario.ExecutionId,
+            NodeFailureCodes.ExecutionRestoreFailed,
+            CancellationToken.None));
+
+        // Assert
+        Assert.Empty(scenario.Executions.Updates);
+        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
+        Assert.Empty(scenario.Coordinator.NotifiedChildStatuses);
+    }
+
+    /// <summary>所有の世代が分からない Engine のステップは、保存せずに例外にする。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WithoutOwnership_ThrowsWithoutSaving()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = BuildStoppedExecution(sqlite, StoppedInActionGraphJson, isOwned: false);
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => scenario.Sut.PersistCheckpointKeepLoadedAsync(
+            CreateDispatchedCheckpoint(StoppedExecutionId.ToString("D")),
+            CancellationToken.None));
+
+        // Assert
+        Assert.Empty(scenario.Checkpoints.StepSaves);
     }
 
     /// <summary>実行が無い ExecuteQueuedStart は NotFound を投げる。</summary>
@@ -10415,13 +9402,14 @@ public sealed class ExecutionServiceTests
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
                 ProjectionUpdateQueue = queue,
+                OwnershipTracker = OwnedBy(executionId),
             });
 
         // Act
         await sut.PersistCheckpointAndUnloadAsync(executionId, "wait-1", cts.Token);
 
         // Assert
-        Assert.Equal(1, checkpointStore.UpsertCalls);
+        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
         Assert.Equal(1, engine.UnloadCalls);
         Assert.Single(executionRepo.Updates);
         Assert.Equal(1, queue.EnqueueCalls);
@@ -10514,7 +9502,6 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
-        Assert.Equal(0, checkpointStore.UpsertCalls);
         Assert.Equal(0, checkpointStore.ClearOwnershipCalls);
         Assert.Equal(1, engine.UnloadCalls);
     }
@@ -10538,6 +9525,7 @@ public sealed class ExecutionServiceTests
             {
                 ExecutionId = executionId,
                 CheckpointJson = storedJson,
+                CheckpointSeq = 3,
                 SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
                 UpdatedAt = DateTime.UtcNow
             }
@@ -10555,7 +9543,6 @@ public sealed class ExecutionServiceTests
         // Assert
         Assert.Equal(0, waits.ReplaceWaitsCalls);
         Assert.Equal(0, checkpointStore.GenerationUpsertCalls);
-        Assert.Equal(0, checkpointStore.UpsertCalls);
     }
 
     /// <summary>Wait で止まった断面を返すフェイクのエンジンを作る。</summary>
@@ -11032,7 +10019,7 @@ public sealed class ExecutionServiceTests
             Service.CancelAsync(
                 ExecutionId.ToString("D"),
                 idempotencyKey: null,
-                new CommandRequestContext("WORKER", "/internal/execution-work-items"),
+                new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
                 CancellationToken.None);
     }
 
@@ -11119,7 +10106,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, engine.UnloadCalls);
-        Assert.Equal(1, checkpointStore.UpsertCalls);
+        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
         Assert.NotNull(engine.GetSnapshot(executionId.ToString()));
         Assert.Contains("cycle.decide", engine.GetSnapshot(executionId.ToString())!.ActiveStates);
     }
@@ -11216,8 +10203,8 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(
-            (1, 0, expectedClears, 1),
-            (scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.ClearOwnershipCalls, scenario.Engine.UnloadCalls));
+            (1, expectedClears, 1),
+            (scenario.Checkpoints.GenerationUpsertCalls, scenario.Checkpoints.ClearOwnershipCalls, scenario.Engine.UnloadCalls));
     }
 
     /// <summary>残った Engine の Fork 展開を保存している途中に同じ Worker が取り直しても、保存が終わってから世代が上がり、断面は失われない。</summary>
@@ -11267,7 +10254,7 @@ public sealed class ExecutionServiceTests
         await scenario.Service.UpdateProjectionAsync(scenario.ExecutionId, CancellationToken.None);
 
         // Assert
-        Assert.Equal((0, 0), (scenario.Checkpoints.UpsertCalls, scenario.Checkpoints.GenerationUpsertCalls));
+        Assert.Equal(0, scenario.Checkpoints.GenerationUpsertCalls);
     }
 
     /// <summary>長く残った Engine の掃除は、控えのある実行だけを降ろす。所有を取り直した実行には触らない。</summary>
@@ -11320,7 +10307,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, engine.UnloadCalls);
-        Assert.Equal(1, checkpointStore.UpsertCalls);
+        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
     }
 
     /// <summary>
@@ -11345,7 +10332,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, engine.UnloadCalls);
-        Assert.Equal(1, checkpointStore.UpsertCalls);
+        Assert.Equal(1, checkpointStore.GenerationUpsertCalls);
         Assert.Empty(joined.PendingWaits);
     }
 
@@ -11376,7 +10363,6 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, engine.UnloadCalls);
-        Assert.Equal(0, checkpointStore.UpsertCalls);
     }
 
     /// <summary>
@@ -11419,7 +10405,7 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, engine.UnloadCalls);
-        Assert.Equal(2, checkpointStore.UpsertCalls);
+        Assert.Equal(2, checkpointStore.GenerationUpsertCalls);
         var snapshot = engine.GetSnapshot(executionId.ToString());
         Assert.NotNull(snapshot);
         Assert.False(snapshot.IsCompleted);
@@ -11449,7 +10435,6 @@ public sealed class ExecutionServiceTests
 
         // Assert
         Assert.Equal(0, engine.UnloadCalls);
-        Assert.Equal(0, checkpointStore.UpsertCalls);
         Assert.Empty(stuck.PendingWaits);
         Assert.DoesNotContain(stuck.Graph.Nodes, node => node.NodeName == "cycle.decide");
     }
@@ -11486,7 +10471,6 @@ public sealed class ExecutionServiceTests
         await sut.PersistCheckpointAndUnloadByEngineIdAsync("not-a-guid", "n1", CancellationToken.None);
 
         // Assert
-        Assert.Equal(0, checkpointStore.UpsertCalls);
         Assert.Equal(0, engine.UnloadCalls);
     }
 
@@ -11555,6 +10539,7 @@ public sealed class ExecutionServiceTests
                 EventStore = new FakeEventStoreRepository(),
                 EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
                 CheckpointStore = checkpointStore,
+                OwnershipTracker = OwnedBy(executionId),
             });
     }
 
@@ -11642,10 +10627,10 @@ public sealed class ExecutionServiceTests
         return new ExecutionRuntimeCheckpoint
         {
             ExecutionId = baseline.ExecutionId,
+            CheckpointSeq = baseline.CheckpointSeq,
             DefinitionName = baseline.DefinitionName,
             ActiveStates = baseline.ActiveStates,
             StateAttempts = baseline.StateAttempts,
-            StateOutputs = baseline.StateOutputs,
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,
@@ -11660,7 +10645,7 @@ public sealed class ExecutionServiceTests
         (bool Completed, bool Cancelled, bool Failed) ended = default,
         IReadOnlyList<CheckpointPendingWait>? pendingWaits = null,
         ExecutionPhase phase = ExecutionPhase.Running,
-        long checkpointSeq = 0) =>
+        long checkpointSeq = 2) =>
         new()
         {
             Phase = phase,
@@ -11672,7 +10657,6 @@ public sealed class ExecutionServiceTests
             DefinitionName = "def",
             ActiveStates = Array.Empty<string>(),
             StateAttempts = new Dictionary<string, int>(),
-            StateOutputs = new Dictionary<string, JsonElement?>(),
             AppliedPublishClientEventIds = Array.Empty<Guid>(),
             AppliedCancelClientEventIds = Array.Empty<Guid>(),
             Context = new CheckpointContextData { States = new Dictionary<string, JsonElement?>() },
@@ -11693,10 +10677,10 @@ public sealed class ExecutionServiceTests
         return new()
         {
             ExecutionId = baseline.ExecutionId,
+            CheckpointSeq = baseline.CheckpointSeq,
             DefinitionName = baseline.DefinitionName,
             ActiveStates = baseline.ActiveStates,
             StateAttempts = baseline.StateAttempts,
-            StateOutputs = baseline.StateOutputs,
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,
@@ -11712,86 +10696,6 @@ public sealed class ExecutionServiceTests
                 }
             ]
         };
-    }
-
-    /// <summary>未分類上限テスト用の Lifecycle 依存を組み立てる。</summary>
-    /// <summary>
-    /// 所有の無い Worker は、試行の上限や恒久の失敗でも、実行を Failed にも restartLost にもせず、ロックも取らずに例外になる（要件2.2）。
-    /// </summary>
-    /// <param name="permanent">恒久の失敗の記録か（false なら試行の上限の記録）。</param>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task MarkFailure_WhenWorkerHasNoOwnership_ThrowsWithoutWriting(bool permanent)
-    {
-        // Arrange
-        using var sqlite = new SqliteTestDatabase();
-        var scenario = BuildInterruptedQueuedStartScenario(sqlite, """{"nodes":[],"edges":[]}""");
-
-        // Act
-        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(() => permanent
-            ? scenario.Sut.MarkUnstartedPermanentFailureAsync(scenario.ExecutionId, CancellationToken.None)
-            : scenario.Sut.MarkUnclassifiedAttemptLimitAsync(scenario.ExecutionId, CancellationToken.None));
-
-        // Assert
-        Assert.Empty(scenario.Executions.Updates);
-        Assert.Equal(0, scenario.Checkpoints.DeleteCalls);
-    }
-
-    private static (ExecutionService Sut, FakeExecutionRepository Executions, FakeExecutionCheckpointStore Checkpoints) BuildAttemptLimitSut(
-        SqliteTestDatabase sqlite,
-        Guid executionId,
-        string? graphJson,
-        ExecutionCheckpointDocument? checkpoint)
-    {
-        var now = DateTime.UtcNow;
-        var definitionId = Guid.Parse("11111111-1111-1111-1111-111111111113");
-        var executionRepo = new FakeExecutionRepository
-        {
-            ByIdResult = new ExecutionRow
-            {
-                ExecutionId = executionId,
-                TenantId = TestTenantIds.T1TenantId,
-                DefinitionId = definitionId,
-                DefinitionVersionId = Guid.Parse("44444444-4444-4444-4444-444444444444"),
-                Status = ExecutionProjectionStatuses.Running,
-                StartedAt = now,
-                UpdatedAt = now,
-                CancelRequested = false,
-                RestartLost = false,
-                SecuritySnapshotJson = "{}"
-            },
-            SnapshotByExecutionId = graphJson is null
-                ? null
-                : new ExecutionGraphSnapshotRow
-                {
-                    ExecutionId = executionId,
-                    GraphJson = graphJson,
-                    UpdatedAt = now
-                }
-        };
-        var checkpointStore = new FakeExecutionCheckpointStore { DocumentById = checkpoint };
-        var sut = BuildExecutionService(
-            sqlite,
-            new ExecutionServiceTestDeps
-            {
-                Engine = new FakeExecutionEngine(),
-                DisplayIds = new FakeDisplayIdService(),
-                Compiler = new StubDefinitionCompilerService((DummyCompiledDefinition("def"), "{}")),
-                IdGenerator = new FixedIdGenerator(executionId),
-                DedupService = new FakeCommandDedupService(null),
-                Executions = executionRepo,
-                Definitions = StubDefinitionRepositoryFactory.ForDefinition(
-                    definitionId,
-                    TestTenantIds.T1TenantId,
-                    "def"),
-                Dedup = new FakeCommandDedupRepository(),
-                EventStore = new FakeEventStoreRepository(),
-                EventDeliveryDedup = new FakeEventDeliveryDedupRepository(),
-                CheckpointStore = checkpointStore,
-                OwnershipTracker = OwnedBy(executionId),
-            });
-        return (sut, executionRepo, checkpointStore);
     }
 
     private sealed class CapturingWorkQueue : IExecutionWorkQueue

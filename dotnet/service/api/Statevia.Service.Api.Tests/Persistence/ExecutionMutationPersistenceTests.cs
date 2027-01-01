@@ -499,7 +499,7 @@ public sealed class ExecutionMutationPersistenceTests
     {
         public int FailedStatusUpdates { get; private set; }
 
-        public Task AddReceivedAsync(
+        public Task AddAsync(
             ICoreUnitOfWork uow,
             EventDeliveryDedupRow row,
             CancellationToken cancellationToken) =>

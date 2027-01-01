@@ -20,7 +20,7 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
     public async Task ExpandForkAsync_WhenTransientFailure_RetriesAndSucceeds()
     {
         // Arrange
-        using var db = new InMemoryTestDatabase();
+        using var db = new SqliteTestDatabase();
         var parentId = Guid.NewGuid();
         var definitionId = Guid.NewGuid();
         var definitionVersionId = Guid.NewGuid();
@@ -176,55 +176,6 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
         Assert.DoesNotContain(outerId, ids);
     }
 
-    /// <summary>Running の物理分岐がある親は pending Join ありと判定する。</summary>
-    [Fact]
-    public async Task HasPendingPhysicalJoinBranchesAsync_WhenRunningBranch_ReturnsTrue()
-    {
-        // Arrange
-        using var db = new InMemoryTestDatabase();
-        var parentId = Guid.NewGuid();
-        var childId = Guid.NewGuid();
-        var now = DateTime.UtcNow;
-        var definitionId = Guid.NewGuid();
-        var definitionVersionId = Guid.NewGuid();
-        await SeedExecutionAsync(db.Options, parentId, definitionId, definitionVersionId, now);
-        await SeedExecutionAsync(db.Options, childId, definitionId, definitionVersionId, now);
-        await SeedBranchAsync(db.Options, parentId, childId, "fork-node-1", "Join1", "A", now);
-
-        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
-
-        // Act
-        var pending = await sut.HasPendingPhysicalJoinBranchesAsync(parentId, CancellationToken.None);
-
-        // Assert
-        Assert.True(pending);
-    }
-
-    /// <summary>全分岐 Completed なら pending Join なしと判定する。</summary>
-    [Fact]
-    public async Task HasPendingPhysicalJoinBranchesAsync_WhenAllCompleted_ReturnsFalse()
-    {
-        // Arrange
-        using var db = new InMemoryTestDatabase();
-        var parentId = Guid.NewGuid();
-        var childId = Guid.NewGuid();
-        var now = DateTime.UtcNow;
-        var definitionId = Guid.NewGuid();
-        var definitionVersionId = Guid.NewGuid();
-        await SeedExecutionAsync(db.Options, parentId, definitionId, definitionVersionId, now);
-        await SeedExecutionAsync(db.Options, childId, definitionId, definitionVersionId, now);
-        await SeedBranchAsync(db.Options, parentId, childId, "fork-node-1", "Join1", "A", now);
-        await MarkBranchAsync(db.Options, parentId, "A", ExecutionBranchStatuses.Completed, """{"ok":true}""", now.AddSeconds(1));
-
-        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
-
-        // Act
-        var pending = await sut.HasPendingPhysicalJoinBranchesAsync(parentId, CancellationToken.None);
-
-        // Assert
-        Assert.False(pending);
-    }
-
     private static ForkChildExecutionCoordinator CreateSut(
         IDbContextFactory<CoreDbContext> dbFactory,
         IExecutionWorkQueue workQueue,
@@ -324,7 +275,6 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false,
             SecuritySnapshotJson = """{"securityModelVersion":1}"""
         });
         ctx.ExecutionGraphSnapshots.Add(new ExecutionGraphSnapshotRow
@@ -358,7 +308,6 @@ public sealed class ForkChildExecutionCoordinatorNestAndRecoveryTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
         }
 

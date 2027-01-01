@@ -37,12 +37,17 @@ public class ExecutionCheckpointDocument
     public long OwnerGeneration { get; set; }
 
     /// <summary>
-    /// 保存の連番。Checkpoint の中身（<see cref="CheckpointJson"/>）を保存するたびに 1 増える。
+    /// 保存の連番。Engine がステップごとに採番する <c>checkpointSeq</c>（<see cref="CheckpointJson"/> の中の値）の写し。
     /// </summary>
     /// <remarks>
+    /// 並行するステップの保存が逆の順に届いても、新しい断面を残すために、保存の条件に使う。
     /// 投影がどこまで追いついたか（<c>execution_graph_snapshots.projected_seq</c>）と比べ、グラフが遅れた実行を見つけるために使う。
     /// 所有の獲得・lease の延長・所有の解放では変わらない。所有の世代（<see cref="OwnerGeneration"/>）とは別の番号。
-    /// 所有の種の行は 0 から始まる。
+    /// まだ断面を保存していない、所有だけを持つ文書では 0。
     /// </remarks>
     public long CheckpointSeq { get; set; }
+
+    /// <summary>Restore の連続回数。新しく完了したノードが無いまま、同じ実行を Restore した回数。</summary>
+    /// <remarks>ノードの配送回数（DeliveryCount）、work item の試行回数、Action の再試行とは別。</remarks>
+    public int RestoreCount { get; set; }
 }

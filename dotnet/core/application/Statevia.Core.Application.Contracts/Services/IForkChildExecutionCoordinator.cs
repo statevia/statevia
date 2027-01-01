@@ -167,17 +167,6 @@ public interface IForkChildExecutionCoordinator
         CancellationToken ct);
 
     /// <summary>
-    /// 親に未終端（Running）の物理分岐が残っているかを返す。
-    /// </summary>
-    /// <remarks>
-    /// durable Wait が無くても物理 Join 待ち中は runtime checkpoint を破棄してはならない判定に使う。
-    /// </remarks>
-    /// <param name="parentExecutionId">親 execution。</param>
-    /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>Running の <c>execution_branches</c> が 1 件以上あるとき true。</returns>
-    Task<bool> HasPendingPhysicalJoinBranchesAsync(Guid parentExecutionId, CancellationToken ct);
-
-    /// <summary>
     /// 親 Cancel 時に、未終端（Running）の子へ Cancel work item を enqueue する。
     /// </summary>
     /// <remarks>ネスト時は各層の Cancel 処理で再帰的に孫へ伝播する。</remarks>
@@ -190,8 +179,8 @@ public interface IForkChildExecutionCoordinator
     /// 呼び出し側のトランザクションの中で、未終端（Running）の子へ Cancel work item を enqueue する。
     /// </summary>
     /// <remarks>
-    /// 親を Engine に載せずに終端にするとき（プロセスの停止で中断した親を Failed にするなど）に、親の状態の書き込みと同じトランザクションで使う。
-    /// Fork を展開した直後、親の checkpoint を保存する前にプロセスが止まると、親は中断として Failed になる一方で子は動き続けるので、ここで止める。
+    /// 親を Engine に載せずに終端にするとき（続けられない親を Failed にするなど）に、親の状態の書き込みと同じトランザクションで使う。
+    /// 親が終端になった後も子は動き続けるので、ここで止める。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。コミットは呼び出し側が行う。</param>
     /// <param name="parentExecutionId">親（または中間親）execution。</param>

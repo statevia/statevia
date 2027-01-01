@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5 |
-| 更新日 | 2026-12-20 |
+| Version | 1.6 |
+| 更新日 | 2026-12-31 |
 | 関連 | [data-integration.md](../data-integration.md), [api-http.md](../api-http.md), [../guides/ui-auth-tenant-config.md](../../guides/ui-auth-tenant-config.md) |
 
 ---
@@ -18,6 +18,8 @@
 - **SHOULD**: UI は同一オリジン `/api/core/*` プロキシ経由で Service API に接続する。
 
 ---
+
+**Version 1.6（2026-12-31）**: イベントから `restartLost` を外した。
 
 **Version 1.5（2026-12-20）**: Studio は、終端でもグラフが追いつくまで購読を続ける（§4）。
 
@@ -65,7 +67,6 @@ X-Tenant-Id: <tenant_key>
   "startedAt": "2026-02-18T01:20:00Z",
   "updatedAt": "2026-02-18T01:20:05Z",
   "cancelRequested": false,
-  "restartLost": false,
   "waiting": false,
   "graphUpToDate": false
 }

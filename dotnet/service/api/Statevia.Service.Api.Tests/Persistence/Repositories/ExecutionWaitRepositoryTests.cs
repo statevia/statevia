@@ -31,7 +31,6 @@ public sealed class ExecutionWaitRepositoryTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
             ctx.ExecutionWaits.Add(new ExecutionWaitRow
             {
@@ -92,7 +91,6 @@ public sealed class ExecutionWaitRepositoryTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
             ctx.ExecutionWaits.AddRange(
                 new ExecutionWaitRow
@@ -153,7 +151,6 @@ public sealed class ExecutionWaitRepositoryTests
                 StartedAt = t1,
                 UpdatedAt = t1,
                 CancelRequested = false,
-                RestartLost = false
             });
             ctx.ExecutionWaits.AddRange(
                 new ExecutionWaitRow
@@ -752,7 +749,6 @@ public sealed class ExecutionWaitRepositoryTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         };
 
     private static async Task SeedSubscriptionAsync(

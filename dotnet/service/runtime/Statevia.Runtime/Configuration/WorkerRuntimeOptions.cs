@@ -1,3 +1,5 @@
+using Statevia.Core.Application.Configuration;
+
 namespace Statevia.Runtime.Configuration;
 
 /// <summary>ワーカーのプロセス内並列、Action の並列枠、無進捗 watchdog、試行上限、ドレインの上限時間の起動設定。</summary>
@@ -7,6 +9,7 @@ namespace Statevia.Runtime.Configuration;
 /// <para>既定 <see cref="MaxConcurrency"/> は 1（現行の直列互換）。上限 64 は暴発防止であり容量の推奨ではない。</para>
 /// <para>既定 <see cref="ActionParallelism"/> は 4。Engine がプロセス全体で同時に呼ぶ Action の数で、work item の同時処理数（<see cref="MaxConcurrency"/>）とは別の値。</para>
 /// <para>既定 <see cref="MaxAttempts"/> は 20。所有獲得失敗はカウントしない。</para>
+/// <para>既定 <see cref="MaxConsecutiveRestores"/> は 10。<see cref="MaxAttempts"/> は例外で終わった処理の回数で、プロセスごと落ちた回数はこちらで止める。</para>
 /// <para>既定 <see cref="DrainTimeout"/> は 5 分。停止の合図の後、載せている実行を待機か終端まで進めて待つ時間（ドレイン）の上限。0 は待たない。</para>
 /// </remarks>
 public sealed class WorkerRuntimeOptions
@@ -47,6 +50,12 @@ public sealed class WorkerRuntimeOptions
     /// <summary>未分類例外の再試行上限。暴発防止であり推奨値ではない。</summary>
     public const int MaxMaxAttempts = 1000;
 
+    /// <summary>復元の連続回数の上限の下限。0 では止まった実行を 1 度も続けられない。</summary>
+    public const int MinMaxConsecutiveRestores = 1;
+
+    /// <summary>復元の連続回数の上限の上限。暴発防止であり推奨値ではない。</summary>
+    public const int MaxMaxConsecutiveRestores = 1000;
+
     /// <summary>ドレインの上限時間の下限。0 は停止の合図と同時に処理を打ち切る（待たない）。</summary>
     public static readonly TimeSpan MinDrainTimeout = TimeSpan.Zero;
 
@@ -79,6 +88,12 @@ public sealed class WorkerRuntimeOptions
     /// Start / Resume / Cancel の claim 試行上限。既定 20。所有獲得失敗は対象外。
     /// </summary>
     public int MaxAttempts { get; set; } = 20;
+
+    /// <summary>
+    /// 新しく完了したノードが無いまま、同じ実行を復元してよい回数。既定 10、範囲 1〜1000。
+    /// </summary>
+    /// <remarks>達した実行は、Action を呼ばずに <c>execution.restore_limit_exceeded</c> で Failed にする。呼ぶたびに Worker を落とす Action を止めるため。</remarks>
+    public int MaxConsecutiveRestores { get; set; } = ExecutionRestoreOptions.DefaultMaxConsecutiveRestores;
 
     /// <summary>
     /// ドレインの上限時間。既定 5 分。停止の合図の後、Start と Resume の取得を止め、載せている実行が待機か終端に達するまでこの時間だけ待つ。

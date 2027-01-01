@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.6 |
+| Version | 1.7 |
 | 更新日 | 2026-12-31 |
 | 関連 | [../specifications/actions/](../specifications/actions/), [durability.md](durability.md) |
 
 ---
+
+**Version 1.7（2026-12-31）**: 途中で止まった実行が、最初の待機の前でも後でも、最後に保存したステップから続くことに合わせて「Action が 2 回動く場合」を書き直した。`no-redeliver` の限界の記述を外した。
 
 **Version 1.6（2026-12-31）**: Action に冪等キーが届くようになったので、「Action が 2 回動く場合」のキーの作り方を差し替えた。配送ポリシーが効く範囲を書いた。
 
@@ -43,8 +45,7 @@ OutOfProcess 実行には **Action Host**（gRPC）が必要です。未設定�
 
 Engine はインメモリで動くので、実行を動かしているプロセスが Action の途中で止まると、Action も途中で止まります。止まった Action が外部にどこまで副作用を残したかは、Statevia には分かりません。
 
-- **待機（Wait）から work item で再開した後**に止まると、別の Worker が最後の待機から進め直し、途中だった Action を最初からもう一度動かします。止まる前に副作用を残していれば、副作用は 2 回になります。
-- **開始から最初の待機まで**に止まると、開始をやり直さずに実行を `FAILED` にし、途中だったノードに失敗理由 `execution.interrupted` を残します。もう一度開始すると、最初の待機までの Action がすべてもう一度動きます。
+実行は、別の Worker が最後に保存したステップから続けます。保存は 1 ステップごとなので、**完了して保存済みの Action はもう一度動きません**。もう一度動くのは、止まった瞬間に動いていて、結果を保存できなかった Action だけです。止まる前に副作用を残していれば、副作用は 2 回になります。
 
 Worker を計画的に止めるとき（デプロイなど）は、Worker が Action の終わりを待ってから止まるので、ふつうはこうなりません。待つ時間の上限（既定 5 分）より長い Action と、強制終了や障害では起こります。
 
@@ -54,9 +55,9 @@ Worker を計画的に止めるとき（デプロイなど）は、Worker が Ac
 
 ### 配送ポリシーの宣言
 
-作者は `module.yaml` の `deliveryPolicy` に、結果の分からない Action をもう一度呼んでよいかを書けます（`redeliver` / `no-redeliver`）。`no-redeliver` の Action は、発行済みのまま残った checkpoint から続けるときに呼び直さず、実行を結果不明（`action.outcome_unknown`）の `FAILED` にして、人に判断を返します。
+作者は `module.yaml` の `deliveryPolicy` に、結果の分からない Action をもう一度呼んでよいかを書けます（`redeliver` / `no-redeliver`）。`no-redeliver` の Action の途中で止まったときは呼び直さず、実行を結果不明（`action.outcome_unknown`）の `FAILED` にして、人に判断を返します。
 
-ただし、いまは checkpoint を待機と合流待ちの時点でしか保存しないので、待機から再開した後に止まると、`no-redeliver` の Action ももう一度動くことがあります。冪等キーで重複を見分けてください。詳しくは [execution-guarantees.md](../specifications/actions/execution-guarantees.md) にあります。
+呼ぶ直前に止まり、実際には動いていなかったときも、結果不明になります。詳しくは [execution-guarantees.md](../specifications/actions/execution-guarantees.md) にあります。
 
 ## 次に読むもの
 

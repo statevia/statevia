@@ -35,7 +35,7 @@ namespace Statevia.Runtime.Services;
 /// 未完了 work item が無いときの Claim は書き込みトランザクションを開かない。
 /// poll 間隔は 1 秒のままにし、Enqueue 後の取りこぼしを増やさない。
 /// </para>
-/// <para>未分類の試行上限は <see cref="IExecutionService.MarkUnclassifiedAttemptLimitAsync"/> に任せ、恒久 Restore だけ Failed を呼ぶ。</para>
+/// <para>続けられない実行（復元できない、進まない復元の繰り返し、試行の上限）は <see cref="IExecutionService.EndUnrecoverableAsync"/> で終える。Checkpoint の形式の版が新しければ、失敗にせず数えずに戻す。</para>
 /// </remarks>
 /// <param name="scopeFactory">スロットごとの DI スコープを作る。</param>
 /// <param name="logger">構造化ログ。</param>
@@ -979,12 +979,16 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     }
 
     /// <summary>
-    /// 恒久失敗または試行上限なら Complete（Start / Resume は Failed）。それ以外は Release。
+    /// 恒久の失敗か試行の上限なら、実行を終えて Complete する。それ以外は Release する。
     /// </summary>
     /// <remarks>
-    /// 上限・恒久の失敗の記録（<c>MarkUnclassifiedAttemptLimitAsync</c> / <c>MarkUnstartedPermanentFailureAsync</c>）はテナントの文脈を要るので、
-    /// 呼び出し側が文脈を設定してから呼ぶ。文脈が無いと記録の処理が例外になり、Complete まで届かず、lease が切れるたびに取り直され続ける。
-    /// 記録するときに所有を失っていたら、別の Worker が実行を進めているので、元の失敗をログに残したうえで、Complete せずに数えずに戻す。
+    /// <para>Checkpoint の形式の版が新しいときは、新しい Worker に任せるために、試行に数えずに戻す。</para>
+    /// <para>Cancel が恒久の失敗か上限に達したときも、実行を Cancelled にする。終端にできたら、監査イベントを足すために数えずに戻し、もう一度取らせる。
+    /// 既に終端なら、それ以上できることが無いので Complete する。</para>
+    /// <para>別のスロットが動かしている実行への Cancel（<paramref name="executions"/> が null）は、捨てずに数えずに戻す。そのスロットが終わった後に適用する。</para>
+    /// <para>実行を終える処理（<see cref="IExecutionService.EndUnrecoverableAsync"/>）はテナントの文脈を要るので、呼び出し側が文脈を設定してから呼ぶ。
+    /// 文脈が無いと例外になり、Complete まで届かず、lease が切れるたびに取り直され続ける。</para>
+    /// <para>終えるときに所有を失っていたら、別の Worker が実行を進めているので、元の失敗をログに残したうえで、Complete せずに数えずに戻す。</para>
     /// </remarks>
     /// <returns>所有セッションを finally で終了すべきとき <see langword="true"/>。所有を失っていて手放したとき <see langword="false"/>。</returns>
     private async Task<bool> HandleProcessFailureAsync(
@@ -995,6 +999,13 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         Guid? tenantId,
         CancellationToken ct)
     {
+        if (WorkItemFailureClassifier.NeedsNewerWorker(exception))
+        {
+            logger.WorkItemNeedsNewerWorker(exception, item.WorkItemId, item.ExecutionId, tenantId);
+            await ReleaseUncountedAsync(item, queue, ct).ConfigureAwait(false);
+            return true;
+        }
+
         var permanent = WorkItemFailureClassifier.IsPermanent(exception);
         var atLimit = item.Attempts >= _worker.MaxAttempts;
         if (!permanent)
@@ -1019,15 +1030,26 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             return true;
         }
 
-        var isStartOrResume = item.Kind is ExecutionWorkItemKinds.Start or ExecutionWorkItemKinds.Resume;
-        if (isStartOrResume && executions is not null)
+        var isCancel = item.Kind is ExecutionWorkItemKinds.Cancel;
+        if (isCancel && executions is null)
+        {
+            // 実行は別のスロットが動かしているので、ここでは終えられない。捨てると Cancel が適用されないまま残る。
+            logger.WorkItemFailed(exception, item.WorkItemId, tenantId);
+            await ReleaseUncountedAsync(item, queue, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        var ended = false;
+        if (executions is not null)
         {
             try
             {
-                var mark = permanent
-                    ? executions.MarkUnstartedPermanentFailureAsync(item.ExecutionId, ct)
-                    : executions.MarkUnclassifiedAttemptLimitAsync(item.ExecutionId, ct);
-                await mark.ConfigureAwait(false);
+                ended = await executions
+                    .EndUnrecoverableAsync(
+                        item.ExecutionId,
+                        isCancel ? null : WorkItemFailureClassifier.GetFailureCode(exception),
+                        ct)
+                    .ConfigureAwait(false);
             }
             catch (ExecutionOwnershipLostException)
             {
@@ -1045,21 +1067,36 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             item.Kind,
             reason,
             tenantId);
-        await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+        if (isCancel && ended)
+            await ReleaseUncountedAsync(item, queue, ct).ConfigureAwait(false);
+        else
+            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+
         return true;
     }
+
+    /// <summary>work item を、試行に数えずに少し後へ戻す。</summary>
+    private Task ReleaseUncountedAsync(ExecutionWorkItemRow item, IExecutionWorkQueue queue, CancellationToken ct) =>
+        queue.ReleaseWithoutCountingAttemptAsync(
+            item.WorkItemId,
+            _leaseOwner,
+            DateTime.UtcNow.Add(RetryDelay),
+            ct);
 
     /// <summary>Worker が Engine 操作に付ける CommandRequestContext。</summary>
     /// <param name="auditOrigin">監査イベントに残す Actor と相関 ID。</param>
     /// <param name="publishingExecutionId"><c>event.publish</c> で発行した実行。それ以外は null。</param>
+    /// <param name="workItemId">再開の work item の ID。それ以外は null。</param>
     private static CommandRequestContext CreateWorkerCommandContext(
         AuditOrigin auditOrigin,
-        Guid? publishingExecutionId = null) =>
+        Guid? publishingExecutionId = null,
+        Guid? workItemId = null) =>
         new(
             WorkerCommandMethod,
             WorkerCommandPath,
             AuditOrigin: auditOrigin,
-            PublishingExecutionId: publishingExecutionId);
+            PublishingExecutionId: publishingExecutionId,
+            WorkItemId: workItemId);
 
     /// <summary>work item の列から、受け付けた操作の Actor と相関 ID を組み立てる。列が空なら system。</summary>
     private static AuditOrigin ToAuditOrigin(ExecutionWorkItemRow item) =>
@@ -1106,12 +1143,12 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             item.ExecutionId.ToString("D"),
             payload.NodeId,
             payload.EventName,
-            payload.IdempotencyKey,
-            CreateWorkerCommandContext(ToAuditOrigin(item), payload.PublishingExecutionId),
+            idempotencyKey: null,
+            CreateWorkerCommandContext(ToAuditOrigin(item), payload.PublishingExecutionId, item.WorkItemId),
             ct);
     }
 
-    private static Task<ExecutionResponse> StartAsync(
+    private static Task StartAsync(
         IExecutionService executions,
         ExecutionWorkItemRow item,
         CancellationToken ct)

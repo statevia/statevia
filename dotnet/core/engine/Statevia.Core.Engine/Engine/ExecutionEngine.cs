@@ -178,7 +178,25 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         return new EventProvider(executionId);
     }
 
-    private void NotifySuspend(string executionId, string nodeId)
+    /// <inheritdoc />
+    public Task WaitForIdleAsync(string executionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        return _instances.TryGetValue(executionId, out var instance)
+            ? instance.WaitForIdleAsync(cancellationToken)
+            : Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task WaitForSettledAsync(string executionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        return _instances.TryGetValue(executionId, out var instance)
+            ? instance.WaitForSettledAsync(cancellationToken)
+            : Task.CompletedTask;
+    }
+
+    private void NotifySuspend(ExecutionInstance instance, string nodeId)
     {
         var handler = _suspendHandler;
         if (handler is null)
@@ -186,28 +204,34 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        _ = NotifySuspendAsync(handler, executionId, nodeId);
+        instance.BeginNotification();
+        _ = NotifySuspendAsync(handler, instance, nodeId);
     }
 
     private async Task NotifySuspendAsync(
         Func<string, string, Task> handler,
-        string executionId,
+        ExecutionInstance instance,
         string nodeId)
     {
         try
         {
-            await handler(executionId, nodeId).ConfigureAwait(false);
+            await handler(instance.ExecutionId, nodeId).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // suspend 通知失敗は実行継続を妨げない
         catch (Exception ex)
         {
-            _executionLog.LogExecutionRunFailed(ex, executionId, "suspend-handler");
+            _executionLog.LogExecutionRunFailed(ex, instance.ExecutionId, "suspend-handler");
         }
 #pragma warning restore CA1031
+        finally
+        {
+            instance.EndNotification();
+        }
     }
 
     private async Task NotifyForkExpansionAsync(
         Func<ForkExpansionEvent, Task> handler,
+        ExecutionInstance instance,
         ForkExpansionEvent evt)
     {
         try
@@ -220,6 +244,10 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             _executionLog.LogForkExpansionHandlerFailed(ex, evt.ExecutionId);
         }
 #pragma warning restore CA1031
+        finally
+        {
+            instance.EndNotification();
+        }
     }
 
     /// <inheritdoc />
@@ -386,6 +414,21 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
     /// <returns>受け付けたら <see cref="ApplyResult.Applied"/>。<paramref name="clientEventId"/> が処理済みなら <see cref="ApplyResult.AlreadyApplied"/>。</returns>
     private ApplyResult RequestCancel(ExecutionInstance instance, Guid? clientEventId)
     {
+        // 受け付けてから待機を閉じるステップを始めるまでの間も、途中のステップとして数える。
+        // 数えないと、終端になったのを見た Host が、閉じる前の断面を最後の断面として記録しうる。
+        instance.BeginStep();
+        try
+        {
+            return AcceptCancel(instance, clientEventId);
+        }
+        finally
+        {
+            instance.EndStep();
+        }
+    }
+
+    private ApplyResult AcceptCancel(ExecutionInstance instance, Guid? clientEventId)
+    {
         if (!instance.TryAcceptCancel(clientEventId))
         {
             return ApplyResult.AlreadyApplied;
@@ -483,10 +526,10 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             var outcome = await _dispatcher.RunAsync(instance, eventProvider, pending).ConfigureAwait(false);
             await CommitOutcomeAsync(instance, eventProvider, outcome).ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は MarkFailed により観測する
+#pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は FailOutsideStep により観測する
         catch (Exception exception)
         {
-            instance.MarkFailed();
+            instance.FailOutsideStep();
             instance.HaltActiveActions();
             _executionLog.LogExecutionRunFailed(exception, instance.ExecutionId, instance.Definition.Name);
         }
@@ -505,7 +548,15 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
             return;
         }
 
-        await FinishStepAsync(instance, eventProvider, _committer.CommitFact(instance, outcome)).ConfigureAwait(false);
+        instance.BeginStep();
+        try
+        {
+            await FinishStepAsync(instance, eventProvider, _committer.CommitFact(instance, outcome)).ConfigureAwait(false);
+        }
+        finally
+        {
+            instance.EndStep();
+        }
     }
 
     /// <summary>
@@ -543,13 +594,14 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         {
             foreach (var forkEvent in step.ForkExpansions)
             {
-                _ = NotifyForkExpansionAsync(forkHandler, forkEvent);
+                instance.BeginNotification();
+                _ = NotifyForkExpansionAsync(forkHandler, instance, forkEvent);
             }
         }
 
         foreach (var waitNodeId in step.Waits)
         {
-            NotifySuspend(instance.ExecutionId, waitNodeId);
+            NotifySuspend(instance, waitNodeId);
         }
 
         foreach (var pending in step.Dispatches)
@@ -607,7 +659,7 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         }
         catch
         {
-            instance.EndWork();
+            instance.EndStep();
             throw;
         }
 
@@ -622,17 +674,17 @@ public sealed partial class ExecutionEngine : IExecutionEngine, IDisposable
         {
             await FinishStepAsync(instance, eventProvider, commit()).ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は MarkFailed により観測する
+#pragma warning disable CA1031 // 例外種別に依らず捕捉し、実行失敗は FailOutsideStep により観測する
         catch (Exception exception)
         {
-            instance.MarkFailed();
+            instance.FailOutsideStep();
             instance.HaltActiveActions();
             _executionLog.LogExecutionRunFailed(exception, instance.ExecutionId, instance.Definition.Name);
         }
 #pragma warning restore CA1031
         finally
         {
-            instance.EndWork();
+            instance.EndStep();
         }
     }
 

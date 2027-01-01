@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Mvc.Testing;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -11,7 +12,7 @@ namespace Statevia.Service.Api.Scenario.Tests.Infrastructure;
 /// <para>ログイン・認証済みクライアント生成・ワークフロー状態ポーリング・エラー JSON 検証を提供する。</para>
 /// <para>本番 Service を直接呼ばず、HTTP のみで Core-API と通信する。</para>
 /// </remarks>
-public sealed class ScenarioHttpClient(StateviaScenarioWebApplicationFactory factory)
+public sealed class ScenarioHttpClient(WebApplicationFactory<Statevia.Service.Api.Program> factory)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {

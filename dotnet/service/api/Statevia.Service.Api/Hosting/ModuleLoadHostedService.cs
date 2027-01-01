@@ -20,9 +20,10 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IOptions<ModuleHostOptions> _options;
     private readonly ILogger<ModuleLoadHostedService> _logger;
+    private readonly Lock _watcherSync = new();
     private FileSystemWatcher? _watcher;
     private Timer? _debounceTimer;
-    private readonly object _debounceSync = new();
+    private readonly Lock _debounceSync = new();
     private string? _pendingReloadPath;
     private string? _configuredOwnerTenantId;
     private bool _disposed;
@@ -164,19 +165,23 @@ internal sealed class ModuleLoadHostedService : IHostedService, IDisposable
         _watcher.Renamed += OnFilesystemRenamed;
     }
 
+    /// <summary>監視を止める。停止処理と破棄が同時に呼んでも、片付けるのは 1 回だけ。</summary>
     private void StopWatcher()
     {
-        if (_watcher is null)
+        lock (_watcherSync)
         {
-            return;
-        }
+            if (_watcher is null)
+            {
+                return;
+            }
 
-        _watcher.Created -= OnFilesystemCreated;
-        _watcher.Changed -= OnFilesystemChangedOrDeleted;
-        _watcher.Deleted -= OnFilesystemChangedOrDeleted;
-        _watcher.Renamed -= OnFilesystemRenamed;
-        _watcher.Dispose();
-        _watcher = null;
+            _watcher.Created -= OnFilesystemCreated;
+            _watcher.Changed -= OnFilesystemChangedOrDeleted;
+            _watcher.Deleted -= OnFilesystemChangedOrDeleted;
+            _watcher.Renamed -= OnFilesystemRenamed;
+            _watcher.Dispose();
+            _watcher = null;
+        }
     }
 
     private void OnFilesystemCreated(object sender, FileSystemEventArgs e) =>

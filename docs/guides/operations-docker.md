@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.27 |
+| Version | 1.28 |
 | 更新日 | 2026-12-31 |
 | 関連 | [getting-started.md](getting-started.md), [action-host.md](action-host.md), [capacity-load-testing.md](capacity-load-testing.md), [operations-logging.md](operations-logging.md), [environment-variables.md](../reference/environment-variables.md) |
 
 ---
+
+**Version 1.28（2026-12-31）**: Checkpoint の形式の版が 3 になった。終わらせずに更新した実行の扱いと、列を消すマイグレーションの当て方を書いた。
 
 **Version 1.27（2026-12-31）**: 期限切れの冪等キーの記録の削除を、Scheduler（分けない構成では Service API）が行うことを書いた。
 
@@ -54,7 +56,7 @@
 - Docker / Docker Compose が利用できること
 - リポジトリルートに **`.env`** があること（初回は `cp .env.example .env`）。`POSTGRES_*` は compose の `postgres` / `service-api` で共有する
 - 初回は **EF Core マイグレーション**で DB スキーマを作成する（`service-api` コンテナ起動前または起動後にホストから実行する運用が一般的）
-- 既存の DB を更新するとき、表を消すマイグレーション（例: `DropExecutionCursors`）は、Service API と Worker をすべて新しい版に入れ替えてから当てる。古い版が残っていると、消した表を使う処理が失敗する
+- 既存の DB を更新するとき、表や列を消すマイグレーション（例: `DropExecutionCursors`、`DropExecutionRestartLost`）は、Service API と Worker をすべて新しい版に入れ替えてから当てる。古い版が残っていると、消した表や列を使う処理が失敗する
 
 ## 起動
 
@@ -140,9 +142,9 @@ docker compose up -d
 
 ## Checkpoint の形式が変わる版へ更新する
 
-Checkpoint（実行を続きから再開するための記録）の形式の版は、2026-12 に 1 から 2 へ変わりました。新しい Worker は版 1 を読めず、変換する仕組みもありません。**版 1 の Checkpoint を書く版から更新するときは、先に、終わっていない実行をすべて終わらせてください。**
+Checkpoint（実行を続きから再開するための記録）の形式の版は、2026-12 に 1 から 2、続けて 2 から 3 へ変わりました。新しい Worker は古い版を読めず、変換する仕組みもありません。**版 2 以前の Checkpoint を書く版から更新するときは、先に、終わっていない実行をすべて終わらせてください。**
 
-終わらせずに更新すると、待機などで止まっていた実行は再開に失敗し続け、`ACTIVE` のまま残ります。更新した後では、キャンセルしても終わりません。
+終わらせずに更新すると、待機などで止まっていた実行は、再開したときに失敗理由 `execution.restore_failed` で `Failed` になります。キャンセルすれば `Cancelled` になります。
 
 1. 新しい実行が始まらないようにする。定期実行を無効にし、外部からの開始も止める。
 2. 古い版のまま、動いている実行が終わるのを待つ。待機中の実行は、再開するかキャンセルする。

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.65 |
-| 更新日 | 2026-12-30 |
+| Version | 1.66 |
+| 更新日 | 2026-12-31 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.66（2026-12-31）**: 応答から `restartLost` を外した。続けられない実行は `status` が `FAILED` になり、失敗理由がノードに付く（[execution-graph.md](execution/execution-graph.md) §4.1）。
 
 **Version 1.65（2026-12-30）**: 不具合の修正。default 以外のテナントが `POST /internal/modules/reload` を呼ぶと、全体で共有するリモートの取得元（OCI・S3・Git）の Module が、そのテナントの所有として記録・登録されることがあったのを直す。リモートを読むのは default テナントが呼んだときだけにする（§4.1.4）。
 
@@ -424,7 +426,7 @@ Request:
 - Engine 投入は解決した **version 行の `compiled_json`**（同一版の `source_yaml` で executor を復元）
 - HTTP 受理前に同じ Restore を行う。現行コンパイラで戻せない版（短名 Action、`name` 欠落など）は **422**。実行行・Start work item・`WorkflowStarted` を作らない
 - 永続化: `executions.definition_version_id` に開始版を必ず保存（Start は ReadCommitted 1 tx: `executions` + snapshot + `event_store` + dedup）
-- queued Start の再処理は、非空 graph・正当な runtime checkpoint・同一プロセスの Engine 載荷のいずれかがあれば `engine.Start` しない（Complete のみ）。空グラフかつ checkpoint なしなら Start する（[durability.md](../concepts/durability.md)）
+- 同じ開始の work item を取り直したときは、保存済みのステップがあればそこから続け、無ければ最初から始める（[durability.md](../concepts/durability.md)）
 - Response: 201 Created（Restore できた版の enqueue。成功パスの契約は変えない）。`status` は `ACTIVE`（§3.2.1）
 
 ```json
@@ -563,9 +565,8 @@ Response: 200 OK、Content-Type: application/json。`execution_graph_snapshots` 
 - **atSeq**: 必須（long）。`event_store` のシーケンスに基づく状態ビュー（`ExecutionViewDto`）。リプレイ用途。
 - Response: 200 OK。404 は未存在または Project 未所属。実行リソース許可の外は **403**（`RESOURCE_GRANT_DENIED`）。
 - 現行実装は **スナップショット近似**であり、`atSeq` 時点の厳密な過去状態の完全再構成を保証するものではない（運用上の注意は UI 文言・将来の強化チケットに委ねる）。
-- **`ExecutionViewDto`** は UI の `ExecutionView` に近い camelCase。`displayId`, `resourceId`, `graphId`, `status`, `startedAt`, `updatedAt`, `cancelRequested`, `restartLost`, **`nodes`**。
+- **`ExecutionViewDto`** は UI の `ExecutionView` に近い camelCase。`displayId`, `resourceId`, `graphId`, `status`, `startedAt`, `updatedAt`, `cancelRequested`, **`nodes`**。
 - **`status`**: 実行ステータスの契約の値（§3.2.1）。
-- **`restartLost`**: 開始済み Resume の未分類試行上限など、復旧可能な中断の観測印。このとき `status` は `FAILED` にしない（投影も `Failed` にしない）。checkpoint は残す。
 - **`ExecutionViewDto.nodes[*]`**（`ExecutionViewNodeDto`）の主なフィールド:
   - **`nodeId`**: 実行グラフの **`nodeId`** と一致する識別子（試行単位の実行ノード。旧キー `executionNodeId` は用いない）。
   - **`nodeName`**: 定義上の状態名（**`nodeId` とは別**。旧キー `stateName` は用いない）。

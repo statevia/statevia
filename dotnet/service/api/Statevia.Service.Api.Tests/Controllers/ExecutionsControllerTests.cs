@@ -195,7 +195,9 @@ public sealed class ExecutionsControllerTests
 
         public Task PersistCheckpointAndUnloadAsync(Guid executionId, string nodeId, CancellationToken ct) => Task.CompletedTask;
         public Task RecoverExecutionAsync(Guid executionId, CommandRequestContext requestContext, CancellationToken ct) => Task.CompletedTask;
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(Guid executionId, StartExecutionRequest request, ForkBranchStartPayload? forkBranch, CancellationToken ct) => Task.FromResult(new ExecutionResponse());
         public bool HasStepSaveFailure(Guid executionId) => false;
         public Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct) => Task.CompletedTask;
         public Task<long?> BeginOwnedSessionAsync(Guid executionId, string workerId, TimeSpan leaseDuration, CancellationToken ct) => Task.FromResult<long?>(1);
@@ -234,7 +236,7 @@ public sealed class ExecutionsControllerTests
         // Act
         var executions = new FakeExecutionService
         {
-            StartResult = new ExecutionResponse { DisplayId = "WF-DISP-1", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow, UpdatedAt = null, CancelRequested = false, RestartLost = false }
+            StartResult = new ExecutionResponse { DisplayId = "WF-DISP-1", ResourceId = Guid.NewGuid(), Status = "Running", StartedAt = DateTime.UtcNow, UpdatedAt = null, CancelRequested = false }
         };
 
         var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
@@ -650,7 +652,6 @@ public sealed class ExecutionsControllerTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = null,
                 CancelRequested = false,
-                RestartLost = false,
                 Nodes =
                 [
                     new ExecutionViewNodeDto
@@ -1280,7 +1281,7 @@ public sealed class ExecutionsControllerTests
         // Act
         var executions = new FakeExecutionService
         {
-            ViewResult = new ExecutionViewDto { DisplayId = "E1", ResourceId = Guid.NewGuid().ToString("D"), GraphId = "G1", Status = "ACTIVE", StartedAt = DateTime.UtcNow, UpdatedAt = null, CancelRequested = false, RestartLost = false, Nodes = [] }
+            ViewResult = new ExecutionViewDto { DisplayId = "E1", ResourceId = Guid.NewGuid().ToString("D"), GraphId = "G1", Status = "ACTIVE", StartedAt = DateTime.UtcNow, UpdatedAt = null, CancelRequested = false, Nodes = [] }
         };
         var stream = new ExecutionStreamService(executions, new FakeDisplayIdService { ResolveResult = null }, TimeProvider.System);
         var controller = CreateController(http, executions, stream);

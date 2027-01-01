@@ -23,7 +23,6 @@ export const mockExecutionDto: ExecutionDTO = {
   startedAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-01T00:00:01Z",
   cancelRequested: false,
-  restartLost: false,
   waiting: false
 };
 

@@ -77,7 +77,6 @@ public sealed class DisplayIdServiceImplTests
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CancelRequested = false,
-                RestartLost = false
             });
             await ctx.SaveChangesAsync();
         }

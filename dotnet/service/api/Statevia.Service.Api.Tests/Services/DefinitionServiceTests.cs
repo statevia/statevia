@@ -446,7 +446,6 @@ public sealed partial class DefinitionServiceTests
                 StartedAt = startedAt,
                 UpdatedAt = startedAt.AddMinutes(1),
                 CancelRequested = false,
-                RestartLost = false
             });
             ctx.DisplayIds.Add(new DisplayIdRow { Kind = "execution", DisplayId = "exe-last", ResourceId = executionId, CreatedAt = startedAt });
             await ctx.SaveChangesAsync();

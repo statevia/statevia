@@ -18,6 +18,8 @@ namespace Statevia.Core.Application.Services;
 /// <param name="projection">投影オーケストレータ。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="progressRecorder">実行の状態・待機・Checkpoint の記録。</param>
+/// <param name="terminalRecorder">終端のステップの記録。</param>
+/// <param name="tenantContext">保存する実行のテナントの文脈。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -29,7 +31,9 @@ internal sealed class ExecutionCheckpointService(
     ICoreTransactionExecutor executor,
     ExecutionProjectionOrchestrator projection,
     ILogger<ExecutionCheckpointService> logger,
-    ExecutionProgressRecorder progressRecorder)
+    ExecutionProgressRecorder progressRecorder,
+    ExecutionTerminalRecorder terminalRecorder,
+    ITenantContextAccessor tenantContext)
 {
     /// <summary>同じ実行の「保存して降ろす」処理と、所有の獲得を 1 つずつに並べるゲート。</summary>
     /// <remarks>
@@ -46,20 +50,20 @@ internal sealed class ExecutionCheckpointService(
         SaveGate.EnterAsync(executionId, ct);
 
     /// <summary>
-    /// ステップ完了時に、待機と checkpoint を保存する（Unload しない）。
+    /// Engine の 1 ステップを、渡された断面のまま保存する（Unload しない）。戻るまで、Engine は次の Action を呼ばない。
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// 待機も物理 Join 待ちも無いときは書かない。
-    /// 短寿命の同一 claim 終端では seed lease 行以上の runtime JSON 往復を作らない。
-    /// </para>
-    /// <para>所有中と、所有を手放した後に残った Engine は、その世代が DB と一致するときだけ保存する（一致しなければログのみ）。
-    /// 世代が分からなければ、所有を獲得した Worker がまだいない実行だけ保存する。</para>
-    /// <para>Engine ID が GUID でない、Engine に載っていない、または終端のときは何もしない。終端は Worker のセッションが記録する。</para>
+    /// <para>すべてのステップを保存する。Engine から取り直さないのは、保存した中身と、Engine が次の Action を許したステップを食い違わせないため。</para>
+    /// <para>終端のステップは終端の記録（<see cref="ExecutionTerminalRecorder.RecordStepAsync"/>）にする。所有の登録が無い Engine の終端は書かない
+    /// （待機の保存で所有を手放した直後に残ったもの。保存した Checkpoint を正とする）。</para>
+    /// <para>待機が変わらないステップは 1 文で書く。同じか新しい断面が保存済みなら、成功とみなして何も書かない。</para>
+    /// <para>実行が DB では終端なのに Engine だけが動いていたら、終わった実行を進めないように降ろす。</para>
+    /// <para>Engine ID が GUID でないときは何もしない。</para>
     /// </remarks>
-    /// <param name="stepCheckpoint">ステップの Checkpoint。休止する断面かの判定に使う（保存するのは、ゲートの中で取り直した断面）。</param>
+    /// <param name="stepCheckpoint">ステップの Checkpoint。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存が終わると完了するタスク。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。再試行せずに Engine を打ち切ること。</exception>
     public async Task PersistCheckpointKeepLoadedAsync(ExecutionRuntimeCheckpoint stepCheckpoint, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(stepCheckpoint);
@@ -70,38 +74,65 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
-        // 保存しない実行がほとんどなので、ゲートで待たせる前に、渡された断面で確かめる（Engine から取り直さない）。
-        if (stepCheckpoint.IsTerminal
-            || !await progressRecorder.IsPausePointAsync(executionId, stepCheckpoint, ct).ConfigureAwait(false))
-        {
-            return;
-        }
-
+        // 所有の獲得や、待機を保存して降ろす処理と並べる。
         using var gate = await SaveGate.EnterAsync(executionId, ct).ConfigureAwait(false);
-        var engineGeneration = ownership.GetEngineGenerationOrNull(executionId);
-        if (engine.ExportCheckpoint(engineExecutionId) is not { IsTerminal: false } checkpoint)
-            return;
-
-        // 待つ間に Engine が先へ進んでいたら、進んだ断面で確かめ直す。休止しない断面は、次の休止まで保存しない。
-        if (checkpoint.CheckpointSeq != stepCheckpoint.CheckpointSeq
-            && !await progressRecorder.IsPausePointAsync(executionId, checkpoint, ct).ConfigureAwait(false))
+        if (stepCheckpoint.IsTerminal)
         {
+            await RecordTerminalStepAsync(executionId, stepCheckpoint, ct).ConfigureAwait(false);
             return;
         }
 
-        try
+        var result = await SaveStepAsync(
+                new ExecutionProgress(
+                    executionId,
+                    string.Empty,
+                    stepCheckpoint,
+                    ownership.RequireEngineGeneration(executionId)),
+                ct)
+            .ConfigureAwait(false);
+        if (result is ExecutionProgressResult.AlreadyTerminal
+            && engine.GetSnapshot(engineExecutionId) is { IsTerminal: false })
         {
-            await executor.ExecuteReadCommittedAsync(
-                (uow, innerCt) => progressRecorder.SavePauseAsync(
-                    uow,
-                    new ExecutionProgress(executionId, string.Empty, checkpoint, engineGeneration),
-                    innerCt),
-                ct).ConfigureAwait(false);
+            engine.AbortAndUnload(engineExecutionId);
+            logger.UnloadAfterStepAlreadyTerminal(executionId);
         }
-        catch (ExecutionOwnershipLostException)
-        {
-            logger.KeepLoadedCheckpointRejectedByFencing(executionId);
-        }
+    }
+
+    private async Task RecordTerminalStepAsync(Guid executionId, ExecutionRuntimeCheckpoint checkpoint, CancellationToken ct)
+    {
+        if (ownership.GetGenerationOrNull(executionId) is not { } generation)
+            return;
+
+        await executor.ExecuteReadCommittedAsync(
+                (uow, innerCt) => terminalRecorder.RecordStepAsync(uow, executionId, generation, checkpoint, innerCt),
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>終端でないステップを保存する。待機が変わったときと、適用中の再開を記録するときだけトランザクションを開く。</summary>
+    private async Task<ExecutionProgressResult> SaveStepAsync(ExecutionProgress progress, CancellationToken ct)
+    {
+        // ほかの保存が先に書いた断面なら、DB に触れずに済ませる。
+        var lastSaved = ownership.GetSavedStepOrNull(progress.ExecutionId);
+        var step = SavedStep.From(progress.Checkpoint);
+        if (lastSaved is not null && lastSaved.CheckpointSeq >= step.CheckpointSeq)
+            return ExecutionProgressResult.Stale;
+
+        var tenantId = tenantContext.GetRequiredTenantId();
+        var writeWaits = lastSaved is null || !lastSaved.WaitNodeIds.SetEquals(step.WaitNodeIds);
+        Task<ExecutionProgressResult> SaveAsync(ICoreUnitOfWork uow, CancellationToken innerCt) =>
+            progressRecorder.SaveStepAsync(uow, tenantId, progress, writeWaits, innerCt);
+        var pendingResume = ownership.GetPendingResumeOrNull(progress.ExecutionId);
+        var result = writeWaits || pendingResume is not null
+            ? await executor.ExecuteReadCommittedAsync(SaveAsync, ct).ConfigureAwait(false)
+            : await executor.ExecuteSingleStatementAsync(SaveAsync, ct).ConfigureAwait(false);
+
+        if (result is ExecutionProgressResult.Saved && pendingResume?.IsClosedBy(progress.Checkpoint) == true)
+            ownership.ClearPendingResume(progress.ExecutionId, pendingResume);
+
+        // 書かなかったときは、保存済みの待機がどの断面のものか分からないので、控えを捨てる。
+        ownership.SetSavedStep(progress.ExecutionId, progress.OwnerGeneration, result is ExecutionProgressResult.Saved ? step : null);
+        return result;
     }
 
     /// <summary>
@@ -175,6 +206,14 @@ internal sealed class ExecutionCheckpointService(
             return;
         }
 
+        if (engineGeneration is not { } ownerGeneration)
+        {
+            // どの所有の Engine か分からないので、保存できない。続けても記録を残せないので降ろす。
+            engine.AbortAndUnload(engineExecutionId);
+            logger.UnloadAfterWaitFencingLost(nodeId, executionId);
+            return;
+        }
+
         // ForkExpansion は fire-and-forget のため ExpandFork 完了が Join→decide より遅れることがある。
         // その遅延 Persist が空断面で Unload すると Wait 登録前／登録直後の decide を潰す（初回 Wait 到達不能）。
         if (IsForkExpansionUnloadObsolete(checkpoint, nodeId))
@@ -193,7 +232,7 @@ internal sealed class ExecutionCheckpointService(
             return;
 
         var (result, fenceLost, keepsEngine) = await SavePauseAndReleaseOwnershipAsync(
-                new ExecutionProgress(executionId, nodeId, checkpoint, engineGeneration),
+                new ExecutionProgress(executionId, nodeId, checkpoint, ownerGeneration),
                 ct)
             .ConfigureAwait(false);
 
@@ -221,7 +260,7 @@ internal sealed class ExecutionCheckpointService(
         // DB の owner 列は触らない: TryUpsert 失敗は世代不一致＝他 Worker が正本のまま残すため。
         // メモリだけ Clear するのは「このプロセスが所有を主張しなくなる」ための意図的な非対称である。
         // 保存の間に同じ Worker の別の work item が所有を取り直していたら、所有も Engine もその処理のものなので触らない。
-        if (engineGeneration is { } clearedGeneration && !ownership.TryClear(executionId, clearedGeneration))
+        if (!ownership.TryClear(executionId, ownerGeneration))
         {
             logger.SkipUnloadOwnershipReacquired(executionId, nodeId);
             return;
@@ -258,15 +297,15 @@ internal sealed class ExecutionCheckpointService(
             return await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
-                    var result = await progressRecorder.SavePauseAsync(uow, progress, innerCt).ConfigureAwait(false);
-                    if (result is not ExecutionProgressResult.Paused)
+                    var result = await progressRecorder.SaveAsync(uow, progress, innerCt).ConfigureAwait(false);
+                    if (result is not ExecutionProgressResult.Saved)
                         return (result, false, false);
 
                     // Engine を残すなら、持ち主も残す。動いているのに持ち主がいないと、ほかの Worker が引き継げてしまう。
                     var keepsEngine = ShouldKeepEngine(progress.ExecutionId, progress.NodeId);
-                    if (!keepsEngine && progress.OwnerGeneration is { } generation)
+                    if (!keepsEngine)
                     {
-                        await checkpointStore.TryClearOwnershipAsync(uow, progress.ExecutionId, generation, innerCt)
+                        await checkpointStore.TryClearOwnershipAsync(uow, progress.ExecutionId, progress.OwnerGeneration, innerCt)
                             .ConfigureAwait(false);
                     }
 
@@ -276,7 +315,7 @@ internal sealed class ExecutionCheckpointService(
         }
         catch (ExecutionOwnershipLostException)
         {
-            return (ExecutionProgressResult.Paused, true, false);
+            return (ExecutionProgressResult.Saved, true, false);
         }
     }
 
@@ -314,37 +353,6 @@ internal sealed class ExecutionCheckpointService(
     }
 
     /// <summary>
-    /// 永続済み断面より incoming が遅れているか（古い Fork Unload の上書き防止）。
-    /// </summary>
-    /// <remarks>
-    /// <para>実行グラフのノードは追記だけで増えるので、ノード数を進み具合の第一の目安にする。
-    /// incoming のほうがノードが多ければ、保存済みの断面より後に Export した断面であり、遅れていない。</para>
-    /// <para>ノード数が同じときだけ、待機の有無で見分ける。保存済みに durable な待機があり、incoming に待機も実行中の State も無ければ、
-    /// 待機の登録より前に Export した Fork 展開の断面とみなす。
-    /// 循環で同じ Fork を 2 回訪れたときの 2 回目の Fork 展開は、1 回目の合流の後の待機を再開して進んだ断面なので、
-    /// ノードが増えており、この判定に入らない（入ると保存が飛ばされ、2 回目の合流が起きない）。</para>
-    /// <para>単体テストから到達するため internal。</para>
-    /// </remarks>
-    /// <param name="incoming">これから保存するチェックポイント。</param>
-    /// <param name="stored">保存済みのチェックポイント。</param>
-    /// <returns>incoming が終端でなく、ノード数が少ないか、ノード数が同じで stored にある durable な待機が incoming で消えて実行中の State も無ければ <see langword="true"/>。</returns>
-    internal static bool IsRuntimeCheckpointLessAdvanced(
-        ExecutionRuntimeCheckpoint incoming,
-        ExecutionRuntimeCheckpoint stored)
-    {
-        if (incoming.IsTerminal)
-            return false;
-
-        if (incoming.Graph.Nodes.Count != stored.Graph.Nodes.Count)
-            return incoming.Graph.Nodes.Count < stored.Graph.Nodes.Count;
-
-        // stored に durable Wait があり、incoming が Fork 待ち相当（active/wait 空）なら古い。
-        return stored.PendingWaits.Count > 0
-            && incoming.PendingWaits.Count == 0
-            && incoming.ActiveStates.Count == 0;
-    }
-
-    /// <summary>
     /// Fork 展開後の Persist が、当該 Fork より先の Join / Wait 進行後に遅延したか。
     /// </summary>
     /// <remarks>
@@ -353,7 +361,7 @@ internal sealed class ExecutionCheckpointService(
     /// <c>ExpandFork</c> 完了より先に進みうる。その場合の Unload は decide Wait を失わせる。
     /// </para>
     /// <para>
-    /// 復元では Fork 展開の通知は出ないので、対象は最初の展開の処理が遅れたときだけである。この遅れた Persist が Join → 後続 State の途中で Running の断面を書いて
+    /// Fork 展開の通知は、最初の展開と、合流の前の実行の復元で出る。その処理が遅れると、Persist が Join → 後続 State の途中で Running の断面を書いて
     /// Unload すると、後続の完了（Execution の Completed）が投影されずに失われる。
     /// </para>
     /// <para>

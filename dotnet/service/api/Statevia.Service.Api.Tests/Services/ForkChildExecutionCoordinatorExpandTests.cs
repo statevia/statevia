@@ -183,7 +183,8 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             db.Factory,
             workQueue,
             new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
-            branches: failingBranches);
+            branches: failingBranches,
+            ownership: await HoldOwnershipAsync(db, parentId));
 
         var request = CreateRequest(parentId, definitionId, definitionVersionId);
 
@@ -234,7 +235,8 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             db.Factory,
             new CapturingWorkQueue(),
             new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
-            branches: new ThrowingBranchRepository());
+            branches: new ThrowingBranchRepository(),
+            ownership: await HoldOwnershipAsync(db, parentId));
 
         // Act
         await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
@@ -265,7 +267,8 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             db.Factory,
             workQueue,
             new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
-            branches: new ThrowingBranchRepository());
+            branches: new ThrowingBranchRepository(),
+            ownership: await HoldOwnershipAsync(db, parentId));
 
         // Act
         await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
@@ -327,6 +330,74 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Empty(workQueue.Items);
     }
 
+    /// <summary>
+    /// 展開が上限まで失敗したとき、展開を始めた時点で所有を控えていなければ、親を Failed にせず、Checkpoint も消さずに例外になる。
+    /// </summary>
+    [Fact]
+    public async Task ExpandForkAsync_WhenAttemptsExhaustedWithoutOwnership_WritesNothing()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, Guid.NewGuid(), DateTime.UtcNow);
+        await HoldOwnershipAsync(db, parentId);
+        var workQueue = new CapturingWorkQueue();
+        var sut = CreateSut(
+            db.Factory,
+            workQueue,
+            new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
+            branches: new ThrowingBranchRepository(),
+            ownership: new ExecutionOwnershipTracker());
+
+        // Act
+        await Assert.ThrowsAsync<ExecutionOwnershipLostException>(
+            () => sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None));
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        Assert.Equal(ExecutionProjectionStatuses.Running, (await verify.Executions.SingleAsync(x => x.ExecutionId == parentId)).Status);
+        Assert.True(await verify.ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == parentId));
+        Assert.Empty(workQueue.Items);
+    }
+
+    /// <summary>親が Cancel を受け付け済みか終端なら、子を作らない（受け付けの後に作った子は、Cancel の連鎖が届かず動き続けるため）。</summary>
+    /// <param name="status">親の状態。</param>
+    /// <param name="cancelRequested">Cancel を受け付け済みか。</param>
+    [Theory]
+    [InlineData(ExecutionProjectionStatuses.Running, true)]
+    [InlineData(ExecutionProjectionStatuses.Cancelled, true)]
+    [InlineData(ExecutionProjectionStatuses.Failed, false)]
+    public async Task ExpandForkAsync_WhenParentCancelRequestedOrTerminal_CreatesNoChildren(string status, bool cancelRequested)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        await SeedParentAsync(db.Options, parentId, definitionId, definitionVersionId, DateTime.UtcNow);
+        await using (var seed = new CoreDbContext(db.Options))
+        {
+            var parent = await seed.Executions.SingleAsync(x => x.ExecutionId == parentId);
+            parent.Status = status;
+            parent.CancelRequested = cancelRequested;
+            await seed.SaveChangesAsync();
+        }
+
+        var workQueue = new CapturingWorkQueue();
+        var sut = CreateSut(db.Factory, workQueue, new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 });
+
+        // Act
+        var result = await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        Assert.Empty(result.ChildExecutionIds);
+        Assert.Empty(workQueue.Items);
+        Assert.Equal(1, await verify.Executions.CountAsync());
+    }
+
     /// <summary>展開のリトライ中に Cancel されて終端になった親は、上限に達しても Failed で上書きせず、残りの子への Cancel だけを積む。</summary>
     [Fact]
     public async Task ExpandForkAsync_WhenAttemptsExhaustedButParentAlreadyCancelled_KeepsCancelled()
@@ -338,18 +409,23 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         var definitionVersionId = Guid.NewGuid();
         var childA = Guid.NewGuid();
         await SeedSqliteParentAndPartialChildAsync(db, parentId, definitionId, definitionVersionId, childA, DateTime.UtcNow);
-        await using (var seed = new CoreDbContext(db.Options))
+        var branches = new ThrowingBranchRepository
         {
-            (await seed.Executions.SingleAsync(x => x.ExecutionId == parentId)).Status = ExecutionProjectionStatuses.Cancelled;
-            await seed.SaveChangesAsync();
-        }
-
+            OnFirstList = async () =>
+            {
+                await using var other = new CoreDbContext(db.Options);
+                (await other.Executions.SingleAsync(x => x.ExecutionId == parentId)).Status = ExecutionProjectionStatuses.Cancelled;
+                await other.SaveChangesAsync();
+                throw new InvalidOperationException("simulated read failure");
+            }
+        };
         var workQueue = new CapturingWorkQueue();
         var sut = CreateSut(
             db.Factory,
             workQueue,
             new ForkChildExpansionOptions { MaxAttempts = 1, BaseDelayMs = 0 },
-            branches: new ThrowingBranchRepository());
+            branches: branches,
+            ownership: await HoldOwnershipAsync(db, parentId));
 
         // Act
         await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
@@ -412,6 +488,30 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
 
         // Assert
         await Assert.ThrowsAsync<InvalidOperationException>(act);
+    }
+
+    // 親の Checkpoint を世代 1 にし（無ければ足す）、同じ世代を控えたトラッカーを返す。
+    private static async Task<ExecutionOwnershipTracker> HoldOwnershipAsync(SqliteTestDatabase db, Guid parentId)
+    {
+        await using var seed = new CoreDbContext(db.Options);
+        var checkpoint = await seed.ExecutionCheckpoints.SingleOrDefaultAsync(x => x.ExecutionId == parentId);
+        if (checkpoint is null)
+        {
+            checkpoint = new ExecutionCheckpointDocument
+            {
+                ExecutionId = parentId,
+                CheckpointJson = "{}",
+                SchemaVersion = ExecutionRuntimeCheckpoint.CurrentSchemaVersion,
+                UpdatedAt = DateTime.UtcNow
+            };
+            seed.ExecutionCheckpoints.Add(checkpoint);
+        }
+
+        checkpoint.OwnerGeneration = 1;
+        await seed.SaveChangesAsync();
+        var ownership = new ExecutionOwnershipTracker();
+        ownership.Set(parentId, "worker-a", 1, checkpointSeq: 0);
+        return ownership;
     }
 
     private static ForkChildExecutionCoordinator CreateSut(
@@ -516,7 +616,6 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false,
             SecuritySnapshotJson = """{"securityModelVersion":1}"""
         });
         ctx.ExecutionGraphSnapshots.Add(new ExecutionGraphSnapshotRow
@@ -550,7 +649,6 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
         }
 
@@ -622,7 +720,6 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false,
             SecuritySnapshotJson = """{"securityModelVersion":1}"""
         });
         ctx.ExecutionGraphSnapshots.Add(new ExecutionGraphSnapshotRow
@@ -641,7 +738,6 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         ctx.ExecutionBranches.Add(new ExecutionBranchRow
         {
@@ -677,7 +773,6 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
         ctx.ExecutionBranches.Add(new ExecutionBranchRow
         {
@@ -784,18 +879,27 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
     {
         private readonly ExecutionBranchRepository _inner = new();
 
+        public Func<Task>? OnFirstList { get; set; }
+
         public Task InsertBranchesIdempotentAsync(
             ICoreUnitOfWork uow,
             IReadOnlyList<ExecutionBranchRow> branches,
             CancellationToken ct) =>
             throw new InvalidOperationException("simulated insert failure");
 
-        public Task<IReadOnlyList<ExecutionBranchRow>> ListByParentAndForkNodeAsync(
+        public async Task<IReadOnlyList<ExecutionBranchRow>> ListByParentAndForkNodeAsync(
             ICoreUnitOfWork uow,
             Guid parentExecutionId,
             string forkNodeId,
-            CancellationToken ct) =>
-            _inner.ListByParentAndForkNodeAsync(uow, parentExecutionId, forkNodeId, ct);
+            CancellationToken ct)
+        {
+            var onFirstList = OnFirstList;
+            OnFirstList = null;
+            if (onFirstList is not null)
+                await onFirstList();
+
+            return await _inner.ListByParentAndForkNodeAsync(uow, parentExecutionId, forkNodeId, ct);
+        }
 
         public Task<IReadOnlyList<ExecutionBranchRow>> ListByParentExecutionIdAsync(
             ICoreUnitOfWork uow,

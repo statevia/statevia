@@ -255,18 +255,6 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void SkipKeepLoadedCheckpointInvalidExecutionId(this ILogger logger, string engineExecutionId);
 
     /// <summary>
-    /// Engine に載せたままの checkpoint の保存が、所有の世代（<c>owner_generation</c>）の不一致で拒まれたことを記録する。
-    /// </summary>
-    /// <remarks>別の Worker が所有を引き継いだときに起きる。書き込みはしない。</remarks>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="executionId">実行 ID。</param>
-    [LoggerMessage(
-        EventId = 30009,
-        Level = LogLevel.Warning,
-        Message = "Keep-loaded checkpoint rejected by fencing. ExecutionId={executionId}")]
-    public static partial void KeepLoadedCheckpointRejectedByFencing(this ILogger logger, Guid executionId);
-
-    /// <summary>
     /// 所有を手放すときの Engine からの Unload が例外で失敗したことを記録する。
     /// </summary>
     /// <remarks>手放しはベストエフォートで、失敗しても Worker は止めない。</remarks>
@@ -331,26 +319,22 @@ internal static partial class ExecutionServiceLogMessages
     /// <summary>
     /// 保存しようとした checkpoint が保存済みのものより古いので、上書きせずに保存と Unload を飛ばしたことを記録する。
     /// </summary>
-    /// <remarks>古いとみなすのは、保存しようとした checkpoint が終端でなく、ノードが少ないか、保存済みにあった待機が消えて実行中の状態も無いとき。古い断面で新しい待機の状態を消さないための防御。</remarks>
+    /// <remarks>古いとみなすのは、保存しようとした checkpoint の連番（<c>checkpointSeq</c>）が、保存済みの連番より小さいとき。古い断面で新しい待機の状態を消さないための防御。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="nodeId">保存を要求したノード ID（待機のノード、または Fork の元ノード）。</param>
-    /// <param name="storedPendingWaits">保存済みの checkpoint の待機の数。</param>
-    /// <param name="incomingPendingWaits">保存しようとした checkpoint の待機の数。</param>
-    /// <param name="storedNodes">保存済みの checkpoint のノードの数。</param>
-    /// <param name="incomingNodes">保存しようとした checkpoint のノードの数。</param>
+    /// <param name="storedCheckpointSeq">保存済みの checkpoint の連番。</param>
+    /// <param name="incomingCheckpointSeq">保存しようとした checkpoint の連番。</param>
     [LoggerMessage(
         EventId = 30015,
         Level = LogLevel.Warning,
-        Message = "Skip stale checkpoint persist that would overwrite newer Wait state. ExecutionId={executionId} NodeId={nodeId} StoredPendingWaits={storedPendingWaits} IncomingPendingWaits={incomingPendingWaits} StoredNodes={storedNodes} IncomingNodes={incomingNodes}")]
+        Message = "Skip stale checkpoint persist that would overwrite newer Wait state. ExecutionId={executionId} NodeId={nodeId} StoredCheckpointSeq={storedCheckpointSeq} IncomingCheckpointSeq={incomingCheckpointSeq}")]
     public static partial void SkipStaleCheckpointPersist(
         this ILogger logger,
         Guid executionId,
         string nodeId,
-        int storedPendingWaits,
-        int incomingPendingWaits,
-        int storedNodes,
-        int incomingNodes);
+        long storedCheckpointSeq,
+        long incomingCheckpointSeq);
 
     /// <summary>
     /// Fork の展開から遅れて届いた保存と Unload の要求のうち、実行が既に Fork の先へ進んでいたので Unload を飛ばしたことを記録する。
@@ -453,6 +437,17 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void UnloadAfterWaitAlreadyTerminal(this ILogger logger, Guid executionId, string nodeId);
 
     /// <summary>
+    /// ステップを保存しようとしたときには実行が DB で終端になっていたので、保存せずに Engine から降ろしたことを記録する。
+    /// </summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 30043,
+        Level = LogLevel.Information,
+        Message = "Unloaded execution without persisting the step because it had already reached a terminal state. ExecutionId={executionId}")]
+    public static partial void UnloadAfterStepAlreadyTerminal(this ILogger logger, Guid executionId);
+
+    /// <summary>
     /// 進まない実行の見張り（no-progress watchdog）が、時間切れの実行を Engine から外したことを記録する。
     /// </summary>
     /// <remarks>外す前の checkpoint の保存は、待機か未完了の物理 Join があるときだけ行う。待機があるときは見張りの前に別の経路で保存して外すので、ここで保存するのはほぼ未完了の物理 Join があるときに限られる。</remarks>
@@ -490,7 +485,7 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void QueuedStartSkippedAfterCancel(this ILogger logger, Guid executionId, Guid tenantId);
 
     /// <summary>
-    /// キューの開始の work item を、実行が既に Engine に載ったことがある（実行グラフか checkpoint がある）ので何もせずに終えたことを記録する。
+    /// キューの開始の work item で、保存済みのステップがあったので、最初からではなく復元して続けたことを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
@@ -498,57 +493,43 @@ internal static partial class ExecutionServiceLogMessages
     [LoggerMessage(
         EventId = 30024,
         Level = LogLevel.Information,
-        Message = "Skipped queued Start because execution is already hydrated. ExecutionId={executionId} TenantId={tenantId}")]
-    public static partial void QueuedStartSkippedAlreadyHydrated(this ILogger logger, Guid executionId, Guid tenantId);
+        Message = "Queued Start resumes the execution from its saved step. ExecutionId={executionId} TenantId={tenantId}")]
+    public static partial void QueuedStartRestored(this ILogger logger, Guid executionId, Guid tenantId);
 
     /// <summary>
-    /// Engine に載せる前の実行を、work item の恒久的な失敗で Failed にしたことを記録する。
+    /// 続けられない実行を、Engine に載せずに終えたことを記録する。
     /// </summary>
+    /// <remarks>原因の例外は、この前に Worker が記録する。途中のノードが無いとき（ノードの完了と次の開始のあいだで止まった、合流待ち）は件数 0 で、失敗理由はこのログにだけ残る。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="tenantId">テナント ID。</param>
+    /// <param name="status">書いた終端の status。</param>
+    /// <param name="failureCode">失敗理由の公開コード。Cancel の適用の途中なら null。</param>
+    /// <param name="failedNodeCount">失敗理由を残したノードの数。</param>
     [LoggerMessage(
         EventId = 30025,
         Level = LogLevel.Error,
-        Message = "Marked unstarted execution as Failed after a permanent work item failure. ExecutionId={executionId} TenantId={tenantId}")]
-    public static partial void UnstartedPermanentFailureMarked(this ILogger logger, Guid executionId, Guid tenantId);
+        Message = "Ended an execution that cannot continue. ExecutionId={executionId} TenantId={tenantId} Status={status} FailureCode={failureCode} FailedNodeCount={failedNodeCount}")]
+    public static partial void UnrecoverableExecutionEnded(
+        this ILogger logger,
+        Guid executionId,
+        Guid tenantId,
+        string status,
+        string? failureCode,
+        int failedNodeCount);
 
     /// <summary>
-    /// 未分類の例外で試行の上限に達したが、実行が既に Engine に載ったことがあるので Failed にせず checkpoint を残したことを記録する。
+    /// 回復の work item で、保存済みのステップが無かったので何もしなかったことを記録する。
     /// </summary>
-    /// <remarks>実行には <c>restartLost</c> を付ける。</remarks>
+    /// <remarks>まだ始まっていない実行は、開始の work item が始める。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="tenantId">テナント ID。</param>
     [LoggerMessage(
         EventId = 30026,
-        Level = LogLevel.Warning,
-        Message = "Kept checkpoint after unclassified attempt limit on a hydrated execution. ExecutionId={executionId} TenantId={tenantId}")]
-    public static partial void HydratedAttemptLimitKeptCheckpoint(this ILogger logger, Guid executionId, Guid tenantId);
-
-    /// <summary>
-    /// 最初の待機より前でプロセスが止まった実行を、開始の work item を取り直したときに Failed にしたことを記録する。
-    /// </summary>
-    /// <remarks>input・output・例外の本文は出さない。閉じたノードが無いとき（ノードの完了と次の開始のあいだで止まった）は件数 0、状態名は空。実行グラフ JSON を読めなかったときは書き換えずに Failed にし、<c>GraphReadable=false</c> で区別する。</remarks>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="tenantId">テナント ID。</param>
-    /// <param name="interruptedNodeCount">失敗理由を残したノードの数。</param>
-    /// <param name="stateName">最初に閉じたノードの状態名。</param>
-    /// <param name="failureCode">ノードに残した公開コード。</param>
-    /// <param name="graphReadable">実行グラフ JSON を読めたか。</param>
-    [LoggerMessage(
-        EventId = 30027,
-        Level = LogLevel.Warning,
-        Message = "Marked execution as Failed because the process running it stopped before its first Wait. ExecutionId={executionId} TenantId={tenantId} InterruptedNodeCount={interruptedNodeCount} StateName={stateName} FailureCode={failureCode} GraphReadable={graphReadable}")]
-    public static partial void InterruptedExecutionMarkedFailed(
-        this ILogger logger,
-        Guid executionId,
-        Guid tenantId,
-        int interruptedNodeCount,
-        string stateName,
-        string failureCode,
-        bool graphReadable);
+        Level = LogLevel.Information,
+        Message = "Skipped recovery because the execution has no saved step yet. ExecutionId={executionId} TenantId={tenantId}")]
+    public static partial void RecoverySkippedBeforeFirstStep(this ILogger logger, Guid executionId, Guid tenantId);
 
     /// <summary>HTTP の再開・イベント送信を受け付け、<c>Resume</c> の work item を積んだことを記録する。</summary>
     /// <remarks>適用（Engine で待機を解消すること）は Worker が後で行う。イベント送信では、照合した待機のノード ID と許可イベントの表記を出す。</remarks>
@@ -671,18 +652,17 @@ internal static partial class ExecutionServiceLogMessages
         Message = "Failed to project the saved checkpoint before discarding it; the graph stays behind. ExecutionId={executionId}")]
     public static partial void ProjectBeforeDiscardFailed(this ILogger logger, Exception exception, Guid executionId);
 
-    /// <summary>
-    /// 適用した再開が保存されていないので、適用済みと記録せずに、保存済みの待機からやり直すことを記録する。
-    /// </summary>
-    /// <remarks>続けて出るときは、Engine の実行の枠が埋まっていて、再開が進めていない可能性がある。</remarks>
+    /// <summary>取り直した <c>Resume</c> の work item が適用済みだったので、再開を適用せずに、保存済みの続きだけを進めることを記録する。</summary>
+    /// <remarks>待機を閉じたステップを保存した後に Worker が止まると起きる。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="nodeId">再開した待機のノード ID。</param>
+    /// <param name="tenantId">テナント ID。</param>
+    /// <param name="nodeId">work item が指した待機のノード ID。</param>
     [LoggerMessage(
-        EventId = 30040,
-        Level = LogLevel.Warning,
-        Message = "The applied resume was not saved and will be applied again. ExecutionId={executionId} NodeId={nodeId}")]
-    public static partial void AppliedResumeNotSaved(this ILogger logger, Guid executionId, string nodeId);
+        EventId = 30042,
+        Level = LogLevel.Information,
+        Message = "The resume was already applied; continuing from the saved state. ExecutionId={executionId} TenantId={tenantId} NodeId={nodeId}")]
+    public static partial void ResumeAlreadyApplied(this ILogger logger, Guid executionId, Guid tenantId, string nodeId);
 
     /// <summary>
     /// 分岐の子の終わりを待つ親を Checkpoint から載せ直しただけで、進むものが無いので、保存せずに Engine から降ろしたことを記録する。

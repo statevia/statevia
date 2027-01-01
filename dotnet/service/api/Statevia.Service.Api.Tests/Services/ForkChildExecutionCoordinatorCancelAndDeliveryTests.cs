@@ -173,7 +173,6 @@ public sealed class ForkChildExecutionCoordinatorCancelAndDeliveryTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         });
 
         foreach (var childId in new[] { childA, childB })
@@ -188,7 +187,6 @@ public sealed class ForkChildExecutionCoordinatorCancelAndDeliveryTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
         }
 

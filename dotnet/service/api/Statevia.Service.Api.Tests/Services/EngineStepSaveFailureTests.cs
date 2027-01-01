@@ -100,20 +100,114 @@ public sealed class EngineStepSaveFailureTests
         Assert.False(host.Ownership.HasStepSaveFailure(ExecutionId));
     }
 
-    /// <summary>終端のステップでは保存を呼ばず、投影の更新だけを積む（終端は Worker のセッションが記録する）。</summary>
+    /// <summary>所有を失っていたら、やり直さずに Engine を打ち切り、例外を返して次の Action を呼ばせない。</summary>
     [Fact]
-    public async Task Accept_WhenTerminal_SkipsSaveAndEnqueuesProjection()
+    public async Task Accept_WhenOwnershipLost_AbortsWithoutRetry()
     {
         // Arrange
-        using var host = await StepSaveHost.StartAsync(saveFailures: int.MaxValue);
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
+        host.OnSave = _ => throw new ExecutionOwnershipLostException("lost");
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => host.AcceptAsync(isTerminal: false));
+
+        // Assert
+        Assert.IsType<ExecutionOwnershipLostException>(exception);
+        Assert.Equal(1, host.SaveCalls);
+        Assert.Equal(["Abort marked=True", "Unload marked=True"], host.EngineCalls);
+    }
+
+    /// <summary>テナントを引く読み取りが失敗しても、展開の失敗として引き継ぎに回す（合流待ちとして降ろすと、子の無い親が取り残される）。</summary>
+    [Fact]
+    public async Task ExpandFork_WhenTenantLookupThrows_MarksOwnershipThenAborts()
+    {
+        // Arrange
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
+        host.TenantLookupException = new TimeoutException("db is down");
+
+        // Act
+        var exception = await Record.ExceptionAsync(host.ExpandForkAsync);
+
+        // Assert
+        Assert.IsType<TimeoutException>(exception);
+        Assert.Equal(["Abort marked=True", "Unload marked=True"], host.EngineCalls);
+    }
+
+    /// <summary>停止で通知のハンドラを外しても、Checkpoint の渡し先は残す（外すと、Engine が保存せずに次の Action を呼ぶ）。</summary>
+    [Fact]
+    public async Task Stop_KeepsCheckpointSink()
+    {
+        // Arrange
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
+
+        // Act
+        await host.StopAsync();
+
+        // Assert
+        Assert.True(host.HasSink);
+    }
+
+    /// <summary>合流を処理している Fork の展開の通知は、展開せずに終え、Engine を打ち切らない。</summary>
+    [Fact]
+    public async Task ExpandFork_WhileJoining_DoesNotExpandOrAbort()
+    {
+        // Arrange
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
+        host.Ownership.MarkJoining(ExecutionId, "fork-1");
+
+        // Act
+        var exception = await Record.ExceptionAsync(host.ExpandForkAsync);
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Empty(host.EngineCalls);
+    }
+
+    /// <summary>所有の控えも実行のテナントも無ければ（実行が消えている）、保存できたことにせず、やり直さずに打ち切る。</summary>
+    [Fact]
+    public async Task Accept_WhenTenantMissing_AbortsWithoutSaving()
+    {
+        // Arrange
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
+        host.TenantExists = false;
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => host.AcceptAsync(isTerminal: false));
+
+        // Assert
+        Assert.IsType<ExecutionOwnershipLostException>(exception);
+        Assert.Equal(0, host.SaveCalls);
+        Assert.Equal(["Abort marked=True", "Unload marked=True"], host.EngineCalls);
+    }
+
+    /// <summary>終端のステップも保存してから、投影の更新を積む。</summary>
+    [Fact]
+    public async Task Accept_WhenTerminal_SavesAndEnqueuesProjection()
+    {
+        // Arrange
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
 
         // Act
         await host.AcceptAsync(isTerminal: true);
 
         // Assert
-        Assert.Equal(0, host.SaveCalls);
-        Assert.Empty(host.EngineCalls);
+        Assert.Equal(1, host.SaveCalls);
         Assert.Equal(1, host.ProjectionEnqueues);
+    }
+
+    /// <summary>分岐の展開が例外で終わったら、所有に記録してから Engine を打ち切り、保存済みの Checkpoint からの引き継ぎに任せる。</summary>
+    [Fact]
+    public async Task ExpandFork_WhenHandlerThrows_MarksOwnershipThenAborts()
+    {
+        // Arrange
+        using var host = await StepSaveHost.StartAsync(saveFailures: 0);
+
+        // Act
+        var exception = await Record.ExceptionAsync(host.ExpandForkAsync);
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Equal(["Abort marked=True", "Unload marked=True"], host.EngineCalls);
     }
 
     /// <summary>投影の更新を積めなくても、受け取りは成功する（投影の失敗で実行を止めない）。</summary>
@@ -153,12 +247,14 @@ public sealed class EngineStepSaveFailureTests
         private readonly ServiceProvider _provider;
         private readonly EngineHandlerRegistrationService _registrar;
         private ICheckpointSink? _sink;
+        private Func<ForkExpansionEvent, Task>? _expandFork;
 
         private StepSaveHost(int saveFailures, bool projectionFails)
         {
             var engine = CallbackProxy.Create<IExecutionEngine>((method, args) => method switch
             {
                 nameof(IExecutionEngine.SetCheckpointSink) => _sink = (ICheckpointSink?)args[0],
+                nameof(IExecutionEngine.SetForkExpansionHandler) => _expandFork = (Func<ForkExpansionEvent, Task>?)args[0],
                 nameof(IExecutionEngine.GetSnapshot) => new ExecutionSnapshot
                 {
                     ExecutionId = (string)args[0]!,
@@ -188,13 +284,16 @@ public sealed class EngineStepSaveFailureTests
                     ? Task.FromException(new InvalidOperationException("enqueue failed"))
                     : Task.CompletedTask;
             });
-            var platform = CallbackProxy.Create<IPlatformDataAccess>((_, _) =>
-                Task.FromResult<ExecutionTenantLookup?>(new(TestTenantIds.T1TenantId, "t1", TenantLifecycle.Active)));
+            var platform = CallbackProxy.Create<IPlatformDataAccess>((_, _) => TenantLookupException is { } lookupException
+                ? Task.FromException<ExecutionTenantLookup?>(lookupException)
+                : Task.FromResult<ExecutionTenantLookup?>(TenantExists ? new(TestTenantIds.T1TenantId, "t1", TenantLifecycle.Active) : null));
 
             _provider = new ServiceCollection()
                 .AddSingleton<ITenantContextAccessor, TenantContextAccessor>()
                 .AddSingleton(platform)
                 .AddSingleton(executions)
+                .AddSingleton(CallbackProxy.Create<IForkExpansionHostHandler>((_, _) =>
+                    Task.FromException(new InvalidOperationException("expansion failed"))))
                 .BuildServiceProvider();
             _registrar = new EngineHandlerRegistrationService(
                 _provider.GetRequiredService<IServiceScopeFactory>(),
@@ -212,6 +311,12 @@ public sealed class EngineStepSaveFailureTests
 
         public Action<int>? OnSave { get; set; }
 
+        public bool TenantExists { get; set; } = true;
+
+        public Exception? TenantLookupException { get; set; }
+
+        public bool HasSink => _sink is not null;
+
         public int SaveCalls { get; private set; }
 
         public int ProjectionEnqueues { get; private set; }
@@ -228,6 +333,17 @@ public sealed class EngineStepSaveFailureTests
         public Task AcceptAsync(bool isTerminal, CancellationToken discarded = default) =>
             _sink!.AcceptAsync(CreateCheckpoint(isTerminal), discarded).AsTask();
 
+        public Task StopAsync() => _registrar.StopAsync(CancellationToken.None);
+
+        public Task ExpandForkAsync() =>
+            _expandFork!(new ForkExpansionEvent(
+                ExecutionId.ToString("D"),
+                "Fork",
+                "fork-1",
+                [],
+                WorkflowInput: null,
+                new ForkParentContext(Vars: null, States: null, ExecutionId.ToString("D"))));
+
         public void Dispose()
         {
             _registrar.Dispose();
@@ -242,7 +358,6 @@ public sealed class EngineStepSaveFailureTests
                 IsCompleted = isTerminal,
                 ActiveStates = [],
                 StateAttempts = new Dictionary<string, int>(),
-                StateOutputs = new Dictionary<string, JsonElement?>(),
                 AppliedPublishClientEventIds = [],
                 AppliedCancelClientEventIds = [],
                 Context = new CheckpointContextData { States = new Dictionary<string, JsonElement?>() },

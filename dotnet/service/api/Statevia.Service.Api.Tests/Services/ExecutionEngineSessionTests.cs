@@ -83,7 +83,6 @@ public sealed class ExecutionEngineSessionTests
             DefinitionName = "def",
             ActiveStates = [],
             StateAttempts = new Dictionary<string, int>(StringComparer.Ordinal),
-            StateOutputs = new Dictionary<string, JsonElement?>(StringComparer.Ordinal),
             AppliedPublishClientEventIds = [],
             AppliedCancelClientEventIds = [],
             Context = new CheckpointContextData

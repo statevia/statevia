@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.39 |
+| Version | 1.40 |
 | 更新日 | 2026-12-31 |
+
+**Version 1.40（2026-12-31）**: `execution_runtime_checkpoints` に `restore_count` を足し、`checkpoint_seq` を Engine が付けた番号に合わせた（マイグレーション `AlignCheckpointSeqWithEngine`）。`executions.restart_lost` を削除した（マイグレーション `DropExecutionRestartLost`）。
 
 **Version 1.39（2026-12-31）**: `command_dedup` に `expires_at` の索引を足した（マイグレーション `AddCommandDedupExpiresAtIndex`）。期限切れの記録を定期的に消すようにした。列は変えていない。
 
@@ -272,7 +274,6 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | started_at | timestamptz | NOT NULL | 開始日時 |
 | updated_at | timestamptz | NOT NULL | 最終更新日時 |
 | cancel_requested | boolean | NOT NULL | キャンセル要求有無 |
-| restart_lost | boolean | NOT NULL | 再起動で失効したか（U8） |
 | security_snapshot_json | text | NULL | Start 時点の `ExecutionSecuritySnapshot` JSON（E4 · 認可用 BLOB。新規 Start は NOT NULL）。検索・集計は別投影テーブル想定（`jsonb` 非採用） |
 
 索引:
@@ -371,7 +372,8 @@ Hosted Runtime が Fork を物理子 execution に展開したときの親子リ
 | owner_worker_id | varchar(128) | NULL | 実行中の Worker ID。Wait 中 / 未所有は NULL |
 | lease_until | timestamptz | NULL | 所有 lease の UTC 期限（recovery 検知用） |
 | owner_generation | bigint | NOT NULL | fencing token。所有獲得のたびに +1 |
-| checkpoint_seq | bigint | NOT NULL, 既定 0 | 保存の連番。`checkpoint_json` を保存するたびに +1。所有の獲得・lease の延長・所有の解放では変えない。所有の種の行は 0、所有なしで初めて保存した行は 1 から始まる |
+| checkpoint_seq | bigint | NOT NULL, 既定 0 | 保存の連番。Engine が Checkpoint に入れた番号（`checkpointSeq`）を写す。所有の獲得・lease の延長・所有の解放では変えない。0 は、所有の獲得が作っただけで、まだ何も保存していないことを表す |
+| restore_count | integer | NOT NULL, 既定 0 | 復元の連続回数。ノードが新しく完了しないまま続けて Restore した回数で、完了を保存すると 0 に戻る |
 
 **インデックス:** `lease_until`（期限切れ所有スキャン）。ステップ完了・heartbeat 更新は `owner_generation` 一致条件付き。
 
@@ -765,7 +767,6 @@ erDiagram
     timestamptz started_at
     timestamptz updated_at
     boolean cancel_requested
-    boolean restart_lost
     text security_snapshot_json
   }
 
@@ -1030,6 +1031,7 @@ erDiagram
     timestamptz lease_until
     bigint owner_generation
     bigint checkpoint_seq
+    int restore_count
   }
 
   execution_work_items {
@@ -1160,6 +1162,8 @@ erDiagram
 | `20261222113300_DropExecutionCursors` | 書き手も読み手も無くなった `execution_cursors` を削除。Down は空のテーブルを作り直すだけ。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版は終端の記録で `execution_cursors` の行を消すので、表が無いと終端を記録できない） |
 | `20261231005404_AddCommandDedupIdempotencyKeyIndex` | `command_dedup.idempotency_key` に索引を足す |
 | `20261231103104_AddCommandDedupExpiresAtIndex` | `command_dedup.expires_at` に索引を足す（期限切れの記録の削除で使う） |
+| `20261231111645_AlignCheckpointSeqWithEngine` | `execution_runtime_checkpoints.restore_count` を足し、`checkpoint_seq` を Checkpoint の中の番号に合わせる |
+| `20261231121855_DropExecutionRestartLost` | `executions.restart_lost` を削除。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版はこの列を読み書きする） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

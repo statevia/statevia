@@ -7,8 +7,8 @@ namespace Statevia.Core.Application.Services;
 
 /// <summary>終端でない実行の記録（実行の状態・待機・Checkpoint）を、参加中のトランザクションに書く。</summary>
 /// <remarks>
-/// <para>操作は 2 つ。「休止」（<see cref="SavePauseAsync"/>）は、待機か分岐の合流待ちの断面を保存する。
-/// 「進行中の更新」（<see cref="RecordProgressAsync"/>）は、開始・再開・recovery・合流を Engine に適用した後の記録で、休止する断面なら休止として保存する。
+/// <para>どの断面も同じ中身（状態・待機・Checkpoint）で保存する。Engine のステップごとの保存は <see cref="SaveStepAsync"/>、
+/// 開始・再開・recovery・合流を Engine に適用した後の記録は <see cref="RecordProgressAsync"/>、実行を降ろす前の保存は <see cref="SaveAsync"/>。
 /// 終端の記録は <see cref="ExecutionTerminalRecorder"/> が受け持つ。</para>
 /// <para>グラフは書かない。呼び出し元がコミットの後に投影を積む。グラフの書き込みに失敗しても、実行の記録は失われない。</para>
 /// <para>書くのは、断面を取る前に控えた所有の世代が DB と一致するときだけ。一致しなければ <see cref="ExecutionOwnershipLostException"/> で、トランザクション全体を戻す。</para>
@@ -20,9 +20,9 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executions">実行の状態の書き込み。</param>
 /// <param name="executionWaits">待機の書き込み。</param>
 /// <param name="checkpointStore">Checkpoint の保存と所有の確かめ。</param>
+/// <param name="resumeRecorder">適用中の再開の記録。</param>
 /// <param name="terminalRecorder">Engine が先に終端へ着いていたときの終端の記録。</param>
 /// <param name="logger">構造化ログ。</param>
-/// <param name="forkChildCoordinator">分岐の合流待ちの判定（任意）。</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Major Code Smell",
     "S107:Methods should not have too many parameters",
@@ -33,28 +33,71 @@ internal sealed class ExecutionProgressRecorder(
     IExecutionRepository executions,
     IExecutionWaitRepository executionWaits,
     IExecutionCheckpointStore checkpointStore,
+    ExecutionResumeRecorder resumeRecorder,
     ExecutionTerminalRecorder terminalRecorder,
-    ILogger<ExecutionProgressRecorder> logger,
-    IForkChildExecutionCoordinator? forkChildCoordinator = null)
+    ILogger<ExecutionProgressRecorder> logger)
 {
-    /// <summary>再開の起点として保存する断面か。待機があるか、分岐の子の終わりを待っているとき。</summary>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="checkpoint">Engine から取った断面。</param>
+    /// <summary>所有を持つ Engine の 1 ステップを保存する。待機が変わったときだけ、待機も書く。</summary>
+    /// <remarks>
+    /// <para>待機が変わらず、適用中の再開も無ければ 1 文で書き終わるので、トランザクションの無いユニットオブワークで呼んでよい。
+    /// 待機を書くとき（<paramref name="writeWaits"/>）と、適用中の再開があるときは、片方だけが残らないように、トランザクションの中で呼ぶ。</para>
+    /// <para>書けなかったときだけ、実行の状態・所有・保存済みの連番を読んで理由を分ける。</para>
+    /// </remarks>
+    /// <param name="uow">ユニットオブワーク。</param>
+    /// <param name="tenantId">実行のテナント ID。</param>
+    /// <param name="progress">保存する断面。</param>
+    /// <param name="writeWaits">待機も書くか。</param>
     /// <param name="ct">キャンセル。</param>
-    /// <returns>保存するなら <see langword="true"/>。</returns>
-    public async Task<bool> IsPausePointAsync(Guid executionId, ExecutionRuntimeCheckpoint checkpoint, CancellationToken ct) =>
-        checkpoint.PendingWaits.Count > 0
-        || (forkChildCoordinator is not null
-            && await forkChildCoordinator.HasPendingPhysicalJoinBranchesAsync(executionId, ct).ConfigureAwait(false));
+    /// <returns>保存したか、書かなかった理由。</returns>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。何も書かない。</exception>
+    /// <exception cref="InvalidOperationException">書けない理由が分からないとき（テナントの食い違いなど）。保存できたことにはしない。</exception>
+    public async Task<ExecutionProgressResult> SaveStepAsync(
+        ICoreUnitOfWork uow,
+        Guid tenantId,
+        ExecutionProgress progress,
+        bool writeWaits,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        var step = new ExecutionStepSave(tenantId, CreateUpsert(progress));
+        if (!await checkpointStore.TrySaveStepAsync(uow, step, ct).ConfigureAwait(false))
+            return await ExplainUnsavedStepAsync(uow, progress, ct).ConfigureAwait(false);
 
-    /// <summary>休止: 実行の状態・待機・Checkpoint を書く。所有は手放さない。</summary>
+        if (writeWaits)
+            await ReplaceWaitsAsync(uow, progress, ct).ConfigureAwait(false);
+
+        await resumeRecorder.RecordIfClosedAsync(uow, progress.ExecutionId, progress.Checkpoint, ct).ConfigureAwait(false);
+        return ExecutionProgressResult.Saved;
+    }
+
+    private async Task<ExecutionProgressResult> ExplainUnsavedStepAsync(
+        ICoreUnitOfWork uow,
+        ExecutionProgress progress,
+        CancellationToken ct)
+    {
+        var status = await executions.LockAndGetStatusAsync(uow, progress.ExecutionId, ct).ConfigureAwait(false);
+        if (status is null || ExecutionProjectionStatuses.IsTerminal(status))
+            return ExecutionProgressResult.AlreadyTerminal;
+
+        await EnsureOwnershipHeldAsync(uow, progress, ct).ConfigureAwait(false);
+        var stored = await checkpointStore.GetByExecutionIdAsync(uow, progress.ExecutionId, ct).ConfigureAwait(false);
+        if (stored is null || stored.CheckpointSeq < progress.Checkpoint.CheckpointSeq)
+        {
+            throw new InvalidOperationException(
+                $"The step {progress.Checkpoint.CheckpointSeq} of execution '{progress.ExecutionId:D}' (generation {progress.OwnerGeneration}) was not saved.");
+        }
+
+        return ExecutionProgressResult.Stale;
+    }
+
+    /// <summary>実行の状態・待機・Checkpoint を書く。所有は手放さない。</summary>
     /// <remarks>待機は断面のものに置き換える。断面に無い待機は解決済みなので消える。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="progress">記録する断面。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>保存したか、書かなかった理由。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">控えた世代が DB と違うとき。世代が分からず、所有を獲得した Worker がいた実行のときも。</exception>
-    public async Task<ExecutionProgressResult> SavePauseAsync(
+    /// <exception cref="ExecutionOwnershipLostException">控えた世代が DB と違うとき。</exception>
+    public async Task<ExecutionProgressResult> SaveAsync(
         ICoreUnitOfWork uow,
         ExecutionProgress progress,
         CancellationToken ct)
@@ -70,257 +113,143 @@ internal sealed class ExecutionProgressRecorder(
             return ExecutionProgressResult.Stale;
         }
 
-        await SaveWaitsAndCheckpointAsync(uow, progress, stored, ct).ConfigureAwait(false);
-        return ExecutionProgressResult.Paused;
+        await SaveWaitsAndCheckpointAsync(uow, progress, ct).ConfigureAwait(false);
+        return ExecutionProgressResult.Saved;
     }
-
-    /// <summary>休止のうち、実行の行を同じトランザクションで足したばかりの開始で使う。待機と Checkpoint だけを書く。</summary>
-    /// <remarks>実行の状態は、呼び出し元が行と一緒に書いている。新しい実行なので、終端・古い断面・ほかの持ち主は確かめない。</remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="progress">記録する断面。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>保存が終わると完了するタスク。</returns>
-    public Task SaveNewExecutionPauseAsync(ICoreUnitOfWork uow, ExecutionProgress progress, CancellationToken ct) =>
-        SaveWaitsAndCheckpointAsync(uow, progress, stored: null, ct);
 
     /// <summary>進行中の更新を、今の Engine の断面から書く。</summary>
     /// <remarks>
     /// 断面を取ってからコミットするまでに、ほかの保存に追い越されないように、呼び出し元は
     /// <see cref="ExecutionCheckpointService.EnterSaveGateAsync"/> に入ってから呼ぶ。
-    /// 休止しない断面なのに、入口の所有を手放していたら例外にする（この後の終端を記録できないため）。
+    /// まだ動いている断面なのに、入口の所有を手放していたら例外にする（この後のステップを保存できないため）。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="source">処理の入口で控えた所有。所有を持たない経路は null。</param>
-    /// <param name="resolvedWaitNodeId">再開で解けた待機のノード ID。無ければ null。</param>
+    /// <param name="source">処理の入口で控えた所有。控えていなければ null（載っている Engine の世代を使う）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>何を書いたか。Engine に載っていなければ、何も書かずに <see cref="ExecutionProgressResult.NotLoaded"/>。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。再開した待機が、Engine でまだ終わっていないとき（保存済みの断面からやり直させる）。</exception>
+    /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
     public async Task<ExecutionProgressResult> RecordFromEngineAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         ExecutionGraphSource? source,
-        string? resolvedWaitNodeId,
         CancellationToken ct)
     {
         var ownerGeneration = source?.OwnerGeneration ?? ownership.GetEngineGenerationOrNull(executionId);
         if (engine.ExportCheckpoint(executionId.ToString()) is not { } checkpoint)
             return ExecutionProgressResult.NotLoaded;
 
-        // 再開した待機がまだ終わっていない（Engine の実行の枠が空かないときなど）。適用済みと記録して降ろすと、再開が失われる。
-        if (resolvedWaitNodeId is not null && !checkpoint.IsTerminal && HasPendingWait(checkpoint, resolvedWaitNodeId))
-            throw ResumeNotSaved(executionId, resolvedWaitNodeId);
-
-        var isPausePoint = !checkpoint.IsTerminal
-            && await IsPausePointAsync(executionId, checkpoint, ct).ConfigureAwait(false);
         var result = await RecordProgressAsync(
                 uow,
-                new ExecutionProgress(executionId, resolvedWaitNodeId ?? string.Empty, checkpoint, ownerGeneration),
-                isPausePoint,
-                resolvedWaitNodeId,
+                new ExecutionProgress(
+                    executionId,
+                    string.Empty,
+                    checkpoint,
+                    ownerGeneration ?? ownership.RequireEngineGeneration(executionId)),
                 ct)
             .ConfigureAwait(false);
-        if (result is ExecutionProgressResult.Running)
+        if (result is ExecutionProgressResult.Saved && checkpoint.Phase is ExecutionPhase.Running)
             ownership.EnsureSessionStillOwned(executionId, source);
 
         return result;
     }
 
-    /// <summary>再開を適用した Engine が既に降りていたとき、その先の断面が保存されているかを確かめる。</summary>
-    /// <remarks>
-    /// 待機に着いた側が保存して降ろしたのなら、その保存を正とし、状態は書き直さない。
-    /// 保存済みの Checkpoint がまだ同じ待機を持っていれば、再開した結果はどこにも残っていない。
-    /// そのまま適用済みと記録すると再開が失われるので、例外にして、保存済みの断面からやり直させる。
-    /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="waitNodeId">再開した待機のノード ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>確認が終わると完了するタスク。</returns>
-    /// <exception cref="ExecutionOwnershipLostException">再開の結果が保存されていないとき。</exception>
-    public async Task EnsureResumeSavedAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        string waitNodeId,
-        CancellationToken ct)
-    {
-        var document = await checkpointStore.GetByExecutionIdAsync(uow, executionId, ct).ConfigureAwait(false);
-        if (document is not null
-            && ExecutionEngineSession.TryParseRuntimeCheckpoint(document.CheckpointJson, out var stored, out _)
-            && HasPendingWait(stored, waitNodeId))
-        {
-            throw ResumeNotSaved(executionId, waitNodeId);
-        }
-    }
-
-    private static bool HasPendingWait(ExecutionRuntimeCheckpoint checkpoint, string waitNodeId) =>
-        checkpoint.PendingWaits.Any(wait => string.Equals(wait.NodeId, waitNodeId, StringComparison.OrdinalIgnoreCase));
-
-    private ExecutionOwnershipLostException ResumeNotSaved(Guid executionId, string waitNodeId)
-    {
-        logger.AppliedResumeNotSaved(executionId, waitNodeId);
-        return new ExecutionOwnershipLostException(
-            $"The resume of execution '{executionId:D}' is not reflected in a saved state yet; it must be applied again.");
-    }
-
-    /// <summary>進行中の更新: Engine に適用した後の状態を書き、解けた待機を消す。</summary>
-    /// <remarks>
-    /// Engine が先に終端へ着いていれば、代わりに終端を記録する。既に終端なら何も書かない。
-    /// 休止する断面なら <see cref="SavePauseAsync"/> で保存する。そうでなければ、所有を確かめるだけで Checkpoint は前の断面のまま残す
-    /// （途中で止まったら、最後に保存した断面からやり直す）。
-    /// </remarks>
+    /// <summary>Engine に適用した後の断面を記録する。終端なら終端を、そうでなければ状態・待機・Checkpoint を書く。</summary>
+    /// <remarks>既に終端なら何も書かない。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="progress">記録する断面。</param>
-    /// <param name="isPausePoint">休止する断面か（<see cref="IsPausePointAsync"/>）。</param>
-    /// <param name="resolvedWaitNodeId">再開で解けた待機のノード ID。無ければ null。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>何を書いたか。</returns>
     /// <exception cref="ExecutionOwnershipLostException">控えた世代が DB と違うとき。</exception>
     public async Task<ExecutionProgressResult> RecordProgressAsync(
         ICoreUnitOfWork uow,
         ExecutionProgress progress,
-        bool isPausePoint,
-        string? resolvedWaitNodeId,
         CancellationToken ct)
     {
-        if (progress.Checkpoint.IsTerminal)
-        {
-            await RecordTerminalAsync(uow, progress, ct).ConfigureAwait(false);
-            return ExecutionProgressResult.AlreadyTerminal;
-        }
+        if (!progress.Checkpoint.IsTerminal)
+            return await SaveAsync(uow, progress, ct).ConfigureAwait(false);
 
-        if (isPausePoint)
-            return await SavePauseAsync(uow, progress, ct).ConfigureAwait(false);
-
-        if (!await executions.TryMarkRunningAsync(uow, progress.ExecutionId, ct).ConfigureAwait(false))
-            return ExecutionProgressResult.AlreadyTerminal;
-
-        if (resolvedWaitNodeId is not null)
-        {
-            await executionWaits.DeleteByNodeIdAsync(uow, progress.ExecutionId, resolvedWaitNodeId, ct)
-                .ConfigureAwait(false);
-        }
-
-        await EnsureOwnershipHeldAsync(uow, progress, ct).ConfigureAwait(false);
-        return ExecutionProgressResult.Running;
+        // 適用の途中で終端に着いた Engine。
+        await terminalRecorder
+            .RecordIfActiveAsync(uow, progress.ExecutionId, progress.OwnerGeneration, progress.Checkpoint, ct)
+            .ConfigureAwait(false);
+        return ExecutionProgressResult.AlreadyTerminal;
     }
 
-    /// <summary>控えた世代の所有を、参加中のトランザクションでロックして確かめる。世代の無い経路では何もしない。</summary>
+    /// <summary>控えた世代の所有を、参加中のトランザクションでロックして確かめる。</summary>
     private async Task EnsureOwnershipHeldAsync(ICoreUnitOfWork uow, ExecutionProgress progress, CancellationToken ct)
     {
-        if (progress.OwnerGeneration is { } generation
-            && await checkpointStore.TryLockOwnershipAsync(uow, progress.ExecutionId, generation, ct).ConfigureAwait(false)
-                is not ExecutionOwnershipLockResult.Held)
+        if (await checkpointStore.TryLockOwnershipAsync(uow, progress.ExecutionId, progress.OwnerGeneration, ct).ConfigureAwait(false)
+            is not ExecutionOwnershipLockResult.Held)
         {
-            throw ExecutionOwnershipLostException.ForGeneration(progress.ExecutionId, generation);
+            throw ExecutionOwnershipLostException.ForGeneration(progress.ExecutionId, progress.OwnerGeneration);
         }
     }
 
-    /// <summary>適用の途中で終端に着いた Engine の終端を記録する。所有を持たない経路は、グラフごと書く。</summary>
-    private async Task RecordTerminalAsync(ICoreUnitOfWork uow, ExecutionProgress progress, CancellationToken ct)
-    {
-        if (progress.OwnerGeneration is { } generation)
-        {
-            await terminalRecorder.RecordIfActiveAsync(uow, progress.ExecutionId, generation, ct).ConfigureAwait(false);
-            return;
-        }
-
-        if (await executions.TryLockActiveAsync(uow, progress.ExecutionId, ct).ConfigureAwait(false))
-            await terminalRecorder.RecordUnownedAsync(uow, progress.ExecutionId, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>保存済みの断面より進んでいない断面か。古い断面で、新しい待機を消さない。</summary>
+    /// <summary>保存済みの断面より古い断面か。古い断面で、新しい待機を消さない。</summary>
+    /// <remarks>連番が同じなら同じ断面なので、古いとはみなさない（保存済みの待機で、実行を降ろすところまで進める）。</remarks>
     private bool IsStale(ExecutionProgress progress, ExecutionCheckpointDocument? storedDocument)
     {
-        if (storedDocument is null
-            || !ExecutionEngineSession.TryParseRuntimeCheckpoint(storedDocument.CheckpointJson, out var stored, out _)
-            || !ExecutionCheckpointService.IsRuntimeCheckpointLessAdvanced(progress.Checkpoint, stored))
-        {
+        if (storedDocument is null || storedDocument.CheckpointSeq <= progress.Checkpoint.CheckpointSeq)
             return false;
-        }
 
         logger.SkipStaleCheckpointPersist(
             progress.ExecutionId,
             progress.NodeId,
-            stored.PendingWaits.Count,
-            progress.Checkpoint.PendingWaits.Count,
-            stored.Graph.Nodes.Count,
-            progress.Checkpoint.Graph.Nodes.Count);
+            storedDocument.CheckpointSeq,
+            progress.Checkpoint.CheckpointSeq);
         return true;
     }
 
     private async Task SaveWaitsAndCheckpointAsync(
         ICoreUnitOfWork uow,
         ExecutionProgress progress,
-        ExecutionCheckpointDocument? stored,
         CancellationToken ct)
     {
-        await executionWaits
-            .ReplaceWaitsAsync(
-                uow,
-                progress.ExecutionId,
-                CheckpointWaitRows.Create(progress.ExecutionId, progress.Checkpoint, DateTime.UtcNow),
-                ct)
+        // ステップごとの保存は、最後に保存した待機と比べて書くかを決める。ここで先の断面の待機を書くので、控えを捨てる。
+        ownership.SetSavedStep(progress.ExecutionId, progress.OwnerGeneration, savedStep: null);
+
+        await ReplaceWaitsAsync(uow, progress, ct).ConfigureAwait(false);
+        var saved = await checkpointStore
+            .TryUpsertRuntimeWithGenerationAsync(uow, CreateUpsert(progress), ct)
             .ConfigureAwait(false);
-        await SaveCheckpointAsync(uow, progress, stored, ct).ConfigureAwait(false);
+        if (saved is ExecutionCheckpointSaveResult.OwnershipLost)
+            throw ExecutionOwnershipLostException.ForGeneration(progress.ExecutionId, progress.OwnerGeneration);
+
+        await resumeRecorder.RecordIfClosedAsync(uow, progress.ExecutionId, progress.Checkpoint, ct).ConfigureAwait(false);
     }
 
-    private async Task SaveCheckpointAsync(
-        ICoreUnitOfWork uow,
-        ExecutionProgress progress,
-        ExecutionCheckpointDocument? stored,
-        CancellationToken ct)
-    {
-        var json = JsonSerializer.Serialize(progress.Checkpoint, JsonSerializerProfiles.CamelCase);
-        var updatedAt = DateTime.UtcNow;
-        if (progress.OwnerGeneration is { } generation)
+    private Task ReplaceWaitsAsync(ICoreUnitOfWork uow, ExecutionProgress progress, CancellationToken ct) =>
+        executionWaits.ReplaceWaitsAsync(
+            uow,
+            progress.ExecutionId,
+            CheckpointWaitRows.Create(progress.ExecutionId, progress.Checkpoint, DateTime.UtcNow),
+            ct);
+
+    private ExecutionCheckpointRuntimeUpsert CreateUpsert(ExecutionProgress progress) =>
+        new(
+            progress.ExecutionId,
+            progress.OwnerGeneration,
+            progress.Checkpoint.CheckpointSeq,
+            JsonSerializer.Serialize(progress.Checkpoint, JsonSerializerProfiles.CamelCase),
+            progress.Checkpoint.SchemaVersion,
+            DateTime.UtcNow)
         {
-            var saved = await checkpointStore
-                .TryUpsertRuntimeWithGenerationAsync(
-                    uow,
-                    new ExecutionCheckpointRuntimeUpsert(
-                        progress.ExecutionId,
-                        generation,
-                        json,
-                        progress.Checkpoint.SchemaVersion,
-                        updatedAt),
-                    ct)
-                .ConfigureAwait(false);
-            if (!saved)
-                throw ExecutionOwnershipLostException.ForGeneration(progress.ExecutionId, generation);
+            ResetsRestoreCount = ownership.HasProgressedSinceRestore(progress.ExecutionId, progress.Checkpoint)
+        };
 
-            return;
-        }
-
-        // どの世代の Engine か分からない断面で、所有を持つ Worker が書いた記録を上書きしない。持ち主が手放した後でも同じ。
-        if (stored is { OwnerGeneration: > 0 })
-            throw ExecutionOwnershipLostException.ForGeneration(progress.ExecutionId, stored.OwnerGeneration);
-
-        await checkpointStore
-            .UpsertAsync(
-                uow,
-                new ExecutionCheckpointDocument
-                {
-                    ExecutionId = progress.ExecutionId,
-                    CheckpointJson = json,
-                    SchemaVersion = progress.Checkpoint.SchemaVersion,
-                    UpdatedAt = updatedAt
-                },
-                ct)
-            .ConfigureAwait(false);
-    }
 }
 
 /// <summary>記録する Engine の断面。</summary>
 /// <param name="ExecutionId">実行 ID。</param>
 /// <param name="NodeId">記録のきっかけになったノード ID（ログ用）。無ければ空。</param>
 /// <param name="Checkpoint">Engine から取った断面。</param>
-/// <param name="OwnerGeneration">Engine を動かした所有の世代。断面を取る前に控える。所有を持たない経路は null。</param>
+/// <param name="OwnerGeneration">Engine を動かした所有の世代。断面を取る前に控える。</param>
 internal sealed record ExecutionProgress(
     Guid ExecutionId,
     string NodeId,
     ExecutionRuntimeCheckpoint Checkpoint,
-    long? OwnerGeneration);
+    long OwnerGeneration);
 
 /// <summary>終端でない実行の記録の結果。</summary>
 internal enum ExecutionProgressResult
@@ -331,12 +260,9 @@ internal enum ExecutionProgressResult
     /// <summary>より進んだ断面が保存済みなので、待機と Checkpoint を書かなかった。</summary>
     Stale = 1,
 
-    /// <summary>進行中の状態を書いた。Checkpoint は前の断面のまま。</summary>
-    Running = 2,
-
-    /// <summary>待機と Checkpoint を保存した。</summary>
-    Paused = 3,
+    /// <summary>実行の状態と Checkpoint（変わっていれば待機も）を保存した。</summary>
+    Saved = 2,
 
     /// <summary>Engine に載っていないので、何も書かなかった。</summary>
-    NotLoaded = 4
+    NotLoaded = 3
 }

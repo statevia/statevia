@@ -57,7 +57,6 @@ internal sealed class ExecutionQueryService(
             StartedAt = p.Execution.StartedAt,
             UpdatedAt = p.Execution.UpdatedAt,
             CancelRequested = p.Execution.CancelRequested,
-            RestartLost = p.Execution.RestartLost,
             Waiting = p.Waiting
         }).ToList();
 
@@ -112,7 +111,6 @@ internal sealed class ExecutionQueryService(
                     StartedAt = execution.StartedAt,
                     UpdatedAt = execution.UpdatedAt,
                     CancelRequested = execution.CancelRequested,
-                    RestartLost = execution.RestartLost,
                     Waiting = waiting,
                     GraphUpToDate = progress?.IsUpToDate ?? false
                 };

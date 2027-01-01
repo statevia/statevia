@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6.4 |
-| 更新日 | 2026-12-20 |
+| Version | 1.6.5 |
+| 更新日 | 2026-12-31 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [fork-join.md](fork-join.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
 
 ---
@@ -21,6 +21,8 @@
 - **禁止**: 利用者向け文書に `exit` 語彙を出さない。
 
 ---
+
+**Version 1.6.5（2026-12-31）**: 再開の適用を、checkpoint・待機・監査イベントの 1 つのトランザクションで保存することと、その後に止まった場合の続け方を書いた。`restartLost` を無くした。
 
 **Version 1.6.4（2026-12-20）**: 終端では、最後のグラフを書き終えてから checkpoint を破棄することを書いた。
 
@@ -51,11 +53,11 @@ Wait は定義の許可イベントのいずれかが発生するまで状態実
 - 各 Wait は一度だけ再開できます。
 - **定義**: `wait.events`（states）または nodes の `events`。コンパイル結果は **`WaitEventRouteTable`**。
 - **再開正本**: Engine `ResumeWaitNode(executionId, nodeId, eventName)`。Wait の State は、Engine が待機（Waiting）のノードとして持つ。実行器は呼ばず、並列枠も取らない。
-- **耐久配送**: `execution_work_items` の `Resume`（`mode=event`）は worker が checkpoint を hydrate した上でこの再開正本を呼び出す。HTTP Resume（`POST …/nodes/{nodeId}/resume`）と互換シム（`POST …/events`）も、受け付けの時点で永続化した待機（`execution_waits`）と照合し、同じ `Resume`（`mode=event`）の work item を積んで 204 を返す（Engine は載せない）。204 は「受け付けた」を表し、応答の直後には待機がまだ残って見えることがある（Worker の poll 間隔の範囲で反映される）。冪等キー（`X-Idempotency-Key`）の記録と work item の追加は 1 つのトランザクションで行う。冪等キーは work item に写さない（Action の途中で Worker が止まった後に取り直した同じ work item を、適用済みとして終えないため）。受け付けた Actor と相関 ID は work item に写し、Worker が `EventPublished` に残す。Worker は適用の直前に、checkpoint から載せた実行グラフで待機を照合し直し、指す待機がもう無い（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）ときは、`EventPublished` も残さずに work item を終える（再試行しない、実行を失敗にしない）。照合を checkpoint で行うのは、待機の行が適用した時点で消える一方、Action の途中で Worker が止まると checkpoint は待機の位置のままで、取り直した同じ work item で待機から再開し直すためである。どの入口で再開しても、その後の実行は Worker が所有つきで動かし、Worker が止まれば所有の lease が切れた後に recovery で引き継がれる（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Worker は Start / Resume をプロセス内 `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで同時に claim し、Cancel は独立ループで処理する。未完了 item が無い Claim は EXISTS のみ（空 UPDATE なし）。poll 間隔は 1 秒。処理中は work item / checkpoint 所有の lease を heartbeat 延長する。非 Wait Running が無い無進捗が `NoProgressTimeout`（既定 10 分）を超えたら Unload して work item を Complete する（長い Action は対象外）。プロセス死亡時は heartbeat 停止後に checkpoint `lease_until` 切れを Scheduler が検知し、`Resume mode=recovery` で再割当する。投影キューはグローバル直列のままなので、Worker 並列でも投影は遅延し得る。
+- **耐久配送**: `execution_work_items` の `Resume`（`mode=event`）は worker が checkpoint を hydrate した上でこの再開正本を呼び出す。HTTP Resume（`POST …/nodes/{nodeId}/resume`）と互換シム（`POST …/events`）も、受け付けの時点で永続化した待機（`execution_waits`）と照合し、同じ `Resume`（`mode=event`）の work item を積んで 204 を返す（Engine は載せない）。204 は「受け付けた」を表し、応答の直後には待機がまだ残って見えることがある（Worker の poll 間隔の範囲で反映される）。冪等キー（`X-Idempotency-Key`）の記録と work item の追加は 1 つのトランザクションで行う。冪等キーは work item に写さない（Action の途中で Worker が止まった後に取り直した同じ work item を、適用済みとして終えないため）。受け付けた Actor と相関 ID は work item に写し、Worker が `EventPublished` に残す。Worker は適用の直前に、checkpoint から載せた実行グラフで待機を照合し直し、指す待機がもう無い（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）ときは、`EventPublished` も残さずに work item を終える（再試行しない、実行を失敗にしない）。再開の適用（待機を閉じるステップ）は、checkpoint・待機・`EventPublished` を 1 つのトランザクションで保存する。その後に Worker が止まり、同じ work item を取り直したときは、再開済みと分かるので再開をやり直さず、保存した続きから進める（ログ `30042`）。どの入口で再開しても、その後の実行は Worker が所有つきで動かし、Worker が止まれば所有の lease が切れた後に recovery で引き継がれる（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Worker は Start / Resume をプロセス内 `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで同時に claim し、Cancel は独立ループで処理する。未完了 item が無い Claim は EXISTS のみ（空 UPDATE なし）。poll 間隔は 1 秒。処理中は work item / checkpoint 所有の lease を heartbeat 延長する。非 Wait Running が無い無進捗が `NoProgressTimeout`（既定 10 分）を超えたら Unload して work item を Complete する（長い Action は対象外）。プロセス死亡時は heartbeat 停止後に checkpoint `lease_until` 切れを Scheduler が検知し、`Resume mode=recovery` で再割当する。投影キューはグローバル直列のままなので、Worker 並列でも投影は遅延し得る。
 - **checkpoint**: ステップ完了ごとに runtime checkpoint を更新する。durable Wait 到達時は waits 投影・checkpoint 保存のうえ Engine から Unload し所有を解放する（suspend 通知でも同処理）。Wait は Engine が持つ待機のノード（Waiting）なので、Unload しても Checkpoint にそのまま残る。Unload は、休止（発行済みが 0 で待機か Join 待ちだけが残る、または `ParkAsync` の完了）・打ち切り（`Abort`）・終端の実行にだけ許し、それ以外は拒否する。呼び出し中の Action は `ExecutionUnloadException` で打ち切り、そのノードは未完了のまま残る。`ExportCheckpoint` が null でも、既に Persist した waits / subscriptions を空や `Cancelled` 終端で消してはならない。終端では、最後のグラフを書き終えてから checkpoint を破棄する。
 - **DelayWait**: 期限到達時は `Resume mode=event` を enqueue し、`eventName` は固定の `statevia.event.delay.completed`（`ExecutionWaitEventNames.DelayCompleted`）。`allowed_events` の先頭要素は使わない。
 - **許可外イベント・非アクティブ Wait・不明 nodeId**: 422（`ApiValidationException`）。HTTP では受け付けの時点で、永続化した待機と照合して返す（Engine の判定と同じ条件: ノード ID は大文字・小文字を区別せず、イベント名は前後の空白を落として大文字・小文字を区別しない）。
-- **遅い Resume**: 投影がすでに終端（Completed / Failed / Cancelled）なら 204（hydrate しない、積まない）。イベント送信も同じく 204。HTTP は checkpoint を見ないので、checkpoint が無い不整合は Worker の適用の失敗になる（試行の上限の後に `restartLost`）。
+- **遅い Resume**: 投影がすでに終端（Completed / Failed / Cancelled）なら 204（hydrate しない、積まない）。イベント送信も同じく 204。HTTP は checkpoint を見ないので、checkpoint が無い不整合は Worker の適用の失敗になる（試行の上限に達すると、実行を `Failed` にする）。
 - **FSM の事実**: 待機解消後に状態実行が正常終了すると、JoinTracker 等へ渡す事実は **`Completed`**。次状態の解決は **イベント名 + route table**（[fsm.md](fsm.md)）。
 - **遷移先**: 再開で受けたイベント名は、完了した Wait のノードの output（`{ "event": イベント名 }`）に入り、Checkpoint に残る。Engine はこの `event` で route table を引いて次の State を決める。Wait の State に実行器は要らない。
 - **遷移先が決まらないとき**: 再開イベントが分からない（状態がイベントを待たずに完了した）、またはイベントが route table に無いときは、実行を Failed にしてログ（EventId 50021）を残す。
@@ -98,7 +100,7 @@ Subscribe は入れ子ワークフローの **公式な子→親 Resume では�
 - Hosted で親を Cancel した場合、未終端の物理子へ Cancel work item をカスケードする（[fork-join.md](fork-join.md)）。
 - `POST /v1/executions/{id}/cancel` は受理のみで **204** を返す（enqueue）。新パスは無い。投影の `cancelRequested` は **受理時点**で立って以後は戻らず、`CANCELED`（投影は `Cancelled`）は Worker の適用後になる。Engine に実行が無くても、未開始でも、HTTP の Cancel は 422 にならない（[../api-http.md](../api-http.md) §3.8）。
 - 同一プロセスが Engine に載荷済みのとき、Worker は Engine `CancelAsync` を先に呼び、その後 AwaitLoad を IRQ する。IRQ だけでは完走させない。
-- HTTP Start のあと Engine Start 前（正当な runtime checkpoint が無い）でも、Worker は hydrate せず投影を `Cancelled` にし、Cancelled 事実を発行する。残 Start work item は Complete し、後続の `engine.Start` は走らない。分岐の子なら、同じトランザクションで枝を `Cancelled` にして親へ子の終端を知らせる（[fork-join.md](fork-join.md)「Hosted での集約」）。未 Start 終端と実行中停止は別契約である。
+- HTTP Start のあと、最初のステップを保存する前（保存済みの checkpoint が無い）でも、Worker は hydrate せず投影を `Cancelled` にし、Cancelled 事実を発行する。残 Start work item は Complete し、後続の `engine.Start` は走らない。分岐の子なら、同じトランザクションで枝を `Cancelled` にして親へ子の終端を知らせる（[fork-join.md](fork-join.md)「Hosted での集約」）。未 Start 終端と実行中停止は別契約である。
 - 204 時点では Cancelled 事実を発行しない。
 - Cancel を適用するのは、実行の所有を持つ Worker だけである。所有が無ければ（待機で手放した直後など）、何も変えずに work item を戻し、所有を取り直してから適用する（[durability.md](../../concepts/durability.md)）。
 - 適用の時点で実行が既に終端なら、状態・グラフ・待機は変えない。`Completed` などと行き違った Cancel は、`cancelRequested` が残るだけになる。状態が `Cancelled` で `WorkflowCancelled` がまだ無いときだけ、監査イベントを 1 件足す。終端で Engine に載っていない実行の Cancel は、再試行せずに終える。

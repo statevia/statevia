@@ -22,7 +22,7 @@ namespace Statevia.Core.Engine.Engine;
 /// </para>
 /// <para>
 /// この実行で書いた <c>vars</c> のパスと完了した状態名を記録する。Fork の枝（Hosted の子、Engine 単体の枝の範囲）では、
-/// Join で親へ戻す範囲になる（<see cref="ExportBranchWrites(CheckpointContextData)"/> / <see cref="ExportBranchWrites()"/>）。
+/// Join で親へ戻す範囲になる（<see cref="ExportBranchWrites(CheckpointContextData, CheckpointGraphData?)"/> / <see cref="ExportBranchWrites()"/>）。
 /// Fork 到達時に親から引き継いだ値は記録しない。
 /// </para>
 /// </remarks>
@@ -37,6 +37,9 @@ public sealed class WorkflowExecutionContext
     private object? _vars = EmptyObject;
     private readonly string _sysExecutionId;
     private readonly string _definitionName;
+
+    // states のうち、この実行のグラフのノードの出力であるもの（状態名 → ノード ID）。Checkpoint に出力を重ねて書かないために使う。
+    private readonly Dictionary<string, string> _stateNodeIds = new(StringComparer.OrdinalIgnoreCase);
 
     // この実行で書いた vars のパス（$.vars 以下のプロパティ名の並び）。祖先のパスがあれば子孫は持たない。
     private readonly List<string[]> _writtenVarPaths = [];
@@ -102,13 +105,20 @@ public sealed class WorkflowExecutionContext
     /// <param name="data">Context 断面。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="definitionName">定義名。</param>
+    /// <param name="graph">同じ Checkpoint のグラフ。State の出力をノードから読む。ノードを指す State が無ければ省略できる。</param>
     /// <returns>復元済み Context。</returns>
+    /// <exception cref="CheckpointInvalidException">State の指すノードがグラフに無いとき。</exception>
     public static WorkflowExecutionContext CreateFromCheckpoint(
         CheckpointContextData data,
         string executionId,
-        string definitionName)
+        string definitionName,
+        CheckpointGraphData? graph = null)
     {
         ArgumentNullException.ThrowIfNull(data);
+        var stateNodeIds = data.StateNodeIds ?? new Dictionary<string, string>();
+        var nodes = stateNodeIds.Count == 0
+            ? []
+            : (graph?.Nodes ?? []).ToDictionary(node => node.NodeId, StringComparer.Ordinal);
         var ctx = new WorkflowExecutionContext(
             CheckpointJson.FromElement(data.Input),
             data.SysExecutionId ?? executionId,
@@ -122,12 +132,21 @@ public sealed class WorkflowExecutionContext
                 ctx._states[name] = CheckpointJson.FromElement(entry);
             }
 
+            foreach (var (name, nodeId) in stateNodeIds)
+            {
+                if (!nodes.TryGetValue(nodeId, out var node))
+                    throw new CheckpointInvalidException($"State '{name}' refers to a missing node '{nodeId}'.");
+
+                ctx._states[name] = CreateStateEntry(CheckpointJson.FromElement(node.GetStateOutput()));
+                ctx._stateNodeIds[name] = nodeId;
+            }
+
             var writtenVarPaths = data.WrittenVarPaths
                 ?? (ctx._vars as IReadOnlyDictionary<string, object?> ?? EmptyObject).Keys
                     .Select(key => (IReadOnlyList<string>)[key])
                     .ToList();
             ctx._writtenVarPaths.AddRange(writtenVarPaths.Select(path => path.ToArray()));
-            ctx._writtenStates.UnionWith(data.WrittenStates ?? data.States.Keys);
+            ctx._writtenStates.UnionWith(data.WrittenStates ?? [.. data.States.Keys, .. stateNodeIds.Keys]);
         }
 
         return ctx;
@@ -144,10 +163,13 @@ public sealed class WorkflowExecutionContext
                 Input = CheckpointJson.ToElement(Input),
                 WorkflowOutput = CheckpointJson.ToElement(_workflowOutput),
                 Vars = CheckpointJson.ToElement(_vars),
-                States = _states.ToDictionary(
-                    kv => kv.Key,
-                    kv => CheckpointJson.ToElement(kv.Value),
-                    StringComparer.OrdinalIgnoreCase),
+                States = _states
+                    .Where(kv => !_stateNodeIds.ContainsKey(kv.Key))
+                    .ToDictionary(
+                        kv => kv.Key,
+                        kv => CheckpointJson.ToElement(kv.Value),
+                        StringComparer.OrdinalIgnoreCase),
+                StateNodeIds = new Dictionary<string, string>(_stateNodeIds, StringComparer.OrdinalIgnoreCase),
                 SysExecutionId = _sysExecutionId,
                 WrittenVarPaths = _writtenVarPaths.Select(path => (IReadOnlyList<string>)path).ToList(),
                 WrittenStates = _writtenStates.ToList()
@@ -179,8 +201,36 @@ public sealed class WorkflowExecutionContext
     /// <c>$.input</c> と <c>$.sys.execution.id</c> はこの Context と同じ。
     /// </remarks>
     /// <returns>兄弟の枝とも、この Context とも共有しない枝の Context。</returns>
-    public WorkflowExecutionContext CreateBranchCopy() =>
-        CreateForkBranch(new ForkBranchStart(Input, ExportForkParentContext()), _definitionName);
+    public WorkflowExecutionContext CreateBranchCopy()
+    {
+        using (_sync.Enter())
+        {
+            var copy = CreateForkBranch(new ForkBranchStart(Input, ExportForkParentContext()), _definitionName);
+            copy.CopyStateNodeIds(this, _stateNodeIds.Keys);
+            return copy;
+        }
+    }
+
+    /// <summary>Engine 単体の Join で、1 つの枝が書いた値を取り込む。取り込んだ State は、枝のノードを指したままにする。</summary>
+    /// <remarks>枝のノードは、この Context と同じグラフにある。</remarks>
+    /// <param name="branch">枝の Context。</param>
+    internal void ApplyInProcessBranch(WorkflowExecutionContext branch)
+    {
+        using (_sync.Enter())
+        {
+            ApplyJoinFragment(branch.ExportBranchWrites());
+            CopyStateNodeIds(branch, branch._writtenStates);
+        }
+    }
+
+    private void CopyStateNodeIds(WorkflowExecutionContext source, IEnumerable<string> stateNames)
+    {
+        foreach (var name in stateNames)
+        {
+            if (source._stateNodeIds.TryGetValue(name, out var nodeId))
+                _stateNodeIds[name] = nodeId;
+        }
+    }
 
     /// <summary>
     /// Join で 1 つの枝が書いた <c>states</c> と <c>vars</c> を取り込む（Hosted と Engine 単体で共有するマージ規則）。
@@ -206,11 +256,13 @@ public sealed class WorkflowExecutionContext
     /// <para>記録したパスの値が無いときは、そのパスを含めない。</para>
     /// </remarks>
     /// <param name="data">枝の終端時点の Context 断面。</param>
+    /// <param name="graph">同じ Checkpoint のグラフ。ノードを指す State が無ければ省略できる。</param>
     /// <returns>書いた <c>states</c> と <c>vars</c> のパスと値。</returns>
-    public static PhysicalJoinContextFragment ExportBranchWrites(CheckpointContextData data)
+    /// <exception cref="CheckpointInvalidException">State の指すノードがグラフに無いとき。</exception>
+    public static PhysicalJoinContextFragment ExportBranchWrites(CheckpointContextData data, CheckpointGraphData? graph = null)
     {
         ArgumentNullException.ThrowIfNull(data);
-        var ctx = CreateFromCheckpoint(data, executionId: string.Empty, definitionName: string.Empty);
+        var ctx = CreateFromCheckpoint(data, executionId: string.Empty, definitionName: string.Empty, graph);
         return ctx.ExportBranchWritesCore(value => CheckpointJson.ToElement(value));
     }
 
@@ -275,6 +327,7 @@ public sealed class WorkflowExecutionContext
                 if (string.IsNullOrWhiteSpace(stateName))
                     continue;
                 _states[stateName] = CloneForIsolation(entry);
+                _stateNodeIds.Remove(stateName);
                 _writtenStates.Add(stateName);
             }
         }
@@ -308,19 +361,24 @@ public sealed class WorkflowExecutionContext
     /// </remarks>
     /// <param name="stateName">定義上の状態名。</param>
     /// <param name="output">状態の成功 output（失敗時は呼ばない想定）。</param>
-    public void SetStateOutput(string stateName, object? output)
+    /// <param name="nodeId">output を持つノードの ID。Checkpoint では output の代わりにこの ID を書く。省略すると output を書く。</param>
+    public void SetStateOutput(string stateName, object? output, string? nodeId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateName);
         using (_sync.Enter())
         {
             // vars への後続ネスト代入や呼び出し元の破壊的更新から履歴を守るため、辞書ツリーは隔離コピーする。
-            _states[stateName] = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["output"] = CloneForIsolation(output)
-            };
+            _states[stateName] = CreateStateEntry(CloneForIsolation(output));
             _writtenStates.Add(stateName);
+            if (nodeId is null)
+                _stateNodeIds.Remove(stateName);
+            else
+                _stateNodeIds[stateName] = nodeId;
         }
     }
+
+    private static Dictionary<string, object?> CreateStateEntry(object? output) =>
+        new(StringComparer.OrdinalIgnoreCase) { ["output"] = output };
 
     /// <summary>
     /// <c>$.vars</c> 配下へ値を代入する。中間オブジェクトは自動生成し、既存キーは上書きする。

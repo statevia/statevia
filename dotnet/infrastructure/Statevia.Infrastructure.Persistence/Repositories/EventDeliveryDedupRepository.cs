@@ -20,7 +20,7 @@ internal sealed class EventDeliveryDedupRepository : IEventDeliveryDedupReposito
                 cancellationToken);
 
     /// <inheritdoc />
-    public Task AddReceivedAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken)
+    public Task AddAsync(ICoreUnitOfWork uow, EventDeliveryDedupRow row, CancellationToken cancellationToken)
     {
         uow.GetDb().EventDeliveryDedup.Add(row);
         return Task.CompletedTask;

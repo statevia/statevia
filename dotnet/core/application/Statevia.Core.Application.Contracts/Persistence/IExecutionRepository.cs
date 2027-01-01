@@ -78,7 +78,7 @@ public interface IExecutionRepository
 
     /// <summary>実行の状態を終端にし、最後のグラフも書く。</summary>
     /// <remarks>
-    /// 投影がグラフを追いつかせる Checkpoint が無い終端だけで使う（Engine に載っていない実行の終端と、所有を持たない同期の経路）。
+    /// 投影がグラフを追いつかせる Checkpoint が無い終端だけで使う（Engine に載っていない実行の終端）。
     /// ほかの終端は <see cref="WriteTerminalStatusAsync"/> を使い、グラフは投影に任せる。終端を書いてよいかは見ない。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
@@ -95,26 +95,12 @@ public interface IExecutionRepository
         CancellationToken ct);
 
     /// <summary>
-    /// 終端でなく Cancel も受け付けていない実行の行を、参加中のトランザクションでロックする（値を変えない条件つき UPDATE）。
-    /// </summary>
-    /// <remarks>
-    /// 読んでから書く判定にすると、READ COMMITTED では判定のあとにコミットした Cancel の受け付け（<c>cancel_requested=true</c>）や終端を、
-    /// 後の書き込みが上書きする。条件を UPDATE に含めると、PostgreSQL は行ロックを待ったあと最新の行で条件を評価し直し、
-    /// 以降はコミットまで同じ行への書き込みを待たせる。プロセスの停止で中断した実行を Failed にする前に使う。
-    /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>ロックできた（終端でなく Cancel も受け付けていない）とき <see langword="true"/>。</returns>
-    Task<bool> TryLockActiveUncancelledAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
-
-    /// <summary>
     /// 終端でない実行行を、参加中のトランザクションでロックする（値を変えない条件つき UPDATE）。Cancel を受け付け済みでもロックする。
     /// </summary>
     /// <remarks>
-    /// 開始前の実行を Cancelled にする前に使い、判定のあとに終端になった実行を上書きしない。Cancel の受け付けは <c>cancel_requested=true</c> を
-    /// 先に書くので、<see cref="TryLockActiveUncancelledAsync"/> と違って Cancel の受け付けを条件にしない。
-    /// 条件を UPDATE に含める理由と、コミットまで同じ行への書き込みを待たせることは <see cref="TryLockActiveUncancelledAsync"/> と同じ。
+    /// <para>Engine を通さずに終端にする前に使い、判定のあとに終端になった実行を上書きしない。</para>
+    /// <para>読んでから書く判定にすると、READ COMMITTED では判定のあとにコミットした終端を、後の書き込みが上書きする。
+    /// 条件を UPDATE に含めると、PostgreSQL は行ロックを待ったあと最新の値で条件を評価し直し、以降はコミットまで同じレコードへの書き込みを待たせる。</para>
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
@@ -162,12 +148,4 @@ public interface IExecutionRepository
     /// <param name="ct">キャンセル。</param>
     /// <returns>更新が終わると完了するタスク。</returns>
     Task MarkCancelRequestedAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct);
-
-    /// <summary>載荷済みのまま試行上限に達したことを示すフラグ <c>restart_lost</c> を立てる。status は変えない。</summary>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>更新が終わると完了するタスク。</returns>
-    Task MarkRestartLostAsync(ICoreUnitOfWork uow, Guid executionId, CancellationToken ct) =>
-        Task.CompletedTask;
 }

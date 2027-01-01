@@ -1,4 +1,5 @@
 using Statevia.Core.Application.Services;
+using Statevia.Core.Engine.Abstractions;
 
 namespace Statevia.Service.Api.Tests.Services;
 
@@ -110,6 +111,50 @@ public sealed class WorkItemFailureClassifierTests
         Assert.Equal(
             WorkItemFailureClassifier.ReasonDefinitionVersionMissing,
             WorkItemFailureClassifier.DescribeReason(exception));
+    }
+
+    /// <summary>読めない Checkpoint と定義の版は restore_failed、進まない復元と未分類の例外（試行の上限）は restore_limit_exceeded を残す。</summary>
+    [Fact]
+    public void GetFailureCode_DependsOnWhetherRestoreIsPossible()
+    {
+        // Arrange
+        Exception[] exceptions =
+        [
+            new CheckpointInvalidException(),
+            WrapRestoreFailure(new ArgumentException("bad")),
+            new NotFoundException(ExecutionValidationMessages.DefinitionNotFound),
+            new ExecutionRestoreLimitExceededException(),
+            new InvalidOperationException("transient host error")
+        ];
+
+        // Act
+        var codes = exceptions.Select(WorkItemFailureClassifier.GetFailureCode).ToList();
+
+        // Assert
+        Assert.Equal(
+            [
+                NodeFailureCodes.ExecutionRestoreFailed,
+                NodeFailureCodes.ExecutionRestoreFailed,
+                NodeFailureCodes.ExecutionRestoreFailed,
+                NodeFailureCodes.ExecutionRestoreLimitExceeded,
+                NodeFailureCodes.ExecutionRestoreLimitExceeded
+            ],
+            codes);
+    }
+
+    /// <summary>形式の版が新しい Checkpoint は、恒久の失敗にせず、新しい Worker に任せる。</summary>
+    [Fact]
+    public void NeedsNewerWorker_WhenSchemaVersionIsNewer_IsNotPermanent()
+    {
+        // Arrange
+        var exception = new CheckpointVersionNewerException();
+
+        // Act
+        var needsNewer = WorkItemFailureClassifier.NeedsNewerWorker(exception);
+
+        // Assert
+        Assert.True(needsNewer);
+        Assert.False(WorkItemFailureClassifier.IsPermanent(exception));
     }
 
     private static InvalidOperationException WrapRestoreFailure(Exception inner) =>

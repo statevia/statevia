@@ -50,4 +50,14 @@ internal static partial class EngineHandlerRegistrationLogMessages
         Level = LogLevel.Warning,
         Message = "Could not enqueue a projection update after a step of execution {ExecutionId}; the execution continues.")]
     public static partial void StepProjectionEnqueueFailed(this ILogger logger, Exception exception, Guid executionId);
+
+    /// <summary>合流を処理している Fork の展開の通知が、復元でもう一度届いたので、展開しなかったことを記録する。</summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="nodeId">Fork に到達したノードの ID。</param>
+    [LoggerMessage(
+        EventId = 70416,
+        Level = LogLevel.Debug,
+        Message = "Skipped the Fork expansion because its join is in progress. ExecutionId={ExecutionId} NodeId={NodeId}")]
+    public static partial void ForkExpansionSkippedWhileJoining(this ILogger logger, Guid executionId, string nodeId);
 }

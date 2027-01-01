@@ -50,6 +50,11 @@ internal sealed class TestCoreTransactionExecutor : ICoreTransactionExecutor
         return result;
     }
 
+    public Task<T> ExecuteSingleStatementAsync<T>(
+        Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default) =>
+        ExecuteReadOnlyAsync(work, cancellationToken);
+
     public Task ExecuteReadOnlyAsync(
         Func<ICoreUnitOfWork, CancellationToken, Task> work,
         CancellationToken cancellationToken = default) =>

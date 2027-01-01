@@ -723,6 +723,11 @@ public sealed class ExecutionAuthorizationGuardTests
             CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
 
+        public Task<T> ExecuteSingleStatementAsync<T>(
+            Func<ICoreUnitOfWork, CancellationToken, Task<T>> work,
+            CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
         public Task ExecuteReadOnlyAsync(
             Func<ICoreUnitOfWork, CancellationToken, Task> work,
             CancellationToken cancellationToken = default) =>

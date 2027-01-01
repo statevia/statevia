@@ -1,43 +1,32 @@
-using Statevia.Core.Engine.Abstractions;
+using Microsoft.Extensions.Logging;
 
 namespace Statevia.Core.Application.Services;
 
 /// <summary>
-/// 所有喪失後の hydrate 再開（Wait 非消費）。
+/// 所有を失って止まった実行を、保存済みのステップから続ける。
 /// </summary>
 /// <remarks>
-/// <para><see cref="ExecutionService"/> Facade から委譲される。Recover は Engine を hydrate し、実行の状態と待機を記録して、投影を積む。</para>
-/// <para>durable Wait のみ残る場合は Persist+Unload して Worker Await を解放する。</para>
+/// <see cref="ExecutionService"/> から委譲される。Engine に載せるところまでを行う。続きの記録はステップごとの保存が、
+/// 待機や終端に着いた後の始末は Worker のセッション（<see cref="ExecutionOwnershipService"/>）が行う。
 /// </remarks>
-/// <param name="engine">実行エンジン。</param>
 /// <param name="executions">executions 永続化。</param>
 /// <param name="authorization">横断認可。</param>
 /// <param name="tenantContext">テナント文脈。</param>
 /// <param name="executor">トランザクション実行。</param>
-/// <param name="engineSession">Engine Load / hydrate。</param>
-/// <param name="waitEvents">Wait quiesce 待機。</param>
-/// <param name="projection">投影オーケストレータ。</param>
-/// <param name="checkpoints">checkpoint の Persist+Unload。</param>
-/// <param name="progressRecorder">載せた後の実行の記録。</param>
-[System.Diagnostics.CodeAnalysis.SuppressMessage(
-    "Major Code Smell",
-    "S107:Methods should not have too many parameters",
-    Justification = "DI による明示的コンストラクタ注入。")]
+/// <param name="engineSession">Engine への復元。</param>
+/// <param name="logger">構造化ログ。</param>
 internal sealed class ExecutionRecoveryService(
-    IExecutionEngine engine,
     IExecutionRepository executions,
     ExecutionAuthorizationGuard authorization,
     ITenantContextAccessor tenantContext,
     ICoreTransactionExecutor executor,
     ExecutionEngineSession engineSession,
-    ExecutionWaitEventService waitEvents,
-    ExecutionProjectionOrchestrator projection,
-    ExecutionCheckpointService checkpoints,
-    ExecutionProgressRecorder progressRecorder)
+    ILogger<ExecutionRecoveryService> logger)
 {
     /// <summary>
-    /// 所有喪失後に checkpoint から Engine を hydrate し、実行の記録を今の断面に合わせる（Wait は消費しない）。
+    /// 保存済みの Checkpoint から Engine に載せて続ける（待機は消費しない）。
     /// </summary>
+    /// <remarks>終端の実行と、保存済みのステップが無い実行では何もしない。後者はまだ始まっていないので、開始の work item が始める。</remarks>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="requestContext">HTTP / Worker 文脈。</param>
     /// <param name="ct">キャンセル。</param>
@@ -62,46 +51,15 @@ internal sealed class ExecutionRecoveryService(
         await authorization.EnsureCanMutateOnExecutionProjectAsync(tenantId, execution.DefinitionId, ct)
             .ConfigureAwait(false);
 
-        if (ExecutionLifecycleCommandService.IsTerminalExecutionProjectionStatus(execution.Status))
+        if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
 
-        // Engine を動かす前に控える。動かした後だと、待機の保存で所有を手放した後の値（null）になり得る。
-        var graphSource = projection.GetGraphSourceOrNull(executionId);
+        if (!await engineSession.HasSavedStepAsync(executionId, ct).ConfigureAwait(false))
+        {
+            logger.RecoverySkippedBeforeFirstStep(executionId, tenantId);
+            return;
+        }
 
-        // Worker が BeginOwnedSession 済み前提。載せた後は、発行済みのまま残った Action の再発行と待機から続く。
         await engineSession.EnsureEngineRuntimeLoadedForMutationAsync(executionId, execution, ct).ConfigureAwait(false);
-
-        var engineId = executionId.ToString();
-        // Run が再発行した Action が落ち着くのを待つ。
-        await waitEvents.WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
-
-        // 断面を取ってからコミットするまでに、待機の保存に追い越されないようにする。
-        using (await ExecutionCheckpointService.EnterSaveGateAsync(executionId, ct).ConfigureAwait(false))
-        {
-            var result = await executor.ExecuteReadCommittedAsync(
-                (uow, innerCt) => progressRecorder.RecordFromEngineAsync(
-                    uow,
-                    executionId,
-                    graphSource,
-                    resolvedWaitNodeId: null,
-                    innerCt),
-                ct).ConfigureAwait(false);
-            if (result is ExecutionProgressResult.NotLoaded)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot record execution '{executionId}' after recovery: the engine is no longer loaded.");
-            }
-        }
-
-        await projection.EnqueueAsync(executionId, ct).ConfigureAwait(false);
-
-        // Wait 復元のみで継続が無い場合、ここで Unload しないと Worker Await が解放されない。
-        var restored = engine.ExportCheckpoint(engineId);
-        if (restored is { PendingWaits.Count: > 0 }
-            && !ExecutionOwnershipService.HasRunningNonWaitNodes(engine.ExportExecutionGraph(engineId)))
-        {
-            await checkpoints.PersistCheckpointAndUnloadByEngineIdAsync(engineId, restored.PendingWaits[0].NodeId, ct)
-                .ConfigureAwait(false);
-        }
     }
 }

@@ -34,7 +34,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string Status = "status";
         public const string StartedAt = "started_at";
         public const string CancelRequested = "cancel_requested";
-        public const string RestartLost = "restart_lost";
         public const string EventId = "event_id";
         public const string Seq = "seq";
         public const string Type = "type";
@@ -108,6 +107,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
         public const string OwnerWorkerId = "owner_worker_id";
         public const string OwnerGeneration = "owner_generation";
         public const string CheckpointSeq = "checkpoint_seq";
+        public const string RestoreCount = "restore_count";
         public const string ProjectedSeq = "projected_seq";
         public const string ParentExecutionId = "parent_execution_id";
         public const string ForkNodeId = "fork_node_id";
@@ -353,7 +353,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.StartedAt).HasColumnName(Columns.StartedAt);
             e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
             e.Property(x => x.CancelRequested).HasColumnName(Columns.CancelRequested);
-            e.Property(x => x.RestartLost).HasColumnName(Columns.RestartLost);
             e.Property(x => x.SecuritySnapshotJson).HasColumnName(Columns.SecuritySnapshotJson);
 
             // 実行の一覧の sortBy=startedAt と開始日時の期間の絞り込み（テナント内）に使う。
@@ -495,6 +494,7 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.LeaseUntil).HasColumnName(Columns.LeaseUntil);
             e.Property(x => x.OwnerGeneration).HasColumnName(Columns.OwnerGeneration);
             e.Property(x => x.CheckpointSeq).HasColumnName(Columns.CheckpointSeq);
+            e.Property(x => x.RestoreCount).HasColumnName(Columns.RestoreCount);
             e.HasIndex(x => x.LeaseUntil);
 
             e.HasOne<ExecutionRow>()

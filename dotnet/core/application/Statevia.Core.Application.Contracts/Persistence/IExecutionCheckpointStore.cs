@@ -21,20 +21,6 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// </remarks>
 public interface IExecutionCheckpointStore
 {
-    /// <summary>チェックポイント文書の runtime JSON を upsert する（既存行の所有メタは保持）。保存の連番（<c>checkpoint_seq</c>）を 1 増やす。</summary>
-    /// <remarks>
-    /// 所有を持たない経路の保存で、世代は確かめない。行があれば、中身と連番の加算を 1 文の UPDATE ですぐ書く（SaveChanges を待たない）。
-    /// 行が無ければ連番 1 の行を追跡に足し、SaveChanges で INSERT する。どちらも参加中のトランザクションの中で確定する。
-    /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="document">書き込むチェックポイント文書。</param>
-    /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>upsert が終わると完了するタスク。</returns>
-    Task UpsertAsync(
-        ICoreUnitOfWork uow,
-        ExecutionCheckpointDocument document,
-        CancellationToken ct);
-
     /// <summary>実行 ID でチェックポイント文書を取得する。</summary>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
@@ -107,15 +93,41 @@ public interface IExecutionCheckpointStore
         DateTime leaseUntilUtc,
         CancellationToken ct);
 
-    /// <summary>世代一致時のみ runtime JSON を更新し、任意で lease を延長する。更新したときは保存の連番（<c>checkpoint_seq</c>）を 1 増やす。</summary>
-    /// <returns>更新できたとき true。</returns>
+    /// <summary>世代が一致し、渡した連番が保存済みの連番より大きいときだけ、Checkpoint と連番を書く。任意で lease を延長する。</summary>
+    /// <returns>保存したか、書かなかった理由。</returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="upsert">更新内容と、一致を求める世代。</param>
+    /// <param name="upsert">更新内容と、一致を求める世代・Engine の連番。</param>
     /// <param name="ct">キャンセル トークン。</param>
-    Task<bool> TryUpsertRuntimeWithGenerationAsync(
+    Task<ExecutionCheckpointSaveResult> TryUpsertRuntimeWithGenerationAsync(
         ICoreUnitOfWork uow,
         ExecutionCheckpointRuntimeUpsert upsert,
         CancellationToken ct);
+
+    /// <summary>これから Restore することを数える。世代が一致するときだけ、Restore の連続回数を 1 増やす。</summary>
+    /// <remarks>
+    /// Restore の前に確定させる。載せる処理が Worker のプロセスを落としても、回数に残すため。
+    /// 新しく完了したノードを保存すると 0 に戻る（<see cref="ExecutionCheckpointRuntimeUpsert.ResetsRestoreCount"/>）。
+    /// </remarks>
+    /// <param name="uow">参加中のユニットオブワーク。</param>
+    /// <param name="executionId">Execution ID。</param>
+    /// <param name="ownerGeneration">一致を求める所有の世代。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>増やした後の連続回数。世代が一致しなければ <see langword="null"/>。</returns>
+    Task<int?> TryCountRestoreAsync(ICoreUnitOfWork uow, Guid executionId, long ownerGeneration, CancellationToken ct);
+
+    /// <summary>
+    /// 1 ステップの保存を 1 文で行う。実行が終端でなく、所有の世代が一致し、渡した連番が保存済みの連番より大きいときだけ、
+    /// 実行の状態（<c>Running</c>）と Checkpoint を一緒に書く。
+    /// </summary>
+    /// <remarks>
+    /// <para>どれかの条件が欠けたら、どちらも書かない。理由は返さないので、呼び出し元が読んで分ける。</para>
+    /// <para>1 文で終わるので、トランザクションを開かずに呼んでよい（往復を 1 回にするため）。待機も一緒に書くときは、トランザクションの中で呼ぶ。</para>
+    /// </remarks>
+    /// <param name="uow">ユニットオブワーク。トランザクションに参加していなくてもよい。</param>
+    /// <param name="step">保存する内容。</param>
+    /// <param name="ct">キャンセル トークン。</param>
+    /// <returns>書いたら <see langword="true"/>。</returns>
+    Task<bool> TrySaveStepAsync(ICoreUnitOfWork uow, ExecutionStepSave step, CancellationToken ct);
 
     /// <summary>世代一致時のみ所有を解放する（Unload 時）。実行が終端で、投影に使う中身が無ければ、Checkpoint の行ごと消す。</summary>
     /// <remarks>

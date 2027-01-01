@@ -67,6 +67,9 @@ public sealed class ForkChildExecutionCoordinator(
 
         var joinState = ResolveJoinState(request.CompiledDefinition, request.Branches);
 
+        // 再試行の間に所有を失うことがあるので、失敗を書くときの世代は始める前に控える。
+        var ownerGeneration = ownership.GetEngineGenerationOrNull(request.ParentExecutionId);
+
         Exception? lastError = null;
         for (var attempt = 1; attempt <= _options.MaxAttempts; attempt++)
         {
@@ -97,7 +100,7 @@ public sealed class ForkChildExecutionCoordinator(
             }
         }
 
-        await FailParentAfterExhaustionAsync(request, joinState, lastError, ct).ConfigureAwait(false);
+        await FailParentAfterExhaustionAsync(request, ownerGeneration, joinState, lastError, ct).ConfigureAwait(false);
         return new ForkExpansionResult(Succeeded: false, Array.Empty<Guid>(), joinState);
     }
 
@@ -242,20 +245,6 @@ public sealed class ForkChildExecutionCoordinator(
             joinState,
             CandidateInputs: candidateInputs,
             ContextMerges: contextMerges);
-    }
-
-    /// <inheritdoc />
-    public async Task<bool> HasPendingPhysicalJoinBranchesAsync(
-        Guid parentExecutionId,
-        CancellationToken ct)
-    {
-        var rows = await executor.ExecuteReadOnlyAsync(
-                (uow, innerCt) => branches.ListByParentExecutionIdAsync(uow, parentExecutionId, innerCt),
-                ct)
-            .ConfigureAwait(false);
-
-        return rows.Any(r =>
-            string.Equals(r.Status, ExecutionBranchStatuses.Running, StringComparison.Ordinal));
     }
 
     /// <inheritdoc />
@@ -435,6 +424,11 @@ public sealed class ForkChildExecutionCoordinator(
         };
     }
 
+    /// <summary>子をまだ作っていなければ、枝の数だけ作る。親が終端か、Cancel を受け付け済みなら作らない。</summary>
+    /// <remarks>
+    /// 子への Cancel の連鎖は、受け付けの後に、その時点である子だけをたどる。受け付けの後に作った子は取り消されずに動き続けるので、
+    /// 親の実行をロックして受け付けと順序を付け、受け付けが先なら作らない。
+    /// </remarks>
     private async Task<IReadOnlyList<Guid>> TryExpandOnceAsync(
         ForkExpansionRequest request,
         string joinState,
@@ -462,6 +456,13 @@ public sealed class ForkChildExecutionCoordinator(
         var prepared = await executor.ExecuteReadCommittedAsync(
                 async (uow, innerCt) =>
                 {
+                    if (!await executions.TryLockActiveAsync(uow, request.ParentExecutionId, innerCt).ConfigureAwait(false)
+                        || await executions.GetByExecutionIdAsync(uow, request.ParentExecutionId, innerCt).ConfigureAwait(false)
+                            is not { CancelRequested: false })
+                    {
+                        return [];
+                    }
+
                     var now = DateTime.UtcNow;
                     var createdBranches = new List<ExecutionBranchRow>(request.Branches.Count);
                     var startItems = new List<ExecutionWorkItemRow>(request.Branches.Count);
@@ -489,7 +490,6 @@ public sealed class ForkChildExecutionCoordinator(
                             StartedAt = now,
                             UpdatedAt = now,
                             CancelRequested = false,
-                            RestartLost = false,
                             SecuritySnapshotJson = request.SecuritySnapshotJson
                         };
                         var snapshotRow = new ExecutionGraphSnapshotRow
@@ -593,10 +593,13 @@ public sealed class ForkChildExecutionCoordinator(
     /// </remarks>
     private async Task FailParentAfterExhaustionAsync(
         ForkExpansionRequest request,
+        long? entryGeneration,
         string joinState,
         Exception? lastError,
         CancellationToken ct)
     {
+        // 所有を持たないまま親を終端にすると、引き継いだ Worker の進めた実行を壊す。
+        var ownerGeneration = entryGeneration ?? throw ExecutionOwnershipLostException.NotHeld(request.ParentExecutionId);
         logger.ForkExpansionExhausted(
             lastError ?? new InvalidOperationException("Fork expansion exhausted with no captured exception."),
             request.ParentExecutionId,
@@ -604,7 +607,6 @@ public sealed class ForkChildExecutionCoordinator(
             request.TenantId);
 
         var now = DateTime.UtcNow;
-        var ownerGeneration = ownership.GetGenerationOrNull(request.ParentExecutionId);
 
         // Checkpoint を消すと、追いつきがグラフを直せない。反映していない保存があれば、消す前に反映する。
         await checkpointProjector.ProjectBeforeDiscardAsync(request.ParentExecutionId, ct).ConfigureAwait(false);

@@ -21,11 +21,10 @@ namespace Statevia.Service.Api.Services;
 /// <see cref="StoppedAsync"/> で取り消す（動いている保存を、投影キューのドレインより先に打ち切らないため）。
 /// </para>
 /// <para>
-/// Checkpoint の渡し先は、渡された Checkpoint で休止する断面かを決め、保存のゲートの中で Engine から取り直した断面を保存する。
-/// 保存するのは、待機か合流待ちのときだけ（<c>PersistCheckpointKeepLoadedAsync</c>）。
+/// Checkpoint の渡し先は、すべてのステップを、渡された断面のまま保存する（<c>PersistCheckpointKeepLoadedAsync</c>）。
 /// 保存に失敗したら間隔を空けてやり直し、それでも失敗したら Engine を打ち切る（保存できないまま次の Action を呼ばない）。
 /// </para>
-/// <para>ハンドラの中の処理は、実行のテナントを引いてテナントの文脈を設定してから呼ぶ。テナントが無い実行は何もしない。</para>
+/// <para>ハンドラの中の処理は、実行のテナントを引いてテナントの文脈を設定してから呼ぶ。テナントが無い（消えた）実行では、通知は何もせず、ステップの保存は例外にして Engine を打ち切る。</para>
 /// </remarks>
 /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
 /// <param name="executionEngine">ハンドラを登録する Engine。</param>
@@ -44,7 +43,7 @@ internal sealed class EngineHandlerRegistrationService(
     /// <summary>ステップの保存に失敗したとき、次に試すまでの間隔。使い切ったら打ち切る。</summary>
     /// <remarks>
     /// 合計は約 9 秒。DB の再起動や接続の一時的な不足をやり過ごせる長さで、所有の lease（1 分）より十分短くする。
-    /// 最初の待機より前に打ち切ると、続きの Checkpoint が無く実行が Failed になるので、1 回の失敗では打ち切らない。
+    /// 打ち切ると lease が切れるまで実行が止まり、動き終えた Action をやり直すので、1 回の失敗では打ち切らない。
     /// </remarks>
     internal static readonly IReadOnlyList<TimeSpan> StepSaveRetryDelays =
     [
@@ -78,12 +77,15 @@ internal sealed class EngineHandlerRegistrationService(
     /// <inheritdoc />
     public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    /// <summary>Engine の通知ハンドラを外す。以降の通知は何もしない。</summary>
+    /// <summary>Engine の通知ハンドラを外す。以降の通知は何もしない。Checkpoint の渡し先は外さない。</summary>
+    /// <remarks>
+    /// 渡し先を外すと、Engine は保存先の無い構成とみなし、保存を待たずに次の Action を呼ぶ。
+    /// 残しておけば、停止の後のステップは保存できずに終わり、次へ進まない。
+    /// </remarks>
     /// <param name="cancellationToken">停止の取り消し（使わない）。</param>
     /// <returns>ハンドラを外した完了済みのタスク。</returns>
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        executionEngine.SetCheckpointSink(null);
         executionEngine.SetSuspendHandler(null);
         executionEngine.SetForkExpansionHandler(null);
         return Task.CompletedTask;
@@ -166,39 +168,44 @@ internal sealed class EngineHandlerRegistrationService(
                 return;
             }
 
-            using var scope = scopeFactory.CreateScope();
-            var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
-            var tenantLookup = await platformData
-                .FindExecutionTenantAsync(parsedExecutionId, stoppingToken)
-                .ConfigureAwait(false);
-            if (tenantLookup is null)
+            // 合流のための復元でも展開の通知が届く。子は全部終わっているので何もしない。続けると、展開の失敗が合流後の実行を打ち切る。
+            if (ownership.IsJoining(parsedExecutionId, evt.SourceNodeId))
             {
-                logger.SkipSuspendCheckpointTenantNotFound(parsedExecutionId);
+                logger.ForkExpansionSkippedWhileJoining(parsedExecutionId, evt.SourceNodeId);
                 return;
             }
 
-            var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
-            var handler = scope.ServiceProvider.GetRequiredService<IForkExpansionHostHandler>();
-            var tenantState = new TenantContextState(
-                tenantLookup.TenantId,
-                tenantLookup.TenantKey,
-                PrincipalId: null,
-                tenantLookup.Lifecycle);
-
-            await TenantExecutionScope
-                .RunAsync(
-                    accessor,
-                    tenantState,
-                    () => handler.HandleAsync(evt, stoppingToken))
-                .ConfigureAwait(false);
+            try
+            {
+                await ExpandForkAsync(parsedExecutionId, evt, stoppingToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 子を作れたか分からない。合流待ちとして降ろすと取り残されるので、保存済みの Checkpoint からやり直させる。ログは Engine が残す。
+                AbortForTakeover(parsedExecutionId, evt.ExecutionId);
+                throw;
+            }
         });
     }
 
+    /// <summary>実行のテナントの文脈で、Fork を展開する。</summary>
+    /// <remarks>展開できなければ必ず例外にする。戻ると、呼び出し元は子を作れたとみなす。</remarks>
+    private async Task ExpandForkAsync(Guid executionId, ForkExpansionEvent forkEvent, CancellationToken ct)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var tenantState = await ResolveTenantAsync(scope.ServiceProvider, executionId, ct).ConfigureAwait(false);
+        var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
+        var handler = scope.ServiceProvider.GetRequiredService<IForkExpansionHostHandler>();
+        await TenantExecutionScope
+            .RunAsync(accessor, tenantState, () => handler.HandleAsync(forkEvent, ct))
+            .ConfigureAwait(false);
+    }
+
     /// <summary>
-    /// ステップ完了: 休止する断面なら Checkpoint を保存し、続けて投影の更新を積む。
+    /// ステップ完了: 渡された断面を保存し、続けて投影の更新を積む。
     /// </summary>
     /// <remarks>
-    /// 終端のステップでは保存しない（終端は所有を持つ Worker のセッションが記録する）。次の Action も無いので、打ち切りもしない。
+    /// 終端のステップも保存する。保存できなければ、終端の前の最後の Checkpoint から引き継がせる。
     /// 投影は遅れてよいので、積めなくても例外にしない（追いつきが積み直す）。
     /// </remarks>
     private async Task HandleStepAsync(ExecutionRuntimeCheckpoint checkpoint, CancellationToken discarded, CancellationToken ct)
@@ -206,8 +213,7 @@ internal sealed class EngineHandlerRegistrationService(
         if (!Guid.TryParse(checkpoint.ExecutionId, out var executionId))
             return;
 
-        if (!checkpoint.IsTerminal)
-            await SaveStepOrAbortAsync(executionId, checkpoint, discarded, ct).ConfigureAwait(false);
+        await SaveStepOrAbortAsync(executionId, checkpoint, discarded, ct).ConfigureAwait(false);
 
         try
         {
@@ -225,6 +231,7 @@ internal sealed class EngineHandlerRegistrationService(
     /// <remarks>
     /// <para>打ち切った後は例外を投げ、Engine に次の Action を呼ばせない。Worker は所有に残した記録を見て、
     /// 突然の停止と同じく、lease が切れた後に最後の Checkpoint から引き継がせる。</para>
+    /// <para>所有を失っていたとき（<see cref="ExecutionOwnershipLostException"/>）は、やり直しても保存できないので、すぐ打ち切る。</para>
     /// <para>やり直す間に所有の世代が変わっていても、載っていれば打ち切る。同じ Worker が次の世代で取り直したときは、
     /// この Engine がそのまま続きに使われているので、残すと次の Action を呼ばないまま止まる。</para>
     /// <para>やり直す間にこの Engine の実行が手放されていたら（<paramref name="discarded"/>）、やり直しも打ち切りもしない。
@@ -246,7 +253,9 @@ internal sealed class EngineHandlerRegistrationService(
                 await SaveStepAsync(executionId, checkpoint, ct).ConfigureAwait(false);
                 return;
             }
-            catch (Exception exception) when (!retryStopping.IsCancellationRequested && failures < StepSaveRetryDelays.Count)
+            catch (Exception exception) when (exception is not ExecutionOwnershipLostException
+                && !retryStopping.IsCancellationRequested
+                && failures < StepSaveRetryDelays.Count)
             {
                 var delay = StepSaveRetryDelays[failures];
                 failures++;
@@ -255,44 +264,65 @@ internal sealed class EngineHandlerRegistrationService(
             }
             catch (Exception exception) when (!retryStopping.IsCancellationRequested)
             {
-                if (executionEngine.GetSnapshot(engineExecutionId) is not null)
-                {
-                    // 記録が先。Engine が降りたのを Worker が見たときに、記録が見えているようにする。
-                    ownership.MarkStepSaveFailed(executionId);
-                    executionEngine.AbortAndUnload(engineExecutionId);
+                if (AbortForTakeover(executionId, engineExecutionId))
                     logger.StepSaveAborted(exception, executionId, failures + 1);
-                }
 
                 throw;
             }
         }
     }
 
-    /// <summary>実行のテナントの文脈で、休止する断面なら Checkpoint を保存する（Unload しない）。</summary>
+    /// <summary>保存できなかった実行として所有に記録し、Engine を打ち切る。Worker は、最後の Checkpoint からの引き継ぎに任せる。</summary>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="engineExecutionId">Engine に渡した実行 ID。</param>
+    /// <returns>打ち切ったら <see langword="true"/>。もう載っていなければ、何もせずに <see langword="false"/>。</returns>
+    private bool AbortForTakeover(Guid executionId, string engineExecutionId)
+    {
+        if (executionEngine.GetSnapshot(engineExecutionId) is null)
+            return false;
+
+        // 記録が先。Engine が降りたのを Worker が見たときに、記録が見えているようにする。
+        ownership.MarkStepSaveFailed(executionId);
+        executionEngine.AbortAndUnload(engineExecutionId);
+        return true;
+    }
+
+    /// <summary>実行のテナントの文脈で、ステップを保存する（Unload しない）。</summary>
     private async Task SaveStepAsync(Guid executionId, ExecutionRuntimeCheckpoint checkpoint, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
-        var platformData = scope.ServiceProvider.GetRequiredService<IPlatformDataAccess>();
-        var tenantLookup = await platformData
-            .FindExecutionTenantAsync(executionId, ct)
-            .ConfigureAwait(false);
-        if (tenantLookup is null)
-            return;
-
+        var tenantState = await ResolveTenantAsync(scope.ServiceProvider, executionId, ct).ConfigureAwait(false);
         var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
         var executions = scope.ServiceProvider.GetRequiredService<IExecutionService>();
-        var tenantState = new TenantContextState(
-            tenantLookup.TenantId,
-            tenantLookup.TenantKey,
-            PrincipalId: null,
-            tenantLookup.Lifecycle);
-
         await TenantExecutionScope
             .RunAsync(
                 accessor,
                 tenantState,
                 () => executions.PersistCheckpointKeepLoadedAsync(checkpoint, ct))
             .ConfigureAwait(false);
+    }
+
+    /// <summary>所有と一緒に控えたテナントを返す。所有の登録が無い Engine だけ、実行から引く。</summary>
+    /// <remarks>
+    /// 引けなければ、実行が消えているので <see cref="ExecutionOwnershipLostException"/> にする。
+    /// 何もせずに戻ると、Engine が保存や展開の無いまま先へ進む。
+    /// </remarks>
+    private async Task<TenantContextState> ResolveTenantAsync(IServiceProvider services, Guid executionId, CancellationToken ct) =>
+        ownership.GetTenantOrNull(executionId)
+        ?? await FindTenantOrNullAsync(services, executionId, ct).ConfigureAwait(false)
+        ?? throw ExecutionOwnershipLostException.NotHeld(executionId);
+
+    private static async Task<TenantContextState?> FindTenantOrNullAsync(
+        IServiceProvider services,
+        Guid executionId,
+        CancellationToken ct)
+    {
+        var lookup = await services.GetRequiredService<IPlatformDataAccess>()
+            .FindExecutionTenantAsync(executionId, ct)
+            .ConfigureAwait(false);
+        return lookup is null
+            ? null
+            : new TenantContextState(lookup.TenantId, lookup.TenantKey, PrincipalId: null, lookup.Lifecycle);
     }
 
     /// <summary>ステップごとの Checkpoint を受け取り、保存と投影の更新の投入を呼ぶ渡し先。</summary>

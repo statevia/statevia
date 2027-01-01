@@ -321,7 +321,6 @@ public sealed class ExecutionBranchRepositoryTests
                 StartedAt = now,
                 UpdatedAt = now,
                 CancelRequested = false,
-                RestartLost = false
             });
         }
 
@@ -351,7 +350,6 @@ public sealed class ExecutionBranchRepositoryTests
             StartedAt = now,
             UpdatedAt = now,
             CancelRequested = false,
-            RestartLost = false
         }));
         await ctx.SaveChangesAsync();
         return (parentId, childId);

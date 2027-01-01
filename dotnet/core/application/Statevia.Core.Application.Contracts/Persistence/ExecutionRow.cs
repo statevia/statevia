@@ -21,8 +21,6 @@ public class ExecutionRow
     public DateTime UpdatedAt { get; set; }
     /// <summary>キャンセルを受け付けたか、<c>Cancelled</c> で終わったか。一度 true にしたら戻さない。</summary>
     public bool CancelRequested { get; set; }
-    /// <summary>再起動で失われたか（載荷済みのまま試行上限に達した印）。</summary>
-    public bool RestartLost { get; set; }
 
     /// <summary>Start 時点の <see cref="Security.ExecutionSecuritySnapshot"/> JSON。</summary>
     public string? SecuritySnapshotJson { get; set; }

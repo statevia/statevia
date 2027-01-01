@@ -268,7 +268,6 @@ public sealed class ExecutionListExtensionsScenarioTests : ScenarioTestBase
             StartedAt = startedAt,
             UpdatedAt = startedAt,
             CancelRequested = false,
-            RestartLost = false
         });
         return executionId;
     }

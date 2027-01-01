@@ -11,7 +11,8 @@ namespace Statevia.Infrastructure.Persistence.Repositories;
 /// WHERE に入れた 1 文の UPDATE（獲得の初回は INSERT … ON CONFLICT DO NOTHING）で行い、影響行数で成否を決める（fencing）。
 /// 読み取りと保存の間に他の Worker や回復が世代を上げても、古い世代の書き込みは 0 行になる。
 /// これらの文は SaveChanges を待たずに、参加中のトランザクションの中ですぐ実行される。
-/// 保存の連番（<c>checkpoint_seq</c>）は、中身を書く文（<see cref="UpsertAsync"/>・<see cref="TryUpsertRuntimeWithGenerationAsync"/>）だけが同じ文の中で 1 増やす。
+/// 保存の連番（<c>checkpoint_seq</c>）は、中身を書く文（<see cref="TryUpsertRuntimeWithGenerationAsync"/>・<see cref="TrySaveStepAsync"/>）だけが、Engine の連番をそのまま写す。
+/// 保存済みの連番より大きいときだけ書くので、並行するステップの保存が逆の順に届いても、新しい断面が残る。
 /// 所有の獲得・lease の延長・所有の解除では変えない。
 /// </remarks>
 internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointStore
@@ -21,36 +22,6 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
 
     /// <summary>所有の種の行の保存の連番。中身（<c>{}</c>）はまだ保存していないので 0 にする。</summary>
     private const long InitialCheckpointSeq = 0;
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// 行があれば、中身と保存の連番の +1 を 1 文の UPDATE で書く（同時の保存でも連番の加算を取りこぼさない）。
-    /// 行が無ければ、連番 1 の行を足す（SaveChanges で INSERT される）。
-    /// </remarks>
-    public async Task UpsertAsync(
-        ICoreUnitOfWork uow,
-        ExecutionCheckpointDocument document,
-        CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(document);
-        var db = uow.GetDb();
-        // runtime JSON のみ更新。所有メタは専用 API（acquire / renew / clear）で更新する。
-        var updated = await db.ExecutionCheckpoints
-            .Where(x => x.ExecutionId == document.ExecutionId)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(x => x.CheckpointJson, document.CheckpointJson)
-                    .SetProperty(x => x.SchemaVersion, document.SchemaVersion)
-                    .SetProperty(x => x.UpdatedAt, document.UpdatedAt)
-                    .SetProperty(x => x.CheckpointSeq, x => x.CheckpointSeq + 1),
-                ct)
-            .ConfigureAwait(false);
-        if (updated == 1)
-            return;
-
-        document.CheckpointSeq = 1;
-        db.ExecutionCheckpoints.Add(document);
-    }
 
     /// <inheritdoc />
     public Task<ExecutionCheckpointDocument?> GetByExecutionIdAsync(
@@ -195,7 +166,8 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     }
 
     /// <inheritdoc />
-    public async Task<bool> TryUpsertRuntimeWithGenerationAsync(
+    /// <remarks>書けたときは 1 文で終える。0 件のときだけ世代を読み直し、「古い断面」と「所有を失った」を分ける。</remarks>
+    public async Task<ExecutionCheckpointSaveResult> TryUpsertRuntimeWithGenerationAsync(
         ICoreUnitOfWork uow,
         ExecutionCheckpointRuntimeUpsert upsert,
         CancellationToken ct)
@@ -203,15 +175,89 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
         ArgumentNullException.ThrowIfNull(upsert);
         ArgumentException.ThrowIfNullOrWhiteSpace(upsert.CheckpointJson);
         var leaseUntilUtc = upsert.LeaseUntilUtc;
-        var updated = await uow.GetDb().ExecutionCheckpoints
-            .Where(x => x.ExecutionId == upsert.ExecutionId && x.OwnerGeneration == upsert.OwnerGeneration)
+        var resetsRestoreCount = upsert.ResetsRestoreCount;
+        var db = uow.GetDb();
+        var updated = await db.ExecutionCheckpoints
+            .Where(x => x.ExecutionId == upsert.ExecutionId
+                && x.OwnerGeneration == upsert.OwnerGeneration
+                && x.CheckpointSeq < upsert.CheckpointSeq)
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(x => x.CheckpointJson, upsert.CheckpointJson)
                     .SetProperty(x => x.SchemaVersion, upsert.SchemaVersion)
                     .SetProperty(x => x.UpdatedAt, upsert.UpdatedAtUtc)
                     .SetProperty(x => x.LeaseUntil, x => leaseUntilUtc ?? x.LeaseUntil)
-                    .SetProperty(x => x.CheckpointSeq, x => x.CheckpointSeq + 1),
+                    .SetProperty(x => x.RestoreCount, x => resetsRestoreCount ? 0 : x.RestoreCount)
+                    .SetProperty(x => x.CheckpointSeq, upsert.CheckpointSeq),
+                ct)
+            .ConfigureAwait(false);
+        if (updated == 1)
+            return ExecutionCheckpointSaveResult.Saved;
+
+        // 呼び出し元のトランザクションの終わりまで所有が変わらないよう、読むだけでなくロックして確かめる。
+        return await TryLockOwnershipAsync(uow, upsert.ExecutionId, upsert.OwnerGeneration, ct).ConfigureAwait(false)
+            is ExecutionOwnershipLockResult.Held
+                ? ExecutionCheckpointSaveResult.AlreadySaved
+                : ExecutionCheckpointSaveResult.OwnershipLost;
+    }
+
+    /// <inheritdoc />
+    public async Task<int?> TryCountRestoreAsync(
+        ICoreUnitOfWork uow,
+        Guid executionId,
+        long ownerGeneration,
+        CancellationToken ct)
+    {
+        var owned = uow.GetDb().ExecutionCheckpoints
+            .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration);
+        var updated = await owned
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RestoreCount, x => x.RestoreCount + 1), ct)
+            .ConfigureAwait(false);
+        if (updated == 0)
+            return null;
+
+        // 上の文がレコードをロックしているので、読むまでに変わらない。
+        return await owned.AsNoTracking().Select(x => x.RestoreCount).SingleAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <para>実行をロックして終端でないことを確かめ、Checkpoint を条件つきで書き、書けたときだけ実行の状態を書く。ロックの順序は、ほかの経路と同じ <c>executions</c> → Checkpoint。
+    /// 並行する書き込みを待った後は、PostgreSQL が最新の値で条件を評価し直す（READ COMMITTED）。</para>
+    /// <para>EF Core の LINQ では、更新の結果を次の更新の条件にする文を書けないので、生の SQL にしている（値はすべてパラメーター）。
+    /// 生の SQL にはテナントのクエリフィルタが効かないので、テナントを条件に書く。</para>
+    /// </remarks>
+    public async Task<bool> TrySaveStepAsync(ICoreUnitOfWork uow, ExecutionStepSave step, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        var checkpoint = step.Checkpoint;
+        ArgumentException.ThrowIfNullOrWhiteSpace(checkpoint.CheckpointJson);
+        var updated = await uow.GetDb().Database.ExecuteSqlAsync(
+                $"""
+                WITH active AS (
+                    SELECT execution_id
+                    FROM executions
+                    WHERE execution_id = {checkpoint.ExecutionId}
+                        AND tenant_id = {step.TenantId}
+                        AND status NOT IN ({ExecutionProjectionStatuses.Completed}, {ExecutionProjectionStatuses.Failed}, {ExecutionProjectionStatuses.Cancelled})
+                    FOR UPDATE),
+                saved AS (
+                    UPDATE execution_runtime_checkpoints AS stored
+                    SET checkpoint_json = {checkpoint.CheckpointJson},
+                        schema_version = {checkpoint.SchemaVersion},
+                        checkpoint_seq = {checkpoint.CheckpointSeq},
+                        restore_count = CASE WHEN {checkpoint.ResetsRestoreCount} THEN 0 ELSE stored.restore_count END,
+                        updated_at = {checkpoint.UpdatedAtUtc}
+                    FROM active
+                    WHERE stored.execution_id = active.execution_id
+                        AND stored.owner_generation = {checkpoint.OwnerGeneration}
+                        AND stored.checkpoint_seq < {checkpoint.CheckpointSeq}
+                    RETURNING stored.execution_id)
+                UPDATE executions
+                SET status = {ExecutionProjectionStatuses.Running}, updated_at = {checkpoint.UpdatedAtUtc}
+                FROM saved
+                WHERE executions.execution_id = saved.execution_id
+                """,
                 ct)
             .ConfigureAwait(false);
         return updated == 1;

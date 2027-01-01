@@ -3,14 +3,14 @@ using Statevia.Core.Engine.Abstractions;
 namespace Statevia.Core.Engine.Engine;
 
 /// <summary>
-/// Checkpoint v2 の検証と、書き出しに使う値の導出を 1 か所にまとめる。
+/// Checkpoint の検証と、書き出しに使う値の導出を 1 か所にまとめる。
 /// </summary>
 /// <remarks>
 /// <para>
 /// 検証は、Restore の入口（渡された Checkpoint を信頼しない）と、Checkpoint の作成の直前の両方で使う。
 /// 失敗は 2 種類で区別する。再試行しても直らないもの（<see cref="CheckpointInvalidException"/>）と、
 /// 形式の版が新しくこの Engine では読めないもの（<see cref="CheckpointVersionNewerException"/>）。
-/// 版 1 は専用の経路を作らず、ほかの恒久的な失敗と同じ扱いにする。
+/// 古い版は専用の経路を作らず、ほかの恒久的な失敗と同じ扱いにする。
 /// </para>
 /// <para>
 /// 例外の本文には、Checkpoint の入力・出力を含めない。
@@ -30,7 +30,7 @@ internal static class CheckpointFactory
     /// Restore の入口では true にする。false は、Checkpoint を作る直前の確かめ（<see cref="ValidateInvariants"/>）で使う。
     /// </param>
     /// <exception cref="CheckpointVersionNewerException">形式の版がこの Engine より新しいとき。</exception>
-    /// <exception cref="CheckpointInvalidException">版 1 以前・実行か定義の取り違え・不変条件の違反のとき。</exception>
+    /// <exception cref="CheckpointInvalidException">古い版・実行か定義の取り違え・不変条件の違反のとき。</exception>
     public static void ValidateForRestore(
         string executionId,
         ExecutionRuntimeCheckpoint checkpoint,
@@ -138,6 +138,8 @@ internal static class CheckpointFactory
         // 4. 枝の範囲が閉じている。
         ValidateBranchScopes(checkpoint, nodes.Where(node => node.State is not NodeState.Completed).Select(node => node.NodeId).ToHashSet(StringComparer.Ordinal));
 
+        ValidateNodeReferences(checkpoint);
+
         // 3. 完了したノードは、出辺を持つか、Join に到着済みか、実行の終端の原因である（ステップの境目の断面だけ）。
         if (requireClosedSteps)
         {
@@ -183,6 +185,25 @@ internal static class CheckpointFactory
         if (checkpoint.StateAttempts.TryGetValue(node.NodeName, out var total) && node.Attempt > total)
         {
             throw Invalid(checkpoint, $"node '{node.NodeId}' has an occurrence above the total attempts of its state.");
+        }
+    }
+
+    /// <summary>Context の State と合流していない Fork が、完了したノードを指すことを確かめる。出力はノードにしか無いので、指す先が無いと値を失う。</summary>
+    private static void ValidateNodeReferences(ExecutionRuntimeCheckpoint checkpoint)
+    {
+        var completed = checkpoint.Graph.Nodes
+            .Where(node => node.State is NodeState.Completed)
+            .Select(node => node.NodeId)
+            .ToHashSet(StringComparer.Ordinal);
+        var dangling = (checkpoint.BranchScopes ?? [])
+            .Select(scope => scope.Context)
+            .Append(checkpoint.Context)
+            .SelectMany(context => context.StateNodeIds?.Values ?? [])
+            .Concat((checkpoint.PendingForks ?? []).Select(fork => fork.NodeId))
+            .FirstOrDefault(nodeId => !completed.Contains(nodeId));
+        if (dangling is not null)
+        {
+            throw Invalid(checkpoint, $"a state output or a pending fork refers to node '{dangling}', which is missing or not completed.");
         }
     }
 

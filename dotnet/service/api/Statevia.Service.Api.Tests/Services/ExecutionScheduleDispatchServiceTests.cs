@@ -726,7 +726,9 @@ public sealed partial class ExecutionScheduleDispatchServiceTests
             };
         }
 
-        public Task<ExecutionResponse> ExecuteQueuedStartAsync(
+        public Task<bool> EndUnrecoverableAsync(Guid executionId, string? failureCode, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ExecuteQueuedStartAsync(
             Guid executionId,
             StartExecutionRequest request,
             ForkBranchStartPayload? forkBranch,
