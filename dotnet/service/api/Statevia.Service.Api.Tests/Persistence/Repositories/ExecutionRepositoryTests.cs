@@ -638,69 +638,40 @@ public sealed class ExecutionRepositoryTests
     }
 
     /// <summary>
-    /// 世代 3・反映済みの連番 5 のグラフに対して、Engine から作ったグラフは、古い世代か、より前の保存の後に作ったものなら書かない。終端の実行にも書かない。
+    /// 反映済みの連番 5 のグラフに対して、より新しい保存のグラフだけを書く。終端の実行には、読んだ Checkpoint が残っていなければ書かない
+    /// （Checkpoint を消して失敗の理由を付けたグラフを、先に読んだ Checkpoint のグラフで上書きしないため）。
     /// </summary>
+    /// <param name="status">実行の状態。</param>
+    /// <param name="checkpointSeq">書くグラフの保存の連番。</param>
+    /// <param name="expected">書くか。</param>
     [Theory]
-    [InlineData("Running", 3, 5, ExecutionGraphWriteResult.Written)]
-    [InlineData("Running", 4, 5, ExecutionGraphWriteResult.Written)]
-    [InlineData("Running", 2, 5, ExecutionGraphWriteResult.Superseded)]
-    [InlineData("Running", 3, 4, ExecutionGraphWriteResult.Superseded)]
-    [InlineData("Completed", 3, 5, ExecutionGraphWriteResult.NotActive)]
-    public async Task TryWriteGraphFromEngineAsync_WritesOnlyWhenActiveAndNotSuperseded(
-        string status,
-        long ownerGeneration,
-        long checkpointSeq,
-        ExecutionGraphWriteResult expected)
+    [InlineData("Running", 6, true)]
+    [InlineData("Running", 5, false)]
+    [InlineData("Running", 4, false)]
+    [InlineData("Failed", 6, false)]
+    public async Task TryWriteGraphFromCheckpointAsync_WritesOnlyNewerGraph(string status, long checkpointSeq, bool expected)
     {
         // Arrange
         using var db = new SqliteTestDatabase();
-        var uowFactory = new TestCoreUnitOfWorkFactory(db.Factory);
         var executionId = Guid.NewGuid();
         await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson: "{\"nodes\":[1]}", snapshotUpdatedAt: DateTime.UtcNow);
         await using (var setup = new CoreDbContext(db.Options))
         {
             await setup.Executions.ExecuteUpdateAsync(x => x.SetProperty(e => e.Status, status));
-            await setup.ExecutionGraphSnapshots.ExecuteUpdateAsync(
-                x => x.SetProperty(s => s.OwnerGeneration, 3).SetProperty(s => s.ProjectedSeq, 5));
+            await setup.ExecutionGraphSnapshots.ExecuteUpdateAsync(x => x.SetProperty(s => s.ProjectedSeq, 5));
         }
 
         // Act
-        await using var uow = await uowFactory.CreateAsync();
-        var result = await new ExecutionGraphProjectionRepository(new ExecutionRepository()).TryWriteGraphFromEngineAsync(
-            uow, executionId, "{\"nodes\":[2]}", new ExecutionGraphSource(ownerGeneration, checkpointSeq), CancellationToken.None);
+        await using var uow = await new TestCoreUnitOfWorkFactory(db.Factory).CreateAsync();
+        var written = await new ExecutionGraphProjectionRepository(new ExecutionRepository()).TryWriteGraphFromCheckpointAsync(
+            uow, executionId, "{\"nodes\":[2]}", checkpointSeq, CancellationToken.None);
         await uow.SaveChangesAsync(CancellationToken.None);
 
         // Assert
         await using var verify = new CoreDbContext(db.Options);
         var snapshot = await verify.ExecutionGraphSnapshots.SingleAsync(x => x.ExecutionId == executionId);
-        Assert.Equal(expected, result);
-        Assert.Equal(expected == ExecutionGraphWriteResult.Written ? "{\"nodes\":[2]}" : "{\"nodes\":[1]}", snapshot.GraphJson);
-        Assert.Equal(Math.Max(3, ownerGeneration), snapshot.OwnerGeneration);
-        Assert.Equal(5, snapshot.ProjectedSeq);
-    }
-
-    /// <summary>どの所有で作ったか分からないグラフは、所有を持つ Worker がまだ書いていない実行にだけ書く。</summary>
-    [Theory]
-    [InlineData(0, ExecutionGraphWriteResult.Written)]
-    [InlineData(1, ExecutionGraphWriteResult.Superseded)]
-    public async Task TryWriteGraphFromEngineAsync_WithoutSource_WritesOnlyUnownedGraph(
-        long storedGeneration,
-        ExecutionGraphWriteResult expected)
-    {
-        // Arrange
-        using var db = new SqliteTestDatabase();
-        var executionId = Guid.NewGuid();
-        await SeedExecutionForSnapshotUpdateAsync(db, executionId, graphJson: "{\"nodes\":[1]}", snapshotUpdatedAt: DateTime.UtcNow);
-        await using (var setup = new CoreDbContext(db.Options))
-            await setup.ExecutionGraphSnapshots.ExecuteUpdateAsync(x => x.SetProperty(s => s.OwnerGeneration, storedGeneration));
-
-        // Act
-        await using var uow = await new TestCoreUnitOfWorkFactory(db.Factory).CreateAsync();
-        var result = await new ExecutionGraphProjectionRepository(new ExecutionRepository()).TryWriteGraphFromEngineAsync(
-            uow, executionId, "{\"nodes\":[2]}", source: null, CancellationToken.None);
-
-        // Assert
-        Assert.Equal(expected, result);
+        Assert.Equal(expected, written);
+        Assert.Equal(expected ? ("{\"nodes\":[2]}", checkpointSeq) : ("{\"nodes\":[1]}", 5), (snapshot.GraphJson, snapshot.ProjectedSeq));
     }
 
     /// <summary>graph JSON が未変化なら snapshot 行を UPDATE しない。</summary>
@@ -931,14 +902,13 @@ public sealed class ExecutionRepositoryTests
     }
 
     /// <summary>
-    /// 保存の連番が反映済みの連番より進んでいれば追いついていない。同じでも、持ち主がいれば追いついていない
-    /// （動いている Action の取り消しの直後など、終端の後に最後のグラフを書くため）。
+    /// 保存の連番が反映済みの連番より進んでいれば追いついていない。同じなら、Worker が動かしている間でも追いついている。
     /// </summary>
     [Theory]
     [InlineData(2, 1, null, false)]
     [InlineData(2, 2, null, true)]
-    [InlineData(0, 0, "worker-a", false)]
-    public async Task TryGetProgressAsync_IsUpToDateOnlyWhenUnownedAndProjected(
+    [InlineData(2, 2, "worker-a", true)]
+    public async Task TryGetProgressAsync_IsUpToDateOnlyWhenProjected(
         long checkpointSeq,
         long projectedSeq,
         string? ownerWorkerId,

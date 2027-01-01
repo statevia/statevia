@@ -3,8 +3,11 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Statevia.Core.Application.Contracts;
 using Statevia.Service.Api.Scenario.Tests.Infrastructure;
+using Statevia.Service.Api.Services;
 using Xunit.Abstractions;
 
 namespace Statevia.Service.Api.Scenario.Tests.Scenarios;
@@ -149,6 +152,42 @@ public sealed class ExecutionWorkerStopScenarioTests : ScenarioTestBase
         Assert.Equal(expectedAfterJoin, Assert.Single(successor.Calls, call => call.StartsWith("AfterJoin", StringComparison.Ordinal)));
         Assert.Single(settled.Nodes, node => node.NodeName == "Join1");
     }
+
+    /// <summary>動いている Action のノードは、保存した Checkpoint から実行中としてグラフに出る。その投影を取りこぼしても、別のプロセスの追いつきが、所有中のまま拾う。</summary>
+    [SkippableFact]
+    public async Task RunningAction_WhenProjectionMissed_IsCaughtUpWhileOwned()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        await using var environment = await WorkerStopEnvironment.CreateAsync(Fixture.ConnectionString);
+        var holding = new WorkerStopSwitch { HoldsActions = true };
+        var run = await StartAsync(environment, holding, LinearWorkflow(WorkerStopEnvironment.CountAction));
+        await WaitUntilAsync(async () => await HasRunningFirstNodeAsync(run));
+        await using (var db = environment.CreateDbContext())
+        {
+            await db.ExecutionGraphSnapshots.IgnoreQueryFilters().Where(x => x.ExecutionId == run.ExecutionId)
+                .ExecuteUpdateAsync(x => x.SetProperty(row => row.GraphJson, """{"nodes":[],"edges":[]}""").SetProperty(row => row.ProjectedSeq, 0));
+            await db.ExecutionCheckpoints.Where(x => x.ExecutionId == run.ExecutionId)
+                .ExecuteUpdateAsync(x => x.SetProperty(row => row.UpdatedAt, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
+        var other = await environment.StartHostAsync(new WorkerStopSwitch());
+
+        // Act
+        await other.Services.GetServices<IHostedService>()
+            .OfType<ExecutionProjectionCatchUpHostedService>()
+            .Single()
+            .EnqueueLaggingAsync(CancellationToken.None);
+
+        // Assert
+        await WaitUntilAsync(async () => await HasRunningFirstNodeAsync(run));
+        Assert.NotNull((await ReadCheckpointAsync(environment, run.ExecutionId)).OwnerWorkerId);
+        holding.Stop();
+    }
+
+    private static async Task<bool> HasRunningFirstNodeAsync(StartedRun run) =>
+        (await ExecutionSettleProbe.ObserveAsync(run.Client, run.DisplayId)).Nodes
+            .Any(node => node.NodeName == "First" && string.IsNullOrEmpty(node.Fact));
 
     /// <summary>Cancel を受け付けた実行の Worker が Action の途中で落ちたら、Action を届け直さずに取り消す。</summary>
     [SkippableFact]

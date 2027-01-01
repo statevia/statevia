@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.25 |
-| 更新日 | 2026-12-31 |
+| Version | 1.26 |
+| 更新日 | 2027-01-01 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.26（2027-01-01）**: 投影を保存済みの Checkpoint だけから作るようにし、再開の後の待ちを無くしたので、ログ `30001`・`30011`・`30032`・`70408` を廃止した。`30012` は「物理 Join の完了後に、合流のノードが時間内に閉じなかった」（Warning）だけを表す。`30312` は文面を「合流の断面の記録を飛ばした」に直した（投影は飛ばさないため）。キーは変えていない。
 
 **Version 1.25（2026-12-31）**: 途中で止まった実行を保存したステップから続けるログを足した。開始の work item を取り直して続けた（`30024`、Information）、続けられない実行を終端にした（`30025`、Error。キー `Status` / `FailureCode` / `FailedNodeCount`）、保存済みのステップが無いので引き継ぎを読み飛ばした（`30026`、Information）、再開が適用済みだったので続きから進めた（`30042`、Information）、ステップを保存する前に実行が終端になっていたので Engine から降ろした（`30043`、Information）、合流を処理している Fork の展開の通知が復元でもう一度届いたので展開しなかった（`70416`、Debug。キー `NodeId`）、Checkpoint の形式の版が新しいので work item を戻した（`70022`、Warning）。古い断面を保存しなかったログ（`30015`）のキーを `StoredCheckpointSeq` / `IncomingCheckpointSeq` に変えた。`30027` とキー `InterruptedNodeCount` / `GraphReadable` を廃止した。番号は使い回さない。
 

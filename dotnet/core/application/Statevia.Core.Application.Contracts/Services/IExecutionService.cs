@@ -198,9 +198,9 @@ public interface IExecutionService
         CancellationToken ct);
 
     /// <summary>
-    /// 投影（executions / execution_graph_snapshots）を更新する。
+    /// 投影（<c>execution_graph_snapshots</c>）を、保存済みの Checkpoint から更新する。
     /// </summary>
-    /// <remarks>実行が Engine に載っていれば Engine の現在の状態から、載っていなければ保存済みの Checkpoint から作る。Checkpoint から作るときはグラフだけを書く。</remarks>
+    /// <remarks>グラフだけを書く。実行の状態・待機・所有は変えない。</remarks>
     /// <param name="executionId">Execution ID。</param>
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>投影の更新が終わると完了するタスク。</returns>

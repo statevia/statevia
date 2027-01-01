@@ -153,9 +153,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
 
         internal int UpdateProjectionCallCount { get; private set; }
 
-        // true なら、失敗を所有の喪失（ExecutionOwnershipLostException）にする。
-        internal bool ThrowOwnershipLost { get; init; }
-
         internal FakeExecutionService(int failuresBeforeSuccess)
         {
             _failuresBeforeSuccess = failuresBeforeSuccess;
@@ -172,9 +169,7 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             if (_failuresBeforeSuccess > 0)
             {
                 _failuresBeforeSuccess -= 1;
-                throw ThrowOwnershipLost
-                    ? new ExecutionOwnershipLostException("ownership lost")
-                    : new InvalidOperationException("projection update failed");
+                throw new InvalidOperationException("projection update failed");
             }
 
             return Task.CompletedTask;
@@ -516,46 +511,6 @@ public sealed class ExecutionProjectionUpdateQueueServiceTests
             Assert.Equal([executionId], deferredNow);
             Assert.Empty(deferredLater);
             Assert.Empty(deferredAfterDiscard);
-            Assert.Equal(2, executionService.UpdateProjectionCallCount);
-        }
-        finally
-        {
-            await pipeline.StopAsync(CancellationToken.None);
-        }
-    }
-
-    /// <summary>
-    /// 所有を失った投影の更新は、失敗に数えずに終え、次の通知は通常どおり処理する。
-    /// </summary>
-    [Fact]
-    public async Task EmitNodeCompletedAsync_WhenOwnershipLost_EndsWithoutDeferringCatchUp()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        var executionEngine = new FakeExecutionEngine();
-        var executionService = new FakeExecutionService(failuresBeforeSuccess: 1) { ThrowOwnershipLost = true };
-        await using var serviceProvider = BuildServiceProvider(executionService);
-        var pipeline = BuildPipeline(executionEngine, serviceProvider, new ExecutionProjectionQueueOptions
-        {
-            MaxGlobalQueueSize = 10,
-            ProjectionFlushDebounceMs = 0
-        });
-        await pipeline.StartAsync(CancellationToken.None);
-
-        try
-        {
-            // Act
-            await executionEngine.EmitNodeCompletedAsync(executionId);
-            using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await pipeline.DrainAsync(executionId, drainTimeout.Token);
-            var callCountAfterLost = executionService.UpdateProjectionCallCount;
-            var deferred = pipeline.Queue.GetDeferredExecutionIds(DateTime.UtcNow);
-            await executionEngine.EmitNodeCompletedAsync(executionId);
-            await pipeline.DrainAsync(executionId, drainTimeout.Token);
-
-            // Assert
-            Assert.Equal(1, callCountAfterLost);
-            Assert.Empty(deferred);
             Assert.Equal(2, executionService.UpdateProjectionCallCount);
         }
         finally

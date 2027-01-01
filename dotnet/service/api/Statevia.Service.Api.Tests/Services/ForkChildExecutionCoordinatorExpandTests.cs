@@ -310,7 +310,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         }
 
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(parentId, "worker-a", 1, checkpointSeq: 0);
+        ownership.Set(parentId, "worker-a", 1);
         var workQueue = new CapturingWorkQueue();
         var sut = CreateSut(
             db.Factory,
@@ -510,7 +510,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         checkpoint.OwnerGeneration = 1;
         await seed.SaveChangesAsync();
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(parentId, "worker-a", 1, checkpointSeq: 0);
+        ownership.Set(parentId, "worker-a", 1);
         return ownership;
     }
 

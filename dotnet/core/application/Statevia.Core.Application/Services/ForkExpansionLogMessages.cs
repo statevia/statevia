@@ -209,9 +209,9 @@ internal static partial class ForkExpansionLogMessages
         Guid tenantId);
 
     /// <summary>
-    /// 物理 Join を完了した後、親が待機や終端へ進んで Engine から外れていたので、投影を Engine から作らずに終えたことを記録する。
+    /// 物理 Join を完了した後、親が待機や終端へ進んで Engine から外れていたので、合流の断面の記録を飛ばして終えたことを記録する。
     /// </summary>
-    /// <remarks>外れる前に Join が進んでいた（checkpoint が終端か、待機か実行中の状態がある）ことを確かめてから出す。checkpoint に待機があるときは、実行グラフのスナップショットを checkpoint から同期してから出す。Join が進まずに外れていたときは、このログを出さずに例外で再試行する。</remarks>
+    /// <remarks>外れる前に合流のステップが保存されていたことを確かめてから出す。グラフは、そのステップの保存の後に積まれた投影が書く。Join が進まずに外れていたときは、このログを出さずに例外で再試行する。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="parentExecutionId">親の実行 ID。</param>
     /// <param name="forkNodeId">Fork の元ノード ID。</param>
@@ -220,8 +220,8 @@ internal static partial class ForkExpansionLogMessages
     [LoggerMessage(
         EventId = 30312,
         Level = LogLevel.Information,
-        Message = "Fork join projection skipped after Wait unload. ParentExecutionId={parentExecutionId} ForkNodeId={forkNodeId} JoinState={joinState} TenantId={tenantId}")]
-    public static partial void ForkJoinProjectionSkippedAfterUnload(
+        Message = "Fork join record skipped after Wait unload. ParentExecutionId={parentExecutionId} ForkNodeId={forkNodeId} JoinState={joinState} TenantId={tenantId}")]
+    public static partial void ForkJoinRecordSkippedAfterUnload(
         this ILogger logger,
         Guid parentExecutionId,
         string forkNodeId,

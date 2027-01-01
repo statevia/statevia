@@ -12,7 +12,7 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para>Cancel / Publish / Resume / Recover / Join など複数ドメインから共有する。</para>
-/// <para>Unload ゲートや Wait quiesce 待機はドメイン固有のためここに含めない（肥大化防止）。</para>
+/// <para>Unload ゲートはドメイン固有のためここに含めない（肥大化防止）。</para>
 /// </remarks>
 /// <param name="engine">実行エンジン。</param>
 /// <param name="compiler">定義コンパイル復元。</param>

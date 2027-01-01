@@ -276,7 +276,7 @@ internal sealed class ExecutionCheckpointService(
 
         logger.CheckpointUnloadedAfterWait(executionId, nodeId);
 
-        // 保存した Checkpoint のグラフを反映する。保存の前に作った古いグラフが後からコミットしても、これで保存した断面に戻る。
+        // 保存した Checkpoint のグラフを反映する。
         await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
     }
 

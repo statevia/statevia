@@ -96,7 +96,7 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
                     ct)
                 .ConfigureAwait(false);
             if (inserted == 1)
-                return new ExecutionOwnershipAcquisition(InitialOwnerGeneration, InitialCheckpointSeq);
+                return new ExecutionOwnershipAcquisition(InitialOwnerGeneration);
         }
 
         var acquired = await db.ExecutionCheckpoints
@@ -118,7 +118,7 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
 
         return await db.ExecutionCheckpoints.AsNoTracking()
             .Where(x => x.ExecutionId == executionId)
-            .Select(x => new ExecutionOwnershipAcquisition(x.OwnerGeneration, x.CheckpointSeq))
+            .Select(x => new ExecutionOwnershipAcquisition(x.OwnerGeneration))
             .SingleAsync(ct)
             .ConfigureAwait(false);
     }
@@ -153,14 +153,9 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
         DateTime leaseUntilUtc,
         CancellationToken ct)
     {
-        var nowUtc = DateTime.UtcNow;
         var updated = await uow.GetDb().ExecutionCheckpoints
             .Where(x => x.ExecutionId == executionId && x.OwnerGeneration == ownerGeneration)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(x => x.LeaseUntil, leaseUntilUtc)
-                    .SetProperty(x => x.UpdatedAt, nowUtc),
-                ct)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.LeaseUntil, leaseUntilUtc), ct)
             .ConfigureAwait(false);
         return updated == 1;
     }
@@ -292,8 +287,8 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
         if (cleared == 0)
             return false;
 
-        await WhereTerminal(db, executionId, ownerGeneration)
-            .Where(x => x.CheckpointSeq == 0)
+        await WhereTerminal(db, executionId)
+            .Where(x => x.OwnerGeneration == ownerGeneration && x.CheckpointSeq == 0)
             .ExecuteDeleteAsync(ct)
             .ConfigureAwait(false);
         return true;
@@ -303,24 +298,19 @@ internal sealed class PostgresExecutionCheckpointStore : IExecutionCheckpointSto
     public async Task<bool> TryDeleteProjectedTerminalAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        ExecutionGraphSource projected,
+        long projectedSeq,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(projected);
-        var deleted = await WhereTerminal(uow.GetDb(), executionId, projected.OwnerGeneration)
-            .Where(x => x.OwnerWorkerId == null && x.CheckpointSeq == projected.CheckpointSeq)
+        var deleted = await WhereTerminal(uow.GetDb(), executionId)
+            .Where(x => x.OwnerWorkerId == null && x.CheckpointSeq == projectedSeq)
             .ExecuteDeleteAsync(ct)
             .ConfigureAwait(false);
         return deleted == 1;
     }
 
-    /// <summary>世代が一致し、実行が終端（Completed / Failed / Cancelled）の Checkpoint の行に絞る。テナントのクエリフィルタは外す。</summary>
-    private static IQueryable<ExecutionCheckpointDocument> WhereTerminal(
-        CoreDbContext db,
-        Guid executionId,
-        long ownerGeneration) =>
+    /// <summary>実行が終端（Completed / Failed / Cancelled）の Checkpoint の行に絞る。テナントのクエリフィルタは外す。</summary>
+    private static IQueryable<ExecutionCheckpointDocument> WhereTerminal(CoreDbContext db, Guid executionId) =>
         db.ExecutionCheckpoints.Where(x => x.ExecutionId == executionId
-            && x.OwnerGeneration == ownerGeneration
             && db.Executions.IgnoreQueryFilters().Any(e => e.ExecutionId == x.ExecutionId
                 && (e.Status == ExecutionProjectionStatuses.Completed
                     || e.Status == ExecutionProjectionStatuses.Failed

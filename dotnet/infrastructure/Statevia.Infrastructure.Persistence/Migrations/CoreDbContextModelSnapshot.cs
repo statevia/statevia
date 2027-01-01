@@ -419,10 +419,6 @@ namespace Statevia.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("graph_json");
 
-                    b.Property<long>("OwnerGeneration")
-                        .HasColumnType("bigint")
-                        .HasColumnName("owner_generation");
-
                     b.Property<long>("ProjectedSeq")
                         .HasColumnType("bigint")
                         .HasColumnName("projected_seq");

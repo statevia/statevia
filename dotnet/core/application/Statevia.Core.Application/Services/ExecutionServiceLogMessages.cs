@@ -9,17 +9,6 @@ namespace Statevia.Core.Application.Services;
 internal static partial class ExecutionServiceLogMessages
 {
     /// <summary>
-    /// 投影キューの更新用に Engine から投影を組もうとしたが、実行が Engine に載っていなかったので更新を飛ばしたことを記録する。
-    /// </summary>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="executionId">実行 ID。</param>
-    [LoggerMessage(
-        EventId = 30001,
-        Level = LogLevel.Debug,
-        Message = "Skip projection queue update because runtime is missing for ExecutionId={executionId}")]
-    public static partial void SkipProjectionQueueUpdateDebug(this ILogger logger, Guid executionId);
-
-    /// <summary>
     /// Serializable 永続化リトライを記録する。
     /// </summary>
     /// <param name="logger">ロガー。</param>
@@ -268,29 +257,16 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void UnloadDuringAbandon(this ILogger logger, Exception exception, Guid executionId);
 
     /// <summary>
-    /// 待機の再開後、待機のノードが完了するのを待ったが時間内に完了しなかったことを記録する。
+    /// 物理 Join の完了後に、合流のノードが閉じるのを待ったが、時間内に閉じなかったことを記録する。
     /// </summary>
-    /// <remarks>待つのをやめて処理を続ける。</remarks>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="nodeId">待機のノード ID。</param>
-    /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
-    [LoggerMessage(
-        EventId = 30011,
-        Level = LogLevel.Warning,
-        Message = "Timed out waiting for Wait node to complete. NodeId={nodeId} ExecutionId={executionId}")]
-    public static partial void WaitNodeCompletionTimedOut(this ILogger logger, string nodeId, string executionId);
-
-    /// <summary>
-    /// 待機の再開後または物理 Join の完了後に、実行が落ち着くのを待ったが時間内に落ち着かなかったことを記録する。
-    /// </summary>
-    /// <remarks>呼び出しは <c>ExecutionWaitEventService.WaitForEngineQuiescedAfterWaitAsync</c>（待機の再開後）と <c>ExecutionForkJoinCoordinator.WaitForPhysicalJoinSettlementAsync</c>（物理 Join の完了後）の 2 か所。どちらも 10 ミリ秒間隔で最大 200 回待ったあと、待つのをやめて処理を続ける。</remarks>
+    /// <remarks>10 ミリ秒間隔で最大 200 回待ったあと、待つのをやめて、その時点の断面を記録する。</remarks>
     /// <param name="logger">ロガー。</param>
     /// <param name="executionId">Engine に渡した実行 ID（辞書キー）。</param>
     [LoggerMessage(
         EventId = 30012,
         Level = LogLevel.Warning,
-        Message = "Timed out waiting for execution to quiesce after Wait resume. ExecutionId={executionId}")]
-    public static partial void WaitResumeQuiesceTimedOut(this ILogger logger, string executionId);
+        Message = "Timed out waiting for the physical join to settle. ExecutionId={executionId}")]
+    public static partial void PhysicalJoinSettlementTimedOut(this ILogger logger, string executionId);
 
     /// <summary>
     /// checkpoint を保存して Unload しようとしたが、Engine の実行 ID が Guid でなかったので保存を飛ばしたことを記録する。
@@ -369,23 +345,6 @@ internal static partial class ExecutionServiceLogMessages
     public static partial void ProjectedGraphFromCheckpoint(
         this ILogger logger,
         Guid executionId,
-        long checkpointSeq);
-
-    /// <summary>
-    /// 新しい持ち主か、より新しい保存のグラフが既にあるので、Engine から作った古いグラフを書かなかったことを記録する。
-    /// </summary>
-    /// <param name="logger">ロガー。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="ownerGeneration">グラフを作った所有の世代。</param>
-    /// <param name="checkpointSeq">グラフを作った所有を獲得した時点の保存の連番。</param>
-    [LoggerMessage(
-        EventId = 30032,
-        Level = LogLevel.Information,
-        Message = "Skipped stale execution graph built from engine. ExecutionId={executionId} OwnerGeneration={ownerGeneration} CheckpointSeq={checkpointSeq}")]
-    public static partial void SkippedStaleEngineGraph(
-        this ILogger logger,
-        Guid executionId,
-        long ownerGeneration,
         long checkpointSeq);
 
     /// <summary>保存の後の投影を、取り消されたので積まなかったことを記録する。グラフは追いつきが直す。</summary>

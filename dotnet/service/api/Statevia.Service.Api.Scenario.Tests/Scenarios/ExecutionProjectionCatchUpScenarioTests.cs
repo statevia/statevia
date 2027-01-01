@@ -114,15 +114,15 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         await SetCheckpointStateAsync(
             uow.GetDb(), executionId, "Cancelled", TimeSpan.FromMinutes(5), TimeSpan.Zero, projectedSeq: 1);
         var store = new PostgresExecutionCheckpointStore();
-        var projected = new ExecutionGraphSource(1, 2);
+        const long projectedSeq = 2;
 
         // Act
-        var deletedWhileOwned = await store.TryDeleteProjectedTerminalAsync(uow, executionId, projected, CancellationToken.None);
+        var deletedWhileOwned = await store.TryDeleteProjectedTerminalAsync(uow, executionId, projectedSeq, CancellationToken.None);
         var released = await store.TryClearOwnershipAsync(uow, executionId, ownerGeneration: 1, CancellationToken.None);
         var kept = await uow.GetDb().ExecutionCheckpoints.AnyAsync(x => x.ExecutionId == executionId);
         var written = await NewGraphRepository().TryWriteGraphFromCheckpointAsync(
-            uow, executionId, StaleGraphJson, projected, CancellationToken.None);
-        var deleted = await store.TryDeleteProjectedTerminalAsync(uow, executionId, projected, CancellationToken.None);
+            uow, executionId, StaleGraphJson, projectedSeq, CancellationToken.None);
+        var deleted = await store.TryDeleteProjectedTerminalAsync(uow, executionId, projectedSeq, CancellationToken.None);
 
         // Assert
         Assert.Equal((false, true, true, true, true), (deletedWhileOwned, released, kept, written, deleted));
@@ -180,9 +180,9 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         Assert.Equal(StaleGraphJson, (await ReadSnapshotAsync(brokenId)).GraphJson);
     }
 
-    /// <summary>遅れの検索は、持ち主の無い実行を、終端でも返す。持ち主のいる実行（lease 切れを含む）・更新したばかりの実行・追いついた実行・グラフの世代のほうが新しい実行は返さない。</summary>
+    /// <summary>遅れの検索は、Worker が動かしている実行と終端の実行も返す。更新したばかりの実行・追いついた実行・除いた実行は返さない。</summary>
     [SkippableFact]
-    public async Task ListLagging_ReturnsOnlyIdleLaggingExecutions()
+    public async Task ListLagging_ReturnsLaggingExecutionsRegardlessOfOwner()
     {
         // Arrange
         SkipIfDockerUnavailable();
@@ -193,7 +193,6 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         var recentId = await StartProjectedExecutionAsync();
         var caughtUpId = await StartProjectedExecutionAsync();
         var excludedId = await StartProjectedExecutionAsync();
-        var newerGraphId = await StartProjectedExecutionAsync();
 
         // 遅れと lease 切れは、ホストの追いつきと所有の回復に先に拾われないように、検索と同じトランザクションの中だけで作る。
         await using var uow = await BeginAsync();
@@ -206,9 +205,6 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
         await SetCheckpointStateAsync(db, recentId, "Running", lease: null, TimeSpan.Zero, projectedSeq: 1);
         await SetCheckpointStateAsync(db, caughtUpId, "Running", lease: null, oneMinute, projectedSeq: 2);
         await SetCheckpointStateAsync(db, excludedId, "Running", lease: null, oneMinute, projectedSeq: 1);
-        await SetCheckpointStateAsync(db, newerGraphId, "Running", lease: null, oneMinute, projectedSeq: 1);
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE execution_graph_snapshots SET owner_generation = 2 WHERE execution_id = {newerGraphId}");
         var nowUtc = DateTime.UtcNow;
 
         // Act
@@ -218,42 +214,39 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
             CancellationToken.None);
 
         // Assert
-        Guid[] seeded = [unownedId, expiredId, ownedId, terminalId, recentId, caughtUpId, excludedId, newerGraphId];
-        Assert.Equal(new[] { unownedId, terminalId }.Order(), ids.Intersect(seeded).Order());
+        Guid[] seeded = [unownedId, expiredId, ownedId, terminalId, recentId, caughtUpId, excludedId];
+        Assert.Equal(new[] { unownedId, expiredId, ownedId, terminalId }.Order(), ids.Intersect(seeded).Order());
     }
 
     /// <summary>
-    /// 待機の保存より前に Engine から作ったグラフの書き込みが、Checkpoint からの投影のコミットを待ってから動いても、待機を含むグラフを上書きしない。
+    /// 古い保存のグラフの書き込みが、新しい保存の投影のコミットを待ってから動いても、待機を含むグラフを上書きしない。
     /// </summary>
-    /// <remarks>開始のトランザクションが待機の保存に追い越された場面（待機に入ったのに <c>/waits</c> が空のまま止まった不具合）にあたる。</remarks>
     [SkippableFact]
-    public async Task StaleEngineGraph_WaitingForCheckpointProjection_DoesNotOverwrite()
+    public async Task OlderProjection_WaitingForNewerProjection_DoesNotOverwrite()
     {
-        // Arrange: 待機の保存は済み、投影はまだ。Checkpoint からの投影を、書いた後・コミットの前で止める。
+        // Arrange: 新しい保存の投影を、書いた後・コミットの前で止める。
         SkipIfDockerUnavailable();
         const string waitGraphJson = """{"nodes":[{"nodeId":"start"},{"nodeId":"wait"}],"edges":[]}""";
         var executionId = await StartProjectedExecutionAsync();
         await using (var db = CreateDbContext())
             await SetCheckpointStateAsync(db, executionId, "Running", lease: null, TimeSpan.Zero, projectedSeq: 0);
-        await using var projection = await BeginAsync();
+        await using var newer = await BeginAsync();
         var projected = await NewGraphRepository().TryWriteGraphFromCheckpointAsync(
-            projection, executionId, waitGraphJson, new ExecutionGraphSource(1, 2), CancellationToken.None);
-        await projection.SaveChangesAsync(CancellationToken.None);
-        await using var start = await BeginAsync();
+            newer, executionId, waitGraphJson, checkpointSeq: 2, CancellationToken.None);
+        await newer.SaveChangesAsync(CancellationToken.None);
+        await using var older = await BeginAsync();
 
         // Act
-        var staleWrite = NewGraphRepository().TryWriteGraphFromEngineAsync(
-            start, executionId, StaleGraphJson, new ExecutionGraphSource(1, 0), CancellationToken.None);
-        var finishedBeforeCommit = await Task.WhenAny(staleWrite, Task.Delay(TimeSpan.FromMilliseconds(300))) == staleWrite;
-        await projection.CommitAsync(CancellationToken.None);
-        var result = await staleWrite.WaitAsync(StepTimeout);
-        await start.SaveChangesAsync(CancellationToken.None);
-        await start.CommitAsync(CancellationToken.None);
+        var olderWrite = NewGraphRepository().TryWriteGraphFromCheckpointAsync(
+            older, executionId, StaleGraphJson, checkpointSeq: 1, CancellationToken.None);
+        var finishedBeforeCommit = await Task.WhenAny(olderWrite, Task.Delay(TimeSpan.FromMilliseconds(300))) == olderWrite;
+        await newer.CommitAsync(CancellationToken.None);
+        var overwritten = await olderWrite.WaitAsync(StepTimeout);
+        await older.SaveChangesAsync(CancellationToken.None);
+        await older.CommitAsync(CancellationToken.None);
 
         // Assert
-        Assert.True(projected);
-        Assert.False(finishedBeforeCommit);
-        Assert.Equal(ExecutionGraphWriteResult.Superseded, result);
+        Assert.Equal((true, false, false), (projected, finishedBeforeCommit, overwritten));
         Assert.Equal(waitGraphJson, (await ReadSnapshotAsync(executionId)).GraphJson);
     }
 
@@ -330,7 +323,7 @@ public sealed class ExecutionProjectionCatchUpScenarioTests : ScenarioTestBase
             UPDATE execution_runtime_checkpoints
             SET owner_worker_id = {workerId}, lease_until = {leaseUntil}, owner_generation = 1, checkpoint_seq = 2, updated_at = {updatedAt}
             WHERE execution_id = {executionId};
-            UPDATE execution_graph_snapshots SET projected_seq = {projectedSeq}, owner_generation = 1 WHERE execution_id = {executionId};
+            UPDATE execution_graph_snapshots SET projected_seq = {projectedSeq} WHERE execution_id = {executionId};
             """);
     }
 

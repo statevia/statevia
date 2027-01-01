@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.66 |
-| 更新日 | 2026-12-31 |
+| Version | 1.67 |
+| 更新日 | 2027-01-01 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
 ---
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.67（2027-01-01）**: `graphUpToDate` は、Worker が動かしている実行でも、保存済みの最後のステップまでグラフに出ていれば `true` を返す。これまでは常に `false` だった。終端の実行での意味は変えていない。
 
 **Version 1.66（2026-12-31）**: 応答から `restartLost` を外した。続けられない実行は `status` が `FAILED` になり、失敗理由がノードに付く（[execution-graph.md](execution/execution-graph.md) §4.1）。
 
@@ -520,7 +522,8 @@ HTTP の実行ステータスは次の契約の値だけを使う。DB の `exec
 - Response: 200 OK、**一覧と同一形の `ExecutionResponse`**（UI の ExecutionDTO と整合。`waiting` を含む）。404 は未存在または Project 未所属。実行リソース許可の外は **403**（`RESOURCE_GRANT_DENIED`）。
 - **`graphUpToDate`**（真偽値）: グラフ（§3.4）が、実行の記録に追いついているか。
   - 終端の実行で `true` なら、この応答の後に読むグラフは最終のもの。`false` なら、グラフはあとで変わるので、読み直す。
-  - Worker が動かしている間は、グラフが新しくても `false`。終端になった直後も、Worker が最後のグラフを書き終えるまで `false`。
+  - 終端でない実行では、保存済みの最後のステップまでグラフに出ていれば `true`。Worker が動かしている間も同じで、次のステップが保存されると、投影が追いつくまで `false` に戻る。
+  - 終端になった直後は、Worker が所有を手放して最後のグラフを書き終えるまで `false`。
   - 終端の実行では、合成して返す並列分岐の子孫もすべて終端になり、そのグラフも追いついてから `true` になる。終端でなければ、指定した実行のグラフだけを見る。
   - 一覧と `POST /v1/executions` の 201 では `null`。
 

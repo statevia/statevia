@@ -18,10 +18,4 @@ public class ExecutionGraphSnapshotRow
     /// <c>checkpoint_seq</c> がこれより大きい実行は、投影が遅れているとみなす。
     /// </remarks>
     public long ProjectedSeq { get; set; }
-
-    /// <summary>
-    /// このグラフを書いた持ち主の所有の世代（<c>execution_runtime_checkpoints.owner_generation</c>）。
-    /// </summary>
-    /// <remarks>新しい持ち主が書いた後のグラフを、古い世代の持ち主が上書きしないために使う。</remarks>
-    public long OwnerGeneration { get; set; }
 }

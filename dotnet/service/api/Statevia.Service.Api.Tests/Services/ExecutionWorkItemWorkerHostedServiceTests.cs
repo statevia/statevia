@@ -2388,7 +2388,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
 
         // Assert
         Assert.Equal([expired.ToString()], unloads.Attempted);
-        Assert.True(ownership.IsLeftoverEngine(recent));
+        Assert.Equal(1, ownership.GetEngineGenerationOrNull(recent));
     }
 
     /// <summary>1 件を降ろせなくても、残りの実行を降ろす。</summary>
