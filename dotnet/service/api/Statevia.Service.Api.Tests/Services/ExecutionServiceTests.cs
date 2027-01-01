@@ -4723,6 +4723,9 @@ public sealed class ExecutionServiceTests
     /// <summary><see cref="BuildExecutionService"/> へ渡すテスト用依存。</summary>
     private sealed record ExecutionServiceTestDeps
     {
+        /// <summary>設定時、組み立てた「動いている実行への再開」の入口を受け取る。</summary>
+        public Action<ILoadedExecutionResumer>? OnResumerBuilt { get; init; }
+
         public required IExecutionEngine Engine { get; init; }
         public required IDisplayIdService DisplayIds { get; init; }
         public required IDefinitionCompilerService Compiler { get; init; }
@@ -4936,6 +4939,7 @@ public sealed class ExecutionServiceTests
             auditContext,
             forkChildCoordinator,
             workQueue);
+        deps.OnResumerBuilt?.Invoke(waitEvents);
         var ownershipSessions = new ExecutionOwnershipService(
             engine,
             checkpointStoreResolved,
@@ -7905,6 +7909,223 @@ public sealed class ExecutionServiceTests
         Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
     }
 
+    /// <summary>動いている実行への再開は、適用しただけでは終わらず、待機を閉じたステップを保存してから完了にする。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenClosingStepSaved_CompletesAfterSave()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        var (resumer, service) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var resuming = scenario.TryResumeAsync(resumer);
+        await WaitUntilAsync(() => scenario.PendingResumeCount == 1);
+        var isCompletedBeforeSave = resuming.IsCompleted;
+        await service.PersistCheckpointKeepLoadedAsync(scenario.CreateClosedStep(checkpointSeq: 1), CancellationToken.None);
+
+        // Assert
+        Assert.False(isCompletedBeforeSave);
+        Assert.True(await resuming.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(EventStoreEventType.EventPublished, Assert.Single(scenario.EventStore.Appended).Type);
+    }
+
+    /// <summary>適用した後、保存の前に所有を失ったら、work item を終えずに取り直させる。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenOwnershipLostBeforeSave_ReturnsFalse()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var resuming = scenario.TryResumeAsync(resumer);
+        await WaitUntilAsync(() => scenario.PendingResumeCount == 1);
+        scenario.ReleaseOwnership();
+
+        // Assert
+        Assert.False(await resuming.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(scenario.EventStore.Appended);
+    }
+
+    /// <summary>保存を待つ間に同じ work item を取り直しても、もう一度は適用せず、同じ保存を待つ。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenRetakenBeforeSave_WaitsForSameSave()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        var (resumer, service) = scenario.BuildResumer(sqlite);
+        var first = scenario.TryResumeAsync(resumer);
+        await WaitUntilAsync(() => scenario.PendingResumeCount == 1);
+        var isReapplied = false;
+        scenario.Engine.OnResumeWaitNode = () => isReapplied = true;
+
+        // Act
+        var retaken = scenario.TryResumeAsync(resumer);
+        var completedFirst = await Task.WhenAny(retaken, Task.Delay(TimeSpan.FromMilliseconds(300)));
+        await service.PersistCheckpointKeepLoadedAsync(scenario.CreateClosedStep(checkpointSeq: 1), CancellationToken.None);
+
+        // Assert
+        Assert.NotSame(retaken, completedFirst);
+        Assert.True(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await retaken.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(isReapplied);
+        Assert.Single(scenario.EventStore.Appended);
+    }
+
+    /// <summary>適用済みの work item を取り直したら、Engine に載っていれば終え、降りていれば通常の再開に続きを任せる。</summary>
+    /// <param name="isLoaded">実行が Engine に載っているか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TryResumeAsync_WhenAlreadyApplied_CompletesOnlyIfLoaded(bool isLoaded)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.StepsAfterResume.Add(scenario.CreateClosedStep(checkpointSeq: 1));
+        await scenario.RunAsync(sqlite);
+        var isReapplied = false;
+        scenario.Engine.OnResumeWaitNode = () => isReapplied = true;
+        if (!isLoaded)
+            scenario.Engine.SnapshotToReturn = null;
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var isDone = await scenario.TryResumeAsync(resumer).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(isLoaded, isDone);
+        Assert.False(isReapplied);
+    }
+
+    /// <summary>Engine では待機が閉じていても、保存済みの記録に待機が残っている間は、再開が失われないように work item を残す。</summary>
+    /// <param name="isStored">保存済みの記録に待機が残っているか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TryResumeAsync_WhenWaitClosedInEngine_CompletesOnlyIfClosureStored(bool isStored)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Engine.GraphJsonToReturn = """{"nodes":[],"edges":[]}""";
+        scenario.Waits.ListByExecutionIdResult = isStored
+            ? [new ExecutionWaitRow { ExecutionId = scenario.ExecutionId, NodeId = "node-1", AllowedEvents = ["Approve"] }]
+            : [];
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var isDone = await scenario.TryResumeAsync(resumer).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(!isStored, isDone);
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+    }
+
+    /// <summary>開いている待機が受け付けないイベントは、取り直しても適用できないので、適用せずに終える。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenEventNotAllowed_CompletesWithoutApplying()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var isDone = await scenario.TryResumeAsync(resumer, "Reject").WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.True(isDone);
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+        Assert.Equal(0, scenario.PendingResumeCount);
+    }
+
+    /// <summary>実行が Engine から降りていたら、適用せずに、通常の再開へ回すために取り直させる。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenNotLoaded_ReturnsFalse()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Engine.SnapshotToReturn = null;
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var isDone = await scenario.TryResumeAsync(resumer).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(isDone);
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+    }
+
+    /// <summary>照合の後に Engine が受け付けなかったら、控えを残さずに取り直させる（残すと、適用していない再開を記録しうる）。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenEngineRejects_RemovesPendingResumeAndReturnsFalse()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Engine.ResumeWaitNodeExceptionToThrow = new InvalidOperationException("The wait is closed.");
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var isDone = await scenario.TryResumeAsync(resumer).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(isDone);
+        Assert.Equal(0, scenario.PendingResumeCount);
+    }
+
+    /// <summary>実行がもう終端なら、することは残っていないので、適用せずに終える。</summary>
+    [Fact]
+    public async Task TryResumeAsync_WhenExecutionTerminal_CompletesWithoutApplying()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        scenario.Executions.ByIdResult!.Status = ExecutionProjectionStatuses.Cancelled;
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var isDone = await scenario.TryResumeAsync(resumer).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.True(isDone);
+        Assert.Null(scenario.Engine.ResumeWaitNodeLastNodeId);
+    }
+
+    /// <summary>再開の work item を探す対象は、待機を持つ実行だけにする。</summary>
+    /// <param name="hasWait">実行が待機を持つか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FindWithActiveWait_ReturnsOnlyExecutionsWithWait(bool hasWait)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new RunningPersistScenario("resume");
+        if (!hasWait)
+            scenario.Engine.GraphJsonToReturn = """{"nodes":[],"edges":[]}""";
+        var (resumer, _) = scenario.BuildResumer(sqlite);
+
+        // Act
+        var found = resumer.FindWithActiveWait([scenario.ExecutionId]);
+
+        // Assert
+        Assert.Equal(hasWait ? [scenario.ExecutionId] : [], found);
+    }
+
+    /// <summary>条件が成り立つまで、5 秒を上限に待つ。</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!condition())
+            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+    }
+
     /// <summary>Engine に適用した直後に呼び出し元が取り消されても（ローカルの Cancel の割り込みやドレイン）、待機を閉じたステップの保存が監査イベントを残す。</summary>
     [Fact]
     public async Task ResumeNodeAsync_WhenCancelledAfterEngineResume_StepStillRecordsEventPublished()
@@ -8324,9 +8545,33 @@ public sealed class ExecutionServiceTests
             IsFailed = false
         };
 
-        public async Task RunAsync(SqliteTestDatabase sqlite, CancellationToken ct = default)
+        /// <summary>動いている実行への再開の入口と、ステップを保存する側を組み立てる。</summary>
+        public (ILoadedExecutionResumer Resumer, ExecutionService Service) BuildResumer(SqliteTestDatabase sqlite)
         {
-            var sut = BuildExecutionService(
+            ILoadedExecutionResumer? resumer = null;
+            var service = BuildService(sqlite, built => resumer = built);
+            return (resumer!, service);
+        }
+
+        /// <summary>いまの work item で、動いている実行の node-1 を再開する。</summary>
+        public Task<bool> TryResumeAsync(ILoadedExecutionResumer resumer, string eventName = "Approve") =>
+            resumer.TryResumeAsync(_executionId, "node-1", eventName, WorkerContext, CancellationToken.None);
+
+        /// <summary>保存を待っている再開の控えの数。</summary>
+        public int PendingResumeCount => _ownership.GetPendingResumes(_executionId).Count;
+
+        /// <summary>再開する実行。</summary>
+        public Guid ExecutionId => _executionId;
+
+        private CommandRequestContext WorkerContext => new(
+            "WORKER",
+            "/internal",
+            AuditOrigin: AuditOrigin.System,
+            PublishingExecutionId: PublishingExecutionId,
+            WorkItemId: WorkItemId);
+
+        private ExecutionService BuildService(SqliteTestDatabase sqlite, Action<ILoadedExecutionResumer>? onResumerBuilt = null) =>
+            BuildExecutionService(
                 sqlite,
                 new ExecutionServiceTestDeps
                 {
@@ -8344,13 +8589,13 @@ public sealed class ExecutionServiceTests
                     WaitRepo = Waits,
                     CheckpointStore = Checkpoints,
                     OwnershipTracker = _ownership,
+                    OnResumerBuilt = onResumerBuilt,
                 });
-            var context = new CommandRequestContext(
-                "WORKER",
-                "/internal",
-                AuditOrigin: AuditOrigin.System,
-                PublishingExecutionId: PublishingExecutionId,
-                WorkItemId: WorkItemId);
+
+        public async Task RunAsync(SqliteTestDatabase sqlite, CancellationToken ct = default)
+        {
+            var sut = BuildService(sqlite);
+            var context = WorkerContext;
 
             await (_path switch
             {
