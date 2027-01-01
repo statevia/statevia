@@ -68,7 +68,7 @@ describe("buildExecutionView", () => {
           fact: "Completed",
           input: { payload: 1 },
           output: { result: 42 },
-          attempt: 2,
+          occurrence: 2,
           workerId: "wk-1",
           waitKey: "resume-key",
           allowedEvents: ["approve", "reject"],
@@ -83,7 +83,7 @@ describe("buildExecutionView", () => {
     expect(view.nodes[0]?.nodeId).toBe("n-1");
     expect(view.nodes[0]?.input).toEqual({ payload: 1 });
     expect(view.nodes[0]?.output).toEqual({ result: 42 });
-    expect(view.nodes[0]?.attempt).toBe(2);
+    expect(view.nodes[0]?.occurrence).toBe(2);
     expect(view.nodes[0]?.workerId).toBe("wk-1");
     expect(view.nodes[0]?.waitKey).toBe("resume-key");
     expect(view.nodes[0]?.allowedEvents).toEqual(["approve", "reject"]);

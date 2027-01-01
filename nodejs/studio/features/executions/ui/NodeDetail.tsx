@@ -28,7 +28,7 @@ type NodeDetailProps = {
    */
   nodeVisitNavigation?: {
     visible: boolean;
-    attempt: number;
+    occurrence: number;
     canJumpToLatest: boolean;
     canStepNewer: boolean;
     canStepOlder: boolean;
@@ -164,7 +164,7 @@ export function NodeDetail({
             >
               {"<"}
             </button>
-            <span className="px-1 text-xs leading-5 text-md-on-surface">{uiText.nodeDetail.meta.attempt(nodeVisitNavigation.attempt)}</span>
+            <span className="px-1 text-xs leading-5 text-md-on-surface">{uiText.nodeDetail.meta.occurrence(nodeVisitNavigation.occurrence)}</span>
             <button
               type="button"
               className="h-5 rounded-sm border border-md-outline bg-md-surface px-1.5 font-mono text-xs leading-5 text-md-on-surface hover:bg-md-surface-container disabled:cursor-not-allowed disabled:opacity-40"
@@ -196,7 +196,7 @@ export function NodeDetail({
         <div className="mt-2 space-y-1 text-xs text-md-on-surface">
           <div>{uiText.nodeDetail.meta.type(toDisplayValue(node.nodeType))}</div>
           {fields.nodeNameText !== "" && <div>{uiText.nodeDetail.meta.nodeName(fields.nodeNameText)}</div>}
-          <div>{uiText.nodeDetail.meta.attempt(node.attempt)}</div>
+          <div>{uiText.nodeDetail.meta.occurrence(node.occurrence)}</div>
           <div>{uiText.nodeDetail.meta.waitKey(node.waitKey ?? "—")}</div>
           <div>{uiText.nodeDetail.meta.allowedEvents(fields.allowedEventsLabel)}</div>
 

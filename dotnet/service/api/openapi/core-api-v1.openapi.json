@@ -8153,7 +8153,7 @@
             "type": "string",
             "nullable": true
           },
-          "attempt": {
+          "occurrence": {
             "type": "integer",
             "format": "int32"
           },
@@ -8322,7 +8322,7 @@
             "type": "string",
             "nullable": true
           },
-          "attempt": {
+          "occurrence": {
             "type": "integer",
             "format": "int32",
             "nullable": true

@@ -21,7 +21,7 @@ internal static class CanonicalJson
     /// <returns>1 項目 1 段の文字列。</returns>
     public static string Describe(ExecutionRuntimeCheckpoint checkpoint)
     {
-        var labels = checkpoint.Graph.Nodes.ToDictionary(node => node.NodeId, node => $"{node.NodeName}#{node.Attempt}");
+        var labels = checkpoint.Graph.Nodes.ToDictionary(node => node.NodeId, node => $"{node.NodeName}#{node.Occurrence}");
         var nodes = checkpoint.Graph.Nodes.Select(node =>
             $"node {labels[node.NodeId]} {node.Fact} in={Write(node.Input)} out={Write(node.Output)} failure={node.Failure?.Code}");
         var edges = checkpoint.Graph.Edges.Select(edge => $"edge {labels[edge.From]} -> {labels[edge.To]} {edge.Type}");

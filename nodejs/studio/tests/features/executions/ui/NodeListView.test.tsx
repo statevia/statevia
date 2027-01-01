@@ -8,7 +8,7 @@ const node = (id: string, status: ExecutionNodeDTO["status"]): ExecutionNodeDTO 
   nodeId: id,
   nodeType: "Task",
   status,
-  attempt: 1,
+  occurrence: 1,
   workerId: null,
   waitKey: null,
   canceledByExecution: false,
@@ -30,8 +30,8 @@ describe("NodeListView", () => {
     // Arrange
     const onSelectNode = vi.fn();
     const nodes: ExecutionNodeDTO[] = [
-      { ...node("old", "SUCCEEDED"), nodeName: "cycle.work.a", attempt: 1 },
-      { ...node("latest", "WAITING"), nodeName: "cycle.work.a", nodeType: "Wait", attempt: 2 }
+      { ...node("old", "SUCCEEDED"), nodeName: "cycle.work.a", occurrence: 1 },
+      { ...node("latest", "WAITING"), nodeName: "cycle.work.a", nodeType: "Wait", occurrence: 2 }
     ];
     renderWithUiText(
       <NodeListView nodes={nodes} selectedNodeId="latest" onSelectNode={onSelectNode} />

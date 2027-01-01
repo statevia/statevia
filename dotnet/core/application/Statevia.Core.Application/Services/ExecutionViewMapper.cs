@@ -63,7 +63,7 @@ internal static class ExecutionViewMapper
                 NodeName = n.NodeName ?? string.Empty,
                 NodeType = nodeType,
                 Status = nodeStatus,
-                Attempt = n.Attempt ?? 1,
+                Occurrence = n.Occurrence ?? 1,
                 WorkerId = n.WorkerId,
                 WaitKey = n.WaitKey,
                 AllowedEvents = NormalizeAllowedEvents(n.AllowedEvents),
@@ -168,7 +168,7 @@ internal static class ExecutionViewMapper
                 NodeId = node.NodeId ?? string.Empty,
                 NodeName = string.IsNullOrWhiteSpace(node.NodeName) ? null : node.NodeName,
                 Status = MapPatchNodeStatus(node),
-                Attempt = node.Attempt ?? 1,
+                Occurrence = node.Occurrence ?? 1,
                 WorkerId = node.WorkerId,
                 WaitKey = node.WaitKey,
                 AllowedEvents = NormalizeAllowedEvents(node.AllowedEvents),
@@ -279,8 +279,8 @@ internal static class ExecutionViewMapper
         [JsonPropertyName("fact")]
         public string? Fact { get; set; }
 
-        [JsonPropertyName("attempt")]
-        public int? Attempt { get; set; }
+        [JsonPropertyName("occurrence")]
+        public int? Occurrence { get; set; }
 
         [JsonPropertyName("workerId")]
         public string? WorkerId { get; set; }
@@ -394,8 +394,8 @@ internal static class ExecutionViewMapper
         [JsonPropertyName("output")]
         public JsonElement? Output { get; set; }
 
-        [JsonPropertyName("attempt")]
-        public int? Attempt { get; set; }
+        [JsonPropertyName("occurrence")]
+        public int? Occurrence { get; set; }
 
         [JsonPropertyName("workerId")]
         public string? WorkerId { get; set; }

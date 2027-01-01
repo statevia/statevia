@@ -67,7 +67,7 @@ public sealed class ForkExpansionHandlerTests
             IsCancelled = exported.IsCancelled,
             IsFailed = exported.IsFailed,
             ActiveStates = exported.ActiveStates,
-            StateAttempts = exported.StateAttempts,
+            StateOccurrences = exported.StateOccurrences,
             AppliedPublishClientEventIds = exported.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = exported.AppliedCancelClientEventIds,
             Context = exported.Context,

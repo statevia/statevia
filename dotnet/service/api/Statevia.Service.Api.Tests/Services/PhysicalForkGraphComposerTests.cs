@@ -22,7 +22,7 @@ public sealed class PhysicalForkGraphComposerTests
                   "startedAt": "2026-08-07T00:00:00Z",
                   "completedAt": "2026-08-07T00:00:01Z",
                   "fact": "Completed",
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "parent-worker"
                 },
                 {
@@ -32,7 +32,7 @@ public sealed class PhysicalForkGraphComposerTests
                   "startedAt": "2026-08-07T00:00:02Z",
                   "completedAt": "2026-08-07T00:00:03Z",
                   "fact": "Joined",
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "parent-worker"
                 }
               ],
@@ -49,7 +49,7 @@ public sealed class PhysicalForkGraphComposerTests
                   "startedAt": "2026-08-07T00:00:01Z",
                   "completedAt": "2026-08-07T00:00:02Z",
                   "fact": "Completed",
-                  "attempt": 2,
+                  "occurrence": 2,
                   "workerId": "child-worker-a"
                 }
               ],
@@ -70,7 +70,7 @@ public sealed class PhysicalForkGraphComposerTests
         var childNode = nodes.OfType<JsonObject>()
             .Single(n => n["nodeId"]!.GetValue<string>() == "child001");
         Assert.Equal("child-worker-a", childNode["workerId"]!.GetValue<string>());
-        Assert.Equal(2, childNode["attempt"]!.GetValue<int>());
+        Assert.Equal(2, childNode["occurrence"]!.GetValue<int>());
 
         var edges = root["edges"]!.AsArray().OfType<JsonObject>().ToList();
         Assert.Contains(

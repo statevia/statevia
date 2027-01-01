@@ -1092,6 +1092,10 @@ public sealed class ExecutionServiceTests
         }
     }
 
+    /// <summary><see cref="DummyCompiledDefinition"/> の GraphHash（名前には依存しない）。</summary>
+    private static readonly string DummyGraphHash =
+        Statevia.Core.Engine.Definition.GraphHasher.Compute(DummyCompiledDefinition("def"));
+
     private static CompiledWorkflowDefinition DummyCompiledDefinition(string name)
     {
         return new CompiledWorkflowDefinition
@@ -1511,6 +1515,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = parentDefinitionId,
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -1589,6 +1594,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = definitionId,
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -1661,6 +1667,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = parentDefinitionId,
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -1715,6 +1722,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow.AddMinutes(-10),
                 UpdatedAt = DateTime.UtcNow.AddMinutes(-5),
@@ -1817,6 +1825,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow.AddMinutes(-10),
                 UpdatedAt = DateTime.UtcNow.AddMinutes(-5),
@@ -1880,6 +1889,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow.AddMinutes(-10),
                 UpdatedAt = DateTime.UtcNow.AddMinutes(-5),
@@ -1955,6 +1965,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -2045,6 +2056,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = parentId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = t0,
                 UpdatedAt = t0,
@@ -2162,6 +2174,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -2283,6 +2296,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -2371,6 +2385,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -2438,6 +2453,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -2543,6 +2559,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -2665,6 +2682,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -2750,7 +2768,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId.ToString(),
                 DefinitionName = "def",
                 ActiveStates = Array.Empty<string>(),
-                StateAttempts = new Dictionary<string, int>(),
+                StateOccurrences = new Dictionary<string, int>(),
                 AppliedPublishClientEventIds = Array.Empty<Guid>(),
                 AppliedCancelClientEventIds = Array.Empty<Guid>(),
                 Context = checkpointContext,
@@ -2842,6 +2860,7 @@ public sealed class ExecutionServiceTests
                         ExecutionId = executionId,
                         TenantId = TestTenantIds.T1TenantId,
                         DefinitionId = Guid.NewGuid(),
+                        GraphHash = DummyGraphHash,
                         Status = "Running",
                         StartedAt = DateTime.UtcNow,
                         UpdatedAt = DateTime.UtcNow,
@@ -2894,6 +2913,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -2990,6 +3010,7 @@ public sealed class ExecutionServiceTests
                     ExecutionId = executionId,
                     TenantId = TestTenantIds.T1TenantId,
                     DefinitionId = defId,
+                    GraphHash = DummyGraphHash,
                     Status = "Running",
                     StartedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow,
@@ -3054,6 +3075,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3144,6 +3166,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = uuid,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3190,6 +3213,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = uuid,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3272,6 +3296,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = uuid,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3314,6 +3339,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = uuid,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3348,6 +3374,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = uuid,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Waiting",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3406,6 +3433,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Completed",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3455,6 +3483,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3505,6 +3534,7 @@ public sealed class ExecutionServiceTests
             ExecutionId = Guid.NewGuid(),
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = Guid.NewGuid(),
+            GraphHash = DummyGraphHash,
             Status = "Running",
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
@@ -3515,6 +3545,7 @@ public sealed class ExecutionServiceTests
             ExecutionId = Guid.NewGuid(),
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = Guid.NewGuid(),
+            GraphHash = DummyGraphHash,
             Status = "Completed",
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
@@ -3562,6 +3593,7 @@ public sealed class ExecutionServiceTests
             ExecutionId = Guid.NewGuid(),
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = Guid.NewGuid(),
+            GraphHash = DummyGraphHash,
             Status = "Running",
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
@@ -3572,6 +3604,7 @@ public sealed class ExecutionServiceTests
             ExecutionId = Guid.NewGuid(),
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = Guid.NewGuid(),
+            GraphHash = DummyGraphHash,
             Status = "Running",
             StartedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
@@ -3645,7 +3678,7 @@ public sealed class ExecutionServiceTests
 
         var graphJson =
             "{\"nodes\":[" +
-            "{\"nodeId\":\"n1\",\"nodeName\":null,\"nodeType\":\"Task\",\"startedAt\":\"2020-01-01T00:00:00Z\",\"completedAt\":null,\"fact\":null,\"input\":{\"seed\":1},\"output\":{\"next\":2},\"attempt\":2,\"workerId\":\"wk-1\",\"waitKey\":\"resume-1\",\"canceledByExecution\":false}," +
+            "{\"nodeId\":\"n1\",\"nodeName\":null,\"nodeType\":\"Task\",\"startedAt\":\"2020-01-01T00:00:00Z\",\"completedAt\":null,\"fact\":null,\"input\":{\"seed\":1},\"output\":{\"next\":2},\"occurrence\":2,\"workerId\":\"wk-1\",\"waitKey\":\"resume-1\",\"canceledByExecution\":false}," +
             "{\"nodeId\":null,\"nodeName\":\"S2\",\"nodeType\":\"Wait\",\"startedAt\":\"2020-01-01T00:00:00Z\",\"completedAt\":\"2020-01-01T00:00:00Z\",\"fact\":\"Cancelled\"}" +
             ",{\"nodeId\":\"n3\",\"nodeName\":\"S3\",\"nodeType\":\"Task\",\"startedAt\":\"2020-01-01T00:00:00Z\",\"completedAt\":\"2020-01-01T00:00:00Z\",\"fact\":\"SomeOtherFact\"}," +
             "{\"nodeId\":\"n4\",\"nodeName\":\"S4\",\"nodeType\":\"End\",\"startedAt\":\"2020-01-01T00:00:00Z\",\"completedAt\":\"2020-01-01T00:00:00Z\",\"fact\":\"Completed\"}," +
@@ -3659,6 +3692,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3698,7 +3732,7 @@ public sealed class ExecutionServiceTests
         Assert.Equal("n1", view.Nodes[0].NodeId);
         Assert.Equal("Task", view.Nodes[0].NodeType);
         Assert.Equal("RUNNING", view.Nodes[0].Status);
-        Assert.Equal(2, view.Nodes[0].Attempt);
+        Assert.Equal(2, view.Nodes[0].Occurrence);
         Assert.Equal("wk-1", view.Nodes[0].WorkerId);
         Assert.Equal("resume-1", view.Nodes[0].WaitKey);
         Assert.False(view.Nodes[0].CanceledByExecution);
@@ -3741,6 +3775,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3786,6 +3821,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3831,6 +3867,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3876,6 +3913,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3921,6 +3959,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -3958,6 +3997,7 @@ public sealed class ExecutionServiceTests
                 ExecutionId = executionId,
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -4108,6 +4148,7 @@ public sealed class ExecutionServiceTests
             ExecutionId = row.ExecutionId,
             TenantId = row.TenantId,
             DefinitionId = row.DefinitionId,
+            GraphHash = DummyGraphHash,
             Status = ExecutionProjectionStatuses.Completed,
             StartedAt = row.StartedAt,
             UpdatedAt = row.UpdatedAt
@@ -4984,6 +5025,7 @@ public sealed class ExecutionServiceTests
                 TenantId = tenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -5197,6 +5239,7 @@ public sealed class ExecutionServiceTests
                     ExecutionId = executionId,
                     TenantId = TestTenantIds.T1TenantId,
                     DefinitionId = definitionId,
+                    GraphHash = DummyGraphHash,
                     Status = "Running",
                     StartedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow,
@@ -5232,6 +5275,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -5446,6 +5490,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -5808,6 +5853,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defUuid,
                 DefinitionVersionId = versionId,
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = now,
                 CancelRequested = cancelRequested,
@@ -5966,6 +6012,48 @@ public sealed class ExecutionServiceTests
         Assert.Equal(["Restore", "Cancel", "Run"], engine.RuntimeCallOrder);
     }
 
+    /// <summary>
+    /// GraphHash が、受け付けた実行・Checkpoint・コンパイル結果の 3 つでそろわなければ、配送ポリシーも確かめず、Engine に何も載せずに、
+    /// 直らない失敗（復元の失敗）にする。
+    /// </summary>
+    /// <param name="executionDiffers">実行の GraphHash が違うか。</param>
+    /// <param name="checkpointDiffers">Checkpoint の GraphHash が違うか。両方なら、コンパイル結果だけが違う。</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RecoverExecutionAsync_WhenAnyGraphHashDiffers_FailsPermanentlyBeforeRestore(
+        bool executionDiffers,
+        bool checkpointDiffers)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var engine = new FakeExecutionEngine();
+        var policies = new StubDeliveryPolicyResolver();
+        var sut = BuildDispatchedRecoverService(
+            sqlite,
+            engine,
+            policies,
+            cancelRequested: false,
+            executionGraphHash: executionDiffers ? OtherGraphHash : null,
+            checkpointGraphHash: checkpointDiffers ? OtherGraphHash : null);
+
+        // Act
+        var act = () => sut.RecoverExecutionAsync(
+            DispatchedRecoverExecutionId,
+            new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
+            CancellationToken.None);
+
+        // Assert
+        var exception = await Assert.ThrowsAnyAsync<InvalidOperationException>(act);
+        Assert.True(WorkItemFailureClassifier.IsPermanent(exception));
+        Assert.Equal(NodeFailureCodes.ExecutionRestoreFailed, WorkItemFailureClassifier.GetFailureCode(exception));
+        Assert.Empty(engine.RuntimeCallOrder);
+        Assert.Empty(policies.ResolvedStates);
+    }
+
+    private static readonly string OtherGraphHash = new('0', 64);
+
     private static readonly Guid DispatchedRecoverExecutionId = Guid.Parse("f7f7f7f7-f7f7-f7f7-f7f7-f7f7f7f7f7f7");
 
     /// <summary>完了済みの Prepare、発行済みの Charge、待機中の Approve を持つ Checkpoint から回復する場面を組み立てる。</summary>
@@ -5974,10 +6062,13 @@ public sealed class ExecutionServiceTests
         IExecutionEngine engine,
         IActionDeliveryPolicyResolver policies,
         bool cancelRequested,
-        CompiledWorkflowDefinition? definition = null)
+        CompiledWorkflowDefinition? definition = null,
+        string? executionGraphHash = null,
+        string? checkpointGraphHash = null)
     {
         var now = DateTime.UtcNow;
         var definitionId = Guid.NewGuid();
+        var graphHash = definition is null ? DummyGraphHash : Statevia.Core.Engine.Definition.GraphHasher.Compute(definition);
         var version = new DefinitionVersionRow
         {
             DefinitionVersionId = Guid.NewGuid(),
@@ -5993,9 +6084,9 @@ public sealed class ExecutionServiceTests
             ExecutionId = baseline.ExecutionId,
             CheckpointSeq = baseline.CheckpointSeq,
             DefinitionName = baseline.DefinitionName,
-            GraphHash = definition is null ? string.Empty : Statevia.Core.Engine.Definition.GraphHasher.Compute(definition),
+            GraphHash = checkpointGraphHash ?? graphHash,
             ActiveStates = ["Charge"],
-            StateAttempts = new Dictionary<string, int> { ["Prepare"] = 1, ["Charge"] = 1, ["Approve"] = 1 },
+            StateOccurrences = new Dictionary<string, int> { ["Prepare"] = 1, ["Charge"] = 1, ["Approve"] = 1 },
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,
@@ -6005,9 +6096,9 @@ public sealed class ExecutionServiceTests
             {
                 Nodes =
                 [
-                    new CheckpointGraphNode { NodeId = "n1", NodeName = "Prepare", NodeType = "Task", StartedAt = now, CompletedAt = now, Fact = "Completed", Attempt = 1, DeliveryCount = 1 },
-                    new CheckpointGraphNode { NodeId = "n2", NodeName = "Charge", NodeType = "Task", StartedAt = now, Attempt = 1, DeliveryCount = 1 },
-                    new CheckpointGraphNode { NodeId = "n3", NodeName = "Approve", NodeType = "Wait", StartedAt = now, Attempt = 1 },
+                    new CheckpointGraphNode { NodeId = "n1", NodeName = "Prepare", NodeType = "Task", StartedAt = now, CompletedAt = now, Fact = "Completed", Occurrence = 1, DeliveryCount = 1 },
+                    new CheckpointGraphNode { NodeId = "n2", NodeName = "Charge", NodeType = "Task", StartedAt = now, Occurrence = 1, DeliveryCount = 1 },
+                    new CheckpointGraphNode { NodeId = "n3", NodeName = "Approve", NodeType = "Wait", StartedAt = now, Occurrence = 1 },
                 ],
                 Edges = [new CheckpointGraphEdge { From = "n1", To = "n2", Type = "Next" }],
             },
@@ -6019,6 +6110,7 @@ public sealed class ExecutionServiceTests
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = definitionId,
             DefinitionVersionId = version.DefinitionVersionId,
+            GraphHash = executionGraphHash ?? graphHash,
             Status = ExecutionProjectionStatuses.Running,
             StartedAt = now,
             CancelRequested = cancelRequested,
@@ -6244,6 +6336,7 @@ public sealed class ExecutionServiceTests
                         TenantId = TestTenantIds.T1TenantId,
                         DefinitionId = Guid.NewGuid(),
                         DefinitionVersionId = Guid.NewGuid(),
+                        GraphHash = DummyGraphHash,
                         Status = status,
                         StartedAt = DateTime.UtcNow,
                         UpdatedAt = DateTime.UtcNow
@@ -6535,6 +6628,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -6991,6 +7085,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -7051,6 +7146,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -7103,6 +7199,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -7373,6 +7470,29 @@ public sealed class ExecutionServiceTests
         Assert.Null(engine.LastForkBranch);
     }
 
+    /// <summary>受け付けたときの GraphHash とコンパイル結果が違えば（GraphHash が空の実行も同じ）、開始せずに、直らない失敗（復元の失敗）にする。</summary>
+    /// <param name="graphHash">実行が持つ GraphHash。</param>
+    [Theory]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("")]
+    public async Task ExecuteQueuedStartAsync_WhenGraphHashDiffers_FailsPermanentlyWithoutStarting(string graphHash)
+    {
+        // Arrange
+        var executionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef");
+        var engine = new FakeExecutionEngine();
+        using var sqlite = new SqliteTestDatabase();
+        var sut = BuildQueuedStartService(sqlite, engine, executionId, graphHash: graphHash);
+
+        // Act
+        var act = () => sut.ExecuteQueuedStartAsync(
+            executionId, new StartExecutionRequest { DefinitionId = "def-q" }, forkBranch: null, CancellationToken.None);
+
+        // Assert
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(act);
+        Assert.Equal(NodeFailureCodes.ExecutionRestoreFailed, WorkItemFailureClassifier.GetFailureCode(exception));
+        Assert.False(engine.StartCalled);
+    }
+
     /// <summary>物理 Join の完了で親が終端（Completed）に進んだとき、親の所有を失っていたら、終端を書く前に例外を投げ、状態も Checkpoint も書かない。</summary>
     [Fact]
     public async Task ResumeNodeAsync_ChildCompleted_WhenOwnershipLost_ThrowsInsideTransactionBeforeCheckpoint()
@@ -7407,6 +7527,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -7842,6 +7963,7 @@ public sealed class ExecutionServiceTests
                     TenantId = TestTenantIds.T1TenantId,
                     DefinitionId = Guid.NewGuid(),
                     DefinitionVersionId = Guid.NewGuid(),
+                    GraphHash = DummyGraphHash,
                     Status = ExecutionProjectionStatuses.Running,
                     StartedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
@@ -7868,7 +7990,8 @@ public sealed class ExecutionServiceTests
                 CheckpointSeq = baseline.CheckpointSeq,
                 DefinitionName = baseline.DefinitionName,
                 ActiveStates = baseline.ActiveStates,
-                StateAttempts = baseline.StateAttempts,
+                GraphHash = baseline.GraphHash,
+                StateOccurrences = baseline.StateOccurrences,
                 AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
                 AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
                 Context = baseline.Context,
@@ -7946,7 +8069,8 @@ public sealed class ExecutionServiceTests
                 CheckpointSeq = checkpointSeq,
                 IsCompleted = isCompleted,
                 ActiveStates = baseline.ActiveStates,
-                StateAttempts = baseline.StateAttempts,
+                GraphHash = baseline.GraphHash,
+                StateOccurrences = baseline.StateOccurrences,
                 AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
                 AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
                 Context = baseline.Context,
@@ -8136,7 +8260,8 @@ public sealed class ExecutionServiceTests
         Guid executionId,
         FakeExecutionRepository? executionRepo = null,
         FakeExecutionCheckpointStore? checkpointStore = null,
-        ExecutionOwnershipTracker? ownership = null)
+        ExecutionOwnershipTracker? ownership = null,
+        string? graphHash = null)
     {
         var defUuid = Guid.Parse("88888888-8888-8888-8888-888888888888");
         var versionId = Guid.Parse("99999999-9999-9999-9999-999999999999");
@@ -8177,6 +8302,7 @@ public sealed class ExecutionServiceTests
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = defUuid,
             DefinitionVersionId = versionId,
+            GraphHash = graphHash ?? DummyGraphHash,
             Status = ExecutionProjectionStatuses.Running,
             StartedAt = now,
             UpdatedAt = now
@@ -8219,6 +8345,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defUuid,
                 DefinitionVersionId = versionId,
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = now,
                 UpdatedAt = now,
@@ -8317,6 +8444,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
                 DefinitionVersionId = definitionDetail.Version.DefinitionVersionId,
+                GraphHash = DummyGraphHash,
                 Status = "Running",
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -8426,6 +8554,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defUuid,
                 DefinitionVersionId = definition.Version.DefinitionVersionId,
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = now,
                 UpdatedAt = now,
@@ -8490,6 +8619,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = defId,
                 DefinitionVersionId = versionId,
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
@@ -8588,6 +8718,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Completed,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -8653,7 +8784,8 @@ public sealed class ExecutionServiceTests
             CheckpointSeq = 2,
             DefinitionName = baseline.DefinitionName,
             ActiveStates = baseline.ActiveStates,
-            StateAttempts = baseline.StateAttempts,
+            GraphHash = baseline.GraphHash,
+            StateOccurrences = baseline.StateOccurrences,
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,
@@ -9119,6 +9251,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -9759,6 +9892,7 @@ public sealed class ExecutionServiceTests
                 TenantId = TestTenantIds.T1TenantId,
                 DefinitionId = Guid.NewGuid(),
                 DefinitionVersionId = Guid.NewGuid(),
+                GraphHash = DummyGraphHash,
                 Status = ExecutionProjectionStatuses.Running,
                 StartedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -10235,6 +10369,7 @@ public sealed class ExecutionServiceTests
                         TenantId = TestTenantIds.T1TenantId,
                         DefinitionId = Guid.NewGuid(),
                         DefinitionVersionId = Guid.NewGuid(),
+                        GraphHash = DummyGraphHash,
                         Status = ExecutionProjectionStatuses.Running,
                         StartedAt = now,
                         UpdatedAt = now
@@ -10336,7 +10471,8 @@ public sealed class ExecutionServiceTests
             CheckpointSeq = baseline.CheckpointSeq,
             DefinitionName = baseline.DefinitionName,
             ActiveStates = baseline.ActiveStates,
-            StateAttempts = baseline.StateAttempts,
+            GraphHash = baseline.GraphHash,
+            StateOccurrences = baseline.StateOccurrences,
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,
@@ -10354,6 +10490,7 @@ public sealed class ExecutionServiceTests
         long checkpointSeq = 2) =>
         new()
         {
+            GraphHash = DummyGraphHash,
             Phase = phase,
             CheckpointSeq = checkpointSeq,
             IsCompleted = ended.Completed,
@@ -10362,7 +10499,7 @@ public sealed class ExecutionServiceTests
             ExecutionId = executionId,
             DefinitionName = "def",
             ActiveStates = Array.Empty<string>(),
-            StateAttempts = new Dictionary<string, int>(),
+            StateOccurrences = new Dictionary<string, int>(),
             AppliedPublishClientEventIds = Array.Empty<Guid>(),
             AppliedCancelClientEventIds = Array.Empty<Guid>(),
             Context = new CheckpointContextData { States = new Dictionary<string, JsonElement?>() },
@@ -10386,7 +10523,8 @@ public sealed class ExecutionServiceTests
             CheckpointSeq = baseline.CheckpointSeq,
             DefinitionName = baseline.DefinitionName,
             ActiveStates = baseline.ActiveStates,
-            StateAttempts = baseline.StateAttempts,
+            GraphHash = baseline.GraphHash,
+            StateOccurrences = baseline.StateOccurrences,
             AppliedPublishClientEventIds = baseline.AppliedPublishClientEventIds,
             AppliedCancelClientEventIds = baseline.AppliedCancelClientEventIds,
             Context = baseline.Context,

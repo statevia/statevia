@@ -88,7 +88,7 @@ public class ExecutionGraphTests
                     NodeName = "Legacy",
                     NodeType = "Task",
                     StartedAt = DateTime.UtcNow,
-                    Attempt = 1
+                    Occurrence = 1
                 }
             ],
             Edges = []
@@ -118,7 +118,7 @@ public class ExecutionGraphTests
                     NodeName = "Mixed",
                     NodeType = "Task",
                     StartedAt = DateTime.UtcNow,
-                    Attempt = 1
+                    Occurrence = 1
                 }
             ],
             Edges = []

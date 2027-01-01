@@ -172,7 +172,7 @@ internal static class CheckpointFactory
 
     private static void ValidateNodeCounts(ExecutionRuntimeCheckpoint checkpoint, CheckpointGraphNode node)
     {
-        if (node.Attempt < 1)
+        if (node.Occurrence < 1)
         {
             throw Invalid(checkpoint, $"node '{node.NodeId}' must have an occurrence of at least 1.");
         }
@@ -182,9 +182,9 @@ internal static class CheckpointFactory
             throw Invalid(checkpoint, $"dispatched node '{node.NodeId}' must have a delivery count of at least 1.");
         }
 
-        if (checkpoint.StateAttempts.TryGetValue(node.NodeName, out var total) && node.Attempt > total)
+        if (checkpoint.StateOccurrences.TryGetValue(node.NodeName, out var total) && node.Occurrence > total)
         {
-            throw Invalid(checkpoint, $"node '{node.NodeId}' has an occurrence above the total attempts of its state.");
+            throw Invalid(checkpoint, $"node '{node.NodeId}' has an occurrence above the last occurrence of its state.");
         }
     }
 

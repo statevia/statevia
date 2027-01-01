@@ -184,7 +184,7 @@ public class ExecutionInputPropagationTests
         Assert.Contains("A", joinInputKeys);
         Assert.Contains("B", joinInputKeys);
 
-        Assert.Equal(1, joinNodes[0].GetProperty("attempt").GetInt32());
+        Assert.Equal(1, joinNodes[0].GetProperty("occurrence").GetInt32());
         var joinWorkerId = joinNodes[0].GetProperty("workerId").GetString();
         Assert.False(string.IsNullOrWhiteSpace(joinWorkerId));
         Assert.False(joinNodes[0].GetProperty("canceledByExecution").GetBoolean());

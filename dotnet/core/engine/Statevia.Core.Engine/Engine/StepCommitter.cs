@@ -257,9 +257,9 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
                     instance.ExecutionId,
                     node.NodeId,
                     node.NodeName,
-                    node.Attempt,
+                    node.Occurrence,
                     node.Input,
-                    ActionIdempotencyKey.Create(instance.ExecutionId, node.NodeName, node.Attempt),
+                    ActionIdempotencyKey.Create(instance.ExecutionId, node.NodeName, node.Occurrence),
                     instance.Graph.IncrementDeliveryCount(node.NodeId));
                 step.Dispatches.Add(new PendingDispatch(dispatch, executor, instance.GetNodeScope(node.NodeId)));
             }
@@ -420,13 +420,13 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             return;
         }
 
-        var attempt = instance.NextAttempt(stateName);
+        var occurrence = instance.NextOccurrence(stateName);
         var isInputTooDeep = RecordedValueDepth.Exceeds(input);
         var nodeId = instance.Graph.AddNode(
             stateName,
             nodeType: ResolveNodeType(def, stateName),
             input: isInputTooDeep ? null : input,
-            attempt: attempt,
+            occurrence: occurrence,
             workerId: workerId,
             wait: BuildWaitNodeGraphMetadata(def, stateName));
         if (fromNodeId != null && edgeType != null)
@@ -449,9 +449,9 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             instance.ExecutionId,
             nodeId,
             stateName,
-            attempt,
+            occurrence,
             input,
-            ActionIdempotencyKey.Create(instance.ExecutionId, stateName, attempt),
+            ActionIdempotencyKey.Create(instance.ExecutionId, stateName, occurrence),
             DeliveryCount: 1);
         step.Dispatches.Add(new PendingDispatch(dispatch, executor, scope));
     }
@@ -484,7 +484,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             stateName,
             nodeType: ResolveNodeType(def, stateName),
             input: isInputTooDeep ? null : input,
-            attempt: instance.NextAttempt(stateName),
+            occurrence: instance.NextOccurrence(stateName),
             workerId: workerId,
             wait: waitMetadata);
         if (fromNodeId != null && edgeType != null)
@@ -583,9 +583,9 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
     {
         var joinInputs = instance.JoinTracker.GetJoinInputs(joinStateName);
         var joinSourceNodeIds = instance.JoinTracker.GetJoinSourceNodeIds(joinStateName);
-        var attempt = instance.NextAttempt(joinStateName);
+        var occurrence = instance.NextOccurrence(joinStateName);
         var isJoinValueTooDeep = instance.IsOutputTooDeep(joinStateName, joinInputs);
-        var nodeId = instance.Graph.AddNode(joinStateName, nodeType: "Join", input: isJoinValueTooDeep ? null : joinInputs, attempt: attempt, workerId: workerId);
+        var nodeId = instance.Graph.AddNode(joinStateName, nodeType: "Join", input: isJoinValueTooDeep ? null : joinInputs, occurrence: occurrence, workerId: workerId);
         if (edgeType == EdgeType.Join)
         {
             foreach (var sourceNodeId in joinSourceNodeIds)
@@ -812,7 +812,7 @@ internal sealed class StepCommitter(ExecutionEngine.ExecutionEngineLogger log, s
             branchState,
             nodeType: ResolveNodeType(instance.Definition, branchState),
             input: null,
-            attempt: instance.NextAttempt(branchState),
+            occurrence: instance.NextOccurrence(branchState),
             workerId: workerId);
         instance.Graph.AddEdge(forkNodeId, branchNodeId, EdgeType.Fork);
         instance.RegisterNodeScope(branchNodeId, scope);

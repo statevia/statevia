@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
+using Statevia.Core.Engine.Definition;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -185,9 +186,10 @@ internal sealed class ExecutionLifecycleCommandService(
         var versionRow = args.VersionRow;
         var inherited = args.Inherited;
         var auditOrigin = args.AuditOrigin;
+        string graphHash;
         try
         {
-            RestoreCompiledDefinitionFromVersion(versionRow);
+            graphHash = GraphHasher.Compute(RestoreCompiledDefinitionFromVersion(versionRow));
         }
         catch (Exception ex) when (WorkItemFailureClassifier.IsPermanentRestoreFailure(ex))
         {
@@ -220,6 +222,7 @@ internal sealed class ExecutionLifecycleCommandService(
                     TenantId = tenantId,
                     DefinitionId = definitionId,
                     DefinitionVersionId = versionRow.DefinitionVersionId,
+                    GraphHash = graphHash,
                     Status = ExecutionProjectionStatuses.Running,
                     StartedAt = createdAt,
                     UpdatedAt = createdAt,
@@ -325,6 +328,7 @@ internal sealed class ExecutionLifecycleCommandService(
     /// <param name="ct">キャンセル。</param>
     /// <returns>Engine に載せ終えると完了するタスク。</returns>
     /// <exception cref="NotFoundException">実行または定義バージョンが見つからないとき。</exception>
+    /// <exception cref="InvalidOperationException">定義の版を復元できないか、受け付けたときの定義と GraphHash が違うとき。Action は呼ばれていない。</exception>
     public async Task ExecuteQueuedStartAsync(
         Guid executionId,
         StartExecutionRequest request,
@@ -364,6 +368,7 @@ internal sealed class ExecutionLifecycleCommandService(
             throw new NotFoundException(ExecutionValidationMessages.DefinitionNotFound);
 
         var compiled = RestoreCompiledDefinitionFromVersion(versionRow);
+        ExecutionEngineSession.EnsureSameDefinitionAsAccepted(execution, compiled);
         try
         {
             engine.Start(

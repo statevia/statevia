@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.41 |
+| Version | 1.42 |
 | 更新日 | 2027-01-01 |
+
+**Version 1.42（2027-01-01）**: `executions` に `graph_hash` を足した（マイグレーション `AddExecutionGraphHash`）。Checkpoint の形式の版は 4 になった（ノードの `attempt` を `occurrence` に改名）。
 
 **Version 1.41（2027-01-01）**: `execution_graph_snapshots.owner_generation` を消した（マイグレーション `DropGraphSnapshotOwnerGeneration`）。グラフは保存済みの Checkpoint だけから作り、書くかは保存の連番だけで決める。
 
@@ -272,6 +274,7 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | tenant_id | uuid | FK → tenants, NOT NULL | テナント（内部 UUID） |
 | definition_id | uuid | NOT NULL | 参照元定義（論理 FK） |
 | definition_version_id | uuid | FK → definition_versions, NOT NULL | **開始時に固定した版** |
+| graph_hash | varchar(64) | NOT NULL, 既定 空文字 | 受け付けたときの定義の要約（GraphHash）。並列分岐の子は親と同じ値。最初の開始で固定した版のコンパイル結果と、復元ではそれに加えて Checkpoint と比べる。空は、この列を足す前に受け付けた実行 |
 | status | varchar(64) | NOT NULL | Running / Completed / Cancelled / Failed 等 |
 | started_at | timestamptz | NOT NULL | 開始日時 |
 | updated_at | timestamptz | NOT NULL | 最終更新日時 |
@@ -764,6 +767,7 @@ erDiagram
     string tenant_id
     uuid definition_id
     uuid definition_version_id FK
+    string graph_hash
     string status
     timestamptz started_at
     timestamptz updated_at
@@ -1165,6 +1169,7 @@ erDiagram
 | `20261231111645_AlignCheckpointSeqWithEngine` | `execution_runtime_checkpoints.restore_count` を足し、`checkpoint_seq` を Checkpoint の中の番号に合わせる |
 | `20261231121855_DropExecutionRestartLost` | `executions.restart_lost` を削除。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版はこの列を読み書きする） |
 | `20270101024545_DropGraphSnapshotOwnerGeneration` | `execution_graph_snapshots.owner_generation` を削除。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版はこの列を読み書きする） |
+| `20270101042110_AddExecutionGraphHash` | `executions.graph_hash` を足す。新しい版の Service API と Worker を起動する前に当てる（新しい版はこの列を読み書きする） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

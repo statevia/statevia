@@ -33,7 +33,7 @@ const startNode: ExecutionGraphNodeDTO = {
   startedAt: "2026-01-01T00:00:00Z",
   completedAt: "2026-01-01T00:00:00.5Z",
   fact: "Completed",
-  attempt: 1
+  occurrence: 1
 };
 
 const taskNode: ExecutionGraphNodeDTO = {
@@ -43,7 +43,7 @@ const taskNode: ExecutionGraphNodeDTO = {
   startedAt: "2026-01-01T00:00:01Z",
   completedAt: null,
   fact: null,
-  attempt: 1,
+  occurrence: 1,
   workerId: "w1"
 };
 
@@ -68,7 +68,7 @@ export function waitingNode(nodeId: string, nodeName: string, eventName: string)
     startedAt: "2026-01-01T00:00:01Z",
     completedAt: null,
     fact: null,
-    attempt: 1,
+    occurrence: 1,
     waitKey: eventName,
     allowedEvents: [eventName]
   };
@@ -84,8 +84,8 @@ export const mockSingleWaitGraph: ExecutionGraphDTO = {
 export const mockExecution: ExecutionView = {
   ...mockExecutionDto,
   nodes: [
-    { nodeId: "start", nodeName: "Start", nodeType: "Start", status: "SUCCEEDED", attempt: 1, workerId: null, waitKey: null, canceledByExecution: false },
-    { nodeId: "task-a", nodeName: "TaskA", nodeType: "Task", status: "RUNNING", attempt: 1, workerId: "w1", waitKey: null, canceledByExecution: false },
+    { nodeId: "start", nodeName: "Start", nodeType: "Start", status: "SUCCEEDED", occurrence: 1, workerId: null, waitKey: null, canceledByExecution: false },
+    { nodeId: "task-a", nodeName: "TaskA", nodeType: "Task", status: "RUNNING", occurrence: 1, workerId: "w1", waitKey: null, canceledByExecution: false },
   ],
 };
 

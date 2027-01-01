@@ -65,7 +65,7 @@ describe("useGraphData", () => {
   it("definition が null のとき definitionBased は false", () => {
     // Arrange
     const exec = execution([
-      { nodeId: "n-1", nodeType: "TASK", status: "IDLE", attempt: 0, workerId: null, waitKey: null, canceledByExecution: false }
+      { nodeId: "n-1", nodeType: "TASK", status: "IDLE", occurrence: 0, workerId: null, waitKey: null, canceledByExecution: false }
     ]);
 
     // Act
@@ -82,7 +82,7 @@ describe("useGraphData", () => {
     // Arrange
     vi.mocked(layoutGraph).mockClear();
     const idle = execution([
-      { nodeId: "n-1", nodeName: "n-1", nodeType: "Task", status: "RUNNING", attempt: 1, workerId: null, waitKey: null, canceledByExecution: false }
+      { nodeId: "n-1", nodeName: "n-1", nodeType: "Task", status: "RUNNING", occurrence: 1, workerId: null, waitKey: null, canceledByExecution: false }
     ]);
     const { result, rerender } = renderHook(({ current }) => useGraphData(current, null), { initialProps: { current: idle } });
     const firstX = result.current?.nodes[0]?.x;
@@ -91,7 +91,7 @@ describe("useGraphData", () => {
     // Act
     rerender({
       current: execution([
-        { nodeId: "n-1", nodeName: "n-1", nodeType: "Task", status: "SUCCEEDED", attempt: 2, workerId: null, waitKey: null, canceledByExecution: false }
+        { nodeId: "n-1", nodeName: "n-1", nodeType: "Task", status: "SUCCEEDED", occurrence: 2, workerId: null, waitKey: null, canceledByExecution: false }
       ])
     });
 
@@ -104,7 +104,7 @@ describe("useGraphData", () => {
   it("WAITING の集合が変わると dagre を呼び直す", () => {
     // Arrange
     const running = execution([
-      { nodeId: "n-1", nodeName: "n-1", nodeType: "Wait", status: "RUNNING", attempt: 1, workerId: null, waitKey: null, canceledByExecution: false }
+      { nodeId: "n-1", nodeName: "n-1", nodeType: "Wait", status: "RUNNING", occurrence: 1, workerId: null, waitKey: null, canceledByExecution: false }
     ]);
     const { rerender } = renderHook(({ current }) => useGraphData(current, null), { initialProps: { current: running } });
     vi.mocked(layoutGraph).mockClear();
@@ -112,7 +112,7 @@ describe("useGraphData", () => {
     // Act
     rerender({
       current: execution([
-        { nodeId: "n-1", nodeName: "n-1", nodeType: "Wait", status: "WAITING", attempt: 1, workerId: null, waitKey: null, canceledByExecution: false }
+        { nodeId: "n-1", nodeName: "n-1", nodeType: "Wait", status: "WAITING", occurrence: 1, workerId: null, waitKey: null, canceledByExecution: false }
       ])
     });
 
@@ -124,7 +124,7 @@ describe("useGraphData", () => {
     // Arrange
     vi.mocked(layoutGraph).mockClear();
     const exec = execution([
-      { nodeId: "rt-1", nodeName: "a", nodeType: "Task", status: "RUNNING", attempt: 1, workerId: null, waitKey: null, canceledByExecution: false }
+      { nodeId: "rt-1", nodeName: "a", nodeType: "Task", status: "RUNNING", occurrence: 1, workerId: null, waitKey: null, canceledByExecution: false }
     ], "saved");
     const def: GraphDefinition = {
       graphId: "saved",
@@ -158,7 +158,7 @@ describe("getNodeWithFallback", () => {
           nodeName: "cycle.decide",
           nodeType: "Wait",
           status: "SUCCEEDED",
-          attempt: 1,
+          occurrence: 1,
           workerId: null,
           waitKey: null,
           allowedEvents: ["Again", "Finish"],
@@ -169,7 +169,7 @@ describe("getNodeWithFallback", () => {
           nodeName: "cycle.decide",
           nodeType: "Wait",
           status: "WAITING",
-          attempt: 2,
+          occurrence: 2,
           workerId: null,
           waitKey: null,
           allowedEvents: ["Again", "Finish"],

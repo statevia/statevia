@@ -215,13 +215,15 @@ public sealed class ExecutionWorkerStopScenarioTests : ScenarioTestBase
     }
 
     /// <summary>復元できない実行は、繰り返さずに失敗にし、途中だったノードに理由を残す。Cancel を受け付け済みなら取り消しにする。</summary>
-    /// <param name="damage">落ちた後に Checkpoint をどう変えるか。</param>
+    /// <param name="damage">落ちた後に、実行の記録をどう変えるか。</param>
     /// <param name="cancelRequested">Cancel を受け付け済みか。</param>
     /// <param name="expectedStatus">最後の状態。</param>
     /// <param name="expectedCode">グラフに残る失敗理由。無ければ null。</param>
     [SkippableTheory]
     [InlineData("broken", false, FailedStatus, NodeFailureCodes.ExecutionRestoreFailed)]
     [InlineData("broken", true, CanceledStatus, null)]
+    [InlineData("definition", false, FailedStatus, NodeFailureCodes.ExecutionRestoreFailed)]
+    [InlineData("definition", true, CanceledStatus, null)]
     [InlineData("limit", false, FailedStatus, NodeFailureCodes.ExecutionRestoreLimitExceeded)]
     [InlineData("limit", true, CanceledStatus, null)]
     public async Task TakeOver_WhenCheckpointCannotBeRestored_EndsExecution(
@@ -338,6 +340,8 @@ public sealed class ExecutionWorkerStopScenarioTests : ScenarioTestBase
         {
             "broken" => checkpoint.ExecuteUpdateAsync(x => x.SetProperty(row => row.CheckpointJson, "{broken")),
             "newer" => checkpoint.ExecuteUpdateAsync(x => x.SetProperty(row => row.SchemaVersion, 999)),
+            "definition" => db.Executions.IgnoreQueryFilters().Where(x => x.ExecutionId == executionId)
+                .ExecuteUpdateAsync(x => x.SetProperty(row => row.GraphHash, new string('0', 64))),
             "limit" => checkpoint.ExecuteUpdateAsync(x => x.SetProperty(row => row.RestoreCount, 10)),
             _ => throw new ArgumentOutOfRangeException(nameof(damage), damage, message: null)
         });

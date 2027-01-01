@@ -18,8 +18,8 @@ export type MergedGraphNode = {
   branch?: string;
   /** ノードのステータス。定義だけのノードは IDLE。 */
   status: NodeStatus;
-  /** 試行回数。 */
-  attempt: number;
+  /** 同じ実行の中で、同じ State に何回目に到達したか（1 始まり。未到達は 0）。 */
+  occurrence: number;
   /** ランタイム行がマージされたときのワーカー ID（定義のみの IDLE 行では null）。 */
   workerId: string | null;
   /** Wait の待機キー。無ければ null。 */
@@ -75,7 +75,7 @@ function asIdleNode(name: string, nodeName: string, nodeType: string): Execution
     nodeName,
     nodeType,
     status: "IDLE",
-    attempt: 0,
+    occurrence: 0,
     workerId: null,
     waitKey: null,
     allowedEvents: null,
@@ -107,7 +107,7 @@ export function mergeGraph(execution: ExecutionView, definition: GraphDefinition
     const trimmed = typeof n.nodeName === "string" ? n.nodeName.trim() : "";
     if (trimmed.length === 0) continue;
     nodeNameByRuntimeId.set(n.nodeId, trimmed);
-    // 循環で同名が複数あるときは WAITING / 最新 attempt を代表にする。
+    // 循環で同名が複数あるときは WAITING / 最新 occurrence を代表にする。
     const existing = byNodeNameKey.get(trimmed);
     if (!existing) {
       byNodeNameKey.set(trimmed, n);
@@ -136,7 +136,7 @@ export function mergeGraph(execution: ExecutionView, definition: GraphDefinition
         nodeType: n.nodeType,
         label: n.nodeId,
         status: n.status,
-        attempt: n.attempt,
+        occurrence: n.occurrence,
         workerId: n.workerId,
         waitKey: n.waitKey,
         allowedEvents: n.allowedEvents ?? null,
@@ -172,7 +172,7 @@ export function mergeGraph(execution: ExecutionView, definition: GraphDefinition
       label: defNode.label ?? defNode.nodeName,
       branch: defNode.branch,
       status: runtimeNode.status,
-      attempt: runtimeNode.attempt,
+      occurrence: runtimeNode.occurrence,
       workerId: runtimeNode.workerId,
       waitKey: runtimeNode.waitKey,
       allowedEvents: runtimeNode.allowedEvents ?? null,

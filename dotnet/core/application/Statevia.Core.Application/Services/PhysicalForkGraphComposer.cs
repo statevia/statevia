@@ -11,7 +11,7 @@ namespace Statevia.Core.Application.Services;
 /// </summary>
 /// <remarks>
 /// <para>永続スナップショットは変更しない。読み取り専用の合成 JSON を返す。</para>
-/// <para>子ノードの <c>workerId</c> / <c>attempt</c> はそのまま引き継ぐ。</para>
+/// <para>子ノードの <c>workerId</c> / <c>occurrence</c> はそのまま引き継ぐ。</para>
 /// <para>
 /// <c>forkNodeId</c> は Hosted 物理 Fork の並列エピソード相関キー（親グラフの Fork 到達
 /// <c>nodeId</c>）。定義状態名でも Join <c>nodeId</c> でもない。Join 辺は状態名ではなく

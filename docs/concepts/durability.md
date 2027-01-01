@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.19.0 |
+| Version | 1.20.0 |
 | 更新日 | 2027-01-01 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.20.0（2027-01-01）**: 続けるときに、定義の要約（`graphHash`）を、実行を受け付けたとき・checkpoint・いま読み込んだ定義の版の 3 つで比べるようにした。最初の開始でも、受け付けたときと同じ定義かを確かめる。
 
 **Version 1.19.0（2027-01-01）**: 投影は、Worker が動かしている実行でも、保存済みの checkpoint だけから作るようにした。
 
@@ -133,7 +135,7 @@ checkpoint から続けられないときは、理由によって扱いを変え
 | 理由 | 扱い | 失敗理由 |
 | --- | --- | --- |
 | 形式の版（`schemaVersion`）が、この Worker より新しい | 実行を変えず、試行に数えずに work item を戻す。新しい版の Worker が続ける（ログ `70022`） | なし |
-| checkpoint が壊れている、形式の版が古い、定義の要約（`graphHash`）と合わない | すぐに `Failed` にする | `execution.restore_failed` |
+| checkpoint が壊れている、形式の版が古い、定義の要約（`graphHash`）が、実行を受け付けたとき・checkpoint・いま読み込んだ定義の版の 3 つで一致しない。最初の開始では checkpoint を除いた 2 つを比べ、Action を呼ぶ前に止める | すぐに `Failed` にする | `execution.restore_failed` |
 | 実行を開始したときの定義の版を戻せない | すぐに `Failed` にする | `execution.restore_failed` |
 | Action の配送ポリシーを確かめられない（Module が読み込まれていないなど） | Action を呼ばずに work item を戻し、試行に数えて試し直す。上限に達したら `Failed` にする | `execution.restore_limit_exceeded` |
 | 復元しても進まないことが続いた（Action が Worker のプロセスごと落とすなど） | 続けて 10 回（`Statevia:Runtime:Worker:MaxConsecutiveRestores`）復元しても、ノードが 1 つも新しく完了しなければ、次の復元をせずに `Failed` にする | `execution.restore_limit_exceeded` |

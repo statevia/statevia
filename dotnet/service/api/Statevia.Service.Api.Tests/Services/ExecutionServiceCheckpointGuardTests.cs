@@ -301,7 +301,7 @@ public sealed class ExecutionServiceCheckpointGuardTests
             IsCancelled = isCancelled,
             IsFailed = isFailed,
             ActiveStates = activeStates ?? [],
-            StateAttempts = new Dictionary<string, int>(StringComparer.Ordinal),
+            StateOccurrences = new Dictionary<string, int>(StringComparer.Ordinal),
             AppliedPublishClientEventIds = [],
             AppliedCancelClientEventIds = [],
             Context = new CheckpointContextData

@@ -2,7 +2,7 @@ import type { ExecutionNodeDTO, NodeStatus } from "../types";
 
 /**
  * 同名（循環再入）の実行ノードから、UI 表示・Resume に使う代表行を選ぶ優先度。
- * WAITING を最優先し、次に進行中、最後に attempt の大きい完了行へ寄せる。
+ * WAITING を最優先し、次に進行中、最後に occurrence の大きい完了行へ寄せる。
  */
 const STATUS_PRIORITY: Record<NodeStatus, number> = {
   WAITING: 400,
@@ -19,7 +19,7 @@ const STATUS_PRIORITY: Record<NodeStatus, number> = {
  *
  * @param nodes 実行ビューの全ノード。
  * @param nodeNameKey 定義上の状態名、または選択キー（大小無視・前後空白無視）。
- * @returns 該当が無ければ `undefined`。複数あれば WAITING → RUNNING → 高 attempt → 後ろ勝ち。
+ * @returns 該当が無ければ `undefined`。複数あれば WAITING → RUNNING → 高 occurrence → 後ろ勝ち。
  */
 export function pickPreferredRuntimeNode(
   nodes: readonly ExecutionNodeDTO[],
@@ -41,8 +41,8 @@ export function pickPreferredRuntimeNode(
     if (currentPriority !== bestPriority) {
       return currentPriority > bestPriority ? current : best;
     }
-    if (current.attempt !== best.attempt) {
-      return current.attempt > best.attempt ? current : best;
+    if (current.occurrence !== best.occurrence) {
+      return current.occurrence > best.occurrence ? current : best;
     }
     // 同等なら配列後方（通常は後から追加された訪問）を採用する。
     return current;

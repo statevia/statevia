@@ -678,9 +678,9 @@ public class ExecutionEngineTests
         Assert.True(routing.GetProperty("caseEvaluations")[0].GetProperty("matched").GetBoolean());
     }
 
-    /// <summary>同一 stateName が再訪されたとき execution graph の attempt が増加することを検証する。</summary>
+    /// <summary>同一 stateName が再訪されたとき execution graph の occurrence が増加することを検証する。</summary>
     [Fact]
-    public async Task Start_WhenStateNameRevisited_AttemptIncrementsPerStateName()
+    public async Task Start_WhenStateNameRevisited_OccurrenceIncrementsPerStateName()
     {
         // Arrange
         var def = CreateDefinitionWithStateRevisit();
@@ -699,8 +699,8 @@ public class ExecutionEngineTests
                 && string.Equals(nodeName.GetString(), "A", StringComparison.Ordinal))
             .ToList();
         Assert.Equal(2, aNodes.Count);
-        var attempts = aNodes.Select(n => n.GetProperty("attempt").GetInt32()).OrderBy(x => x).ToArray();
-        Assert.Equal([1, 2], attempts);
+        var occurrences = aNodes.Select(n => n.GetProperty("occurrence").GetInt32()).OrderBy(x => x).ToArray();
+        Assert.Equal([1, 2], occurrences);
     }
 
     /// <summary>単一イベントの WaitEventRouteTable が実行グラフの waitKey に記録されることを検証する。</summary>

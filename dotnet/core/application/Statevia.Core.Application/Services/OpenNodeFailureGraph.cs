@@ -16,7 +16,7 @@ internal static class OpenNodeFailureGraph
     /// 開始していて完了していないノードを、Fact <c>Failed</c>・完了時刻・失敗理由で閉じる。
     /// </summary>
     /// <remarks>
-    /// <para>完了済みのノードと、各ノードのほかのキー（<c>input</c>・<c>output</c>・<c>attempt</c> など）は変えない。待機のノードも開いていれば閉じる。</para>
+    /// <para>完了済みのノードと、各ノードのほかのキー（<c>input</c>・<c>output</c>・<c>occurrence</c> など）は変えない。待機のノードも開いていれば閉じる。</para>
     /// <para>開いているノードが無いときと、JSON が読めないときは、入力の文字列をそのまま返す。</para>
     /// </remarks>
     /// <param name="graphJson">実行グラフ JSON。</param>

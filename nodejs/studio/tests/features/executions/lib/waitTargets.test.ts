@@ -6,7 +6,7 @@ const node = (overrides: Partial<ExecutionNodeDTO>): ExecutionNodeDTO => ({
   nodeId: "n-1",
   nodeType: "WAIT",
   status: "WAITING",
-  attempt: 1,
+  occurrence: 1,
   workerId: null,
   waitKey: null,
   canceledByExecution: false,

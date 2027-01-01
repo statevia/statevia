@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.8.5 |
-| 更新日 | 2026-12-31 |
+| Version | 1.8.6 |
+| 更新日 | 2027-01-01 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [wait-cancel.md](wait-cancel.md), [execution-graph.md](execution-graph.md), [../../concepts/durability.md](../../concepts/durability.md), [../../reference/database-schema.md](../../reference/database-schema.md) |
 
 ---
@@ -177,7 +177,7 @@ Join は Fork のすべての枝が Join に入るのを待ってから次に進
 
 - 永続 `execution_graph_snapshots` は親／子それぞれの**生グラフ**のまま。
 - 親 GET 時に論理 Fork/Join へ**合成**する。
-- 合成ノードの **`workerId`（必要なら `attempt`）は当該分岐を実行した子グラフから引き継ぐ**。
+- 合成ノードの **`workerId`（必要なら `occurrence`）は当該分岐を実行した子グラフから引き継ぐ**。
 - Join 辺は Join 到達の実行 `nodeId` に固定する（状態名のみでは循環再到達で曖昧）。
 - 親 Fork からの Fork 辺は `branch_state` ノードへだけ張り、親 Join への Join 辺は枝先頭状態の終端に限る。ネスト内側 Join → 外側 Join は Next とし、定義にない合流枝に見えないようにする。
 

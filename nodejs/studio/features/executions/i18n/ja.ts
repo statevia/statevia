@@ -104,7 +104,7 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
       type: (nodeType: string) => `タイプ: ${nodeType}`,
       nodeName: (nodeName: string) => `ノード名: ${nodeName}`,
       nodeId: (id: string) => `ノードID: ${id}`,
-      attempt: (attempt: number) => `回数: ${attempt} 回目`,
+      occurrence: (occurrence: number) => `回数: ${occurrence} 回目`,
       waitKey: (waitKey: string) => `待機キー: ${waitKey}`,
       allowedEvents: (events: string) => `受付イベント: ${events}`,
     },
@@ -262,7 +262,7 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
     summary: (stateCount: number, visitCount: number) =>
       stateCount === visitCount ? `${stateCount} 件` : `${stateCount} ノード / ${visitCount} 回`,
     visitCount: (count: number) => `${count} 回`,
-    visitLabel: (nodeName: string, attempt: number) => `${nodeName}（${attempt} 回目）`,
+    visitLabel: (nodeName: string, occurrence: number) => `${nodeName}（${occurrence} 回目）`,
     expandVisits: (nodeName: string) => `${nodeName} の各回を展開`,
     collapseVisits: (nodeName: string) => `${nodeName} の各回を畳む`,
     columns: {
@@ -282,7 +282,7 @@ export const executionsUiTextJa: ExecutionsFeatureUiText = {
   nodeGraph: {
     meta: {
       type: (nodeType: string) => `タイプ: ${nodeType}`,
-      attempt: (attempt: number) => `回数: ${attempt} 回目`,
+      occurrence: (occurrence: number) => `回数: ${occurrence} 回目`,
       waitKey: (waitKey: string) => `待機キー: ${waitKey}`,
     },
     aria: {

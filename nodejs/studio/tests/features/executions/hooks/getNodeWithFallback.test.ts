@@ -37,7 +37,7 @@ describe("getNodeWithFallback", () => {
         nodeType: "TASK",
         label: "n-1",
         status: "IDLE",
-        attempt: 0,
+        occurrence: 0,
         workerId: null,
         waitKey: null,
         canceledByExecution: false
@@ -53,7 +53,7 @@ describe("getNodeWithFallback", () => {
 
   it("nodeId が null のとき null を返す", () => {
     // Arrange
-    const exec = execution([{ nodeId: "n-1", nodeType: "TASK", status: "IDLE", attempt: 0, workerId: null, waitKey: null, canceledByExecution: false }]);
+    const exec = execution([{ nodeId: "n-1", nodeType: "TASK", status: "IDLE", occurrence: 0, workerId: null, waitKey: null, canceledByExecution: false }]);
 
     // Act
     const result = getNodeWithFallback(exec, null, null);
@@ -68,7 +68,7 @@ describe("getNodeWithFallback", () => {
       nodeId: "n-1",
       nodeType: "TASK",
       status: "RUNNING",
-      attempt: 2,
+      occurrence: 2,
       workerId: "w-1",
       waitKey: null,
       canceledByExecution: false
@@ -94,7 +94,7 @@ describe("getNodeWithFallback", () => {
         nodeType: "WAIT",
         label: "Wait",
         status: "IDLE" as const,
-        attempt: 0,
+        occurrence: 0,
         workerId: null,
         waitKey: null,
         canceledByExecution: false
@@ -116,7 +116,7 @@ describe("getNodeWithFallback", () => {
 
   it("nodeId が execution にも graphData にも無いとき null を返す", () => {
     // Arrange
-    const exec = execution([{ nodeId: "n-1", nodeType: "TASK", status: "IDLE", attempt: 0, workerId: null, waitKey: null, canceledByExecution: false }]);
+    const exec = execution([{ nodeId: "n-1", nodeType: "TASK", status: "IDLE", occurrence: 0, workerId: null, waitKey: null, canceledByExecution: false }]);
     const graph = graphData([]);
 
     // Act
@@ -132,7 +132,7 @@ describe("getNodeWithFallback", () => {
       nodeName: "slowStep",
       nodeType: "Task",
       status: "SUCCEEDED",
-      attempt: 1,
+      occurrence: 1,
       workerId: "worker-1",
       waitKey: null,
       canceledByExecution: false,
@@ -149,7 +149,7 @@ describe("getNodeWithFallback", () => {
         nodeType: "Task",
         label: "slowStep",
         status: "SUCCEEDED",
-        attempt: 1,
+        occurrence: 1,
         workerId: "worker-1",
         waitKey: null,
         canceledByExecution: false
@@ -165,7 +165,7 @@ describe("getNodeWithFallback", () => {
 
   it("両方にノードがあるときランタイムノードを優先する", () => {
     // Arrange
-    const runtimeNode: ExecutionNodeDTO = { nodeId: "n-1", nodeType: "TASK", status: "RUNNING", attempt: 1, workerId: "w-1", waitKey: null, canceledByExecution: false };
+    const runtimeNode: ExecutionNodeDTO = { nodeId: "n-1", nodeType: "TASK", status: "RUNNING", occurrence: 1, workerId: "w-1", waitKey: null, canceledByExecution: false };
     const exec = execution([runtimeNode]);
     const graph = graphData([
       {
@@ -175,7 +175,7 @@ describe("getNodeWithFallback", () => {
         nodeType: "TASK",
         label: "n-1",
         status: "IDLE",
-        attempt: 0,
+        occurrence: 0,
         workerId: null,
         waitKey: null,
         canceledByExecution: false
@@ -194,7 +194,7 @@ describe("getNodeWithFallback", () => {
 describe("getNodeWithFallback (境界値)", () => {
   it("nodeId が空文字のときは null を返す（!nodeId で弾かれる）", () => {
     // Arrange
-    const exec = execution([{ nodeId: "n-1", nodeType: "TASK", status: "IDLE", attempt: 0, workerId: null, waitKey: null, canceledByExecution: false }]);
+    const exec = execution([{ nodeId: "n-1", nodeType: "TASK", status: "IDLE", occurrence: 0, workerId: null, waitKey: null, canceledByExecution: false }]);
     const graph = graphData([]);
 
     // Act
@@ -215,7 +215,7 @@ describe("getNodeWithFallback (境界値)", () => {
         nodeType: "TASK",
         label: "Merged",
         status: "IDLE" as const,
-        attempt: 0,
+        occurrence: 0,
         workerId: "merged-worker",
         waitKey: null,
         canceledByExecution: false

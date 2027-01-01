@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Configuration;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
+using Statevia.Core.Engine.Definition;
 using System.Text.Json;
 
 namespace Statevia.Core.Application.Services;
@@ -57,6 +58,8 @@ internal sealed class ExecutionEngineSession(
     /// </summary>
     /// <remarks>
     /// <para>終端投影かつメモリ未ロード、または checkpoint 欠落・不正時は例外。二重 hydrate は 422 相当へ写像する。</para>
+    /// <para>GraphHash を、実行を受け付けたとき・Checkpoint・固定した版のコンパイル結果の 3 つで比べる。1 つでも違えば、
+    /// 配送ポリシーを確かめる前と復元の回数を数える前に、復元の失敗にする。</para>
     /// <para>受け付け済みの Cancel（<see cref="ExecutionRow.CancelRequested"/> か <paramref name="cancelBeforeRun"/>）は、
     /// Restore の後、Run の前に Engine へ渡す。取り消された実行の Action を再発行しないため。このとき Engine は終端で載る。</para>
     /// <para>発行済みのまま残った Action は、Module の作者が宣言した配送ポリシーに従う。<c>no-redeliver</c> なら呼ばずに、
@@ -72,8 +75,8 @@ internal sealed class ExecutionEngineSession(
     /// <param name="cancelBeforeRun">呼び出し元がこれから Cancel を適用するか。新しく載せるときだけ効く。</param>
     /// <exception cref="ArgumentException">終端未ロード、保存済みのステップが無い、または二重 hydrate。</exception>
     /// <exception cref="NotFoundException">開始したときの定義の版が無いとき。</exception>
-    /// <exception cref="InvalidOperationException">開始したときの定義の版を復元できないとき。</exception>
-    /// <exception cref="CheckpointInvalidException">保存済みの Checkpoint を読めないか、定義と合わないとき。</exception>
+    /// <exception cref="InvalidOperationException">開始したときの定義の版を復元できないか、受け付けたときの定義と GraphHash が違うとき。</exception>
+    /// <exception cref="CheckpointInvalidException">保存済みの Checkpoint を読めないか、実行が開始したときの定義（GraphHash）と合わないとき。</exception>
     /// <exception cref="CheckpointVersionNewerException">Checkpoint の形式の版が、この Worker より新しいとき。</exception>
     /// <exception cref="ExecutionRestoreLimitExceededException">進まない復元が、連続回数の上限に達していたとき。</exception>
     /// <exception cref="ExecutionOwnershipLostException">所有を持っていないか、失っていたとき。</exception>
@@ -121,6 +124,7 @@ internal sealed class ExecutionEngineSession(
             throw new NotFoundException(ExecutionValidationMessages.DefinitionNotFound);
 
         var compiled = RestoreCompiledDefinitionFromVersion(versionRow);
+        EnsureSameDefinitionAsAccepted(execution, compiled);
         if (!TryParseRuntimeCheckpoint(checkpointDocument.CheckpointJson, out var checkpoint, out var parseError))
         {
             logger.RuntimeCheckpointInvalidForHydrate(
@@ -132,6 +136,12 @@ internal sealed class ExecutionEngineSession(
 
             throw new CheckpointInvalidException(
                 $"Stored runtime checkpoint for execution '{executionId:D}' is empty or invalid and cannot be hydrated.");
+        }
+
+        if (!string.Equals(checkpoint.GraphHash, execution.GraphHash, StringComparison.Ordinal))
+        {
+            throw new CheckpointInvalidException(
+                $"Stored runtime checkpoint for execution '{executionId:D}' was created from a different definition than the execution started with.");
         }
 
         var cancelled = cancelBeforeRun || execution.CancelRequested;
@@ -155,6 +165,22 @@ internal sealed class ExecutionEngineSession(
             // 二重 hydrate 等はクライアント向け 422（ArgumentException）へ写像する。
             throw new ArgumentException(ex.Message, ex);
         }
+    }
+
+    /// <summary>
+    /// 固定した版のコンパイル結果が、実行を受け付けたときの定義と同じか（GraphHash）を確かめる。
+    /// </summary>
+    /// <remarks>
+    /// 最初の開始と Restore の両方で、Action を呼ぶ前に使う。受け付けた後に、コンパイル結果の変わる版へ更新されても、
+    /// 違う内容の定義で動かさないため。違えば直らない失敗（復元の失敗）にする。
+    /// </remarks>
+    /// <param name="execution">受け付けた実行。</param>
+    /// <param name="compiled">固定した版のコンパイル結果。</param>
+    /// <exception cref="InvalidOperationException">GraphHash が違うか、実行に GraphHash が無いとき。</exception>
+    internal static void EnsureSameDefinitionAsAccepted(ExecutionRow execution, CompiledWorkflowDefinition compiled)
+    {
+        if (!string.Equals(execution.GraphHash, GraphHasher.Compute(compiled), StringComparison.Ordinal))
+            throw new InvalidOperationException(ExecutionValidationMessages.StoredDefinitionVersionInvalid);
     }
 
     /// <summary>これから復元することを数え、進み具合の比べる元を控える。上限に達していれば載せない。</summary>

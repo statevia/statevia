@@ -19,7 +19,7 @@ const baseNode: ExecutionNodeDTO = {
   nodeId: "n-1",
   nodeType: "Task",
   status: "RUNNING",
-  attempt: 1,
+  occurrence: 1,
   workerId: "w-1",
   waitKey: null,
   canceledByExecution: false
@@ -276,7 +276,7 @@ describe("NodeDetail", () => {
     const onJumpToFirst = vi.fn();
     const navigation = {
       visible: true,
-      attempt: 2,
+      occurrence: 2,
       canJumpToLatest: false,
       canStepNewer: false,
       canStepOlder: true,
@@ -297,8 +297,8 @@ describe("NodeDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: uiText.nodeDetail.visitNavigation.jumpToFirst }));
     expect(onStepOlder).toHaveBeenCalledTimes(1);
     expect(onJumpToFirst).toHaveBeenCalledTimes(1);
-    expect(screen.getAllByText(uiText.nodeDetail.meta.attempt(2))).toHaveLength(1);
-    expect(screen.getAllByText(uiText.nodeDetail.meta.attempt(1))).toHaveLength(1);
+    expect(screen.getAllByText(uiText.nodeDetail.meta.occurrence(2))).toHaveLength(1);
+    expect(screen.getAllByText(uiText.nodeDetail.meta.occurrence(1))).toHaveLength(1);
 
     rerender(<NodeDetail {...defaultProps} />);
     expect(screen.queryByRole("button", { name: uiText.nodeDetail.visitNavigation.jumpToLatest })).not.toBeInTheDocument();

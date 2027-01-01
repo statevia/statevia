@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.29 |
+| Version | 1.30 |
 | 更新日 | 2027-01-01 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
@@ -77,7 +77,7 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 
 | 用語 | UI | 意味 | 書き方 | 使わない語・区別 |
 | --- | --- | --- | --- | --- |
-| Checkpoint | — | 実行を続きから再開するために Engine が作る、ステップの境目の状態 | `ExecutionRuntimeCheckpoint`（形式の版 `schemaVersion` は 3）、`execution_runtime_checkpoints` テーブル | 画面用のグラフ（投影）とも、観測用の `ExecutionSnapshot` とも別 |
+| Checkpoint | — | 実行を続きから再開するために Engine が作る、ステップの境目の状態 | `ExecutionRuntimeCheckpoint`（形式の版 `schemaVersion` は 4）、`execution_runtime_checkpoints` テーブル | 画面用のグラフ（投影）とも、観測用の `ExecutionSnapshot` とも別 |
 | ステップ | — | 結果（Fact）と出力を記録し、遷移を決め、次のノードを発行済みか待機にするまでを、まとめて反映する単位 | `StepCommitter` | Node や State のことではない |
 | 発行済み（ノードの状態） | — | Action を呼ぶと決めたが、結果がまだ無い。この状態で止まると結果は分からない | `NodeState.Dispatched` | 「実行中」と言わない（Action が動き始めているとは限らない） |
 | 待機（ノードの状態） | — | 再開のイベントを待っている。Action の並列枠を使わない | `NodeState.Waiting` | 永続化された待機（`execution_waits`）は、これを写したもの |
@@ -89,10 +89,11 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | 復元の連続回数 | — | ノードが新しく完了しないまま、続けて Restore した回数。上限に達した実行は `Failed` にする | `execution_runtime_checkpoints.restore_count`、`Statevia:Runtime:Worker:MaxConsecutiveRestores`（既定 10）、失敗理由 `execution.restore_limit_exceeded` | work item の試行回数（`attempts`。例外で終わった処理の回数）とは別 |
 | Park | — | 新しい Action を呼ぶのを止め、呼び出し中の Action が戻り、反映したステップの保存が終わるのを待つ操作 | `IExecutionEngine.ParkAsync` | Unload（メモリから降ろすだけ）とは別 |
 | Abort | — | Host の都合で、このプロセスでは実行を続けないと決める操作。日本語では「打ち切り」と書く。実行は終端にならない | `IExecutionEngine.Abort` | 利用者の Cancel とは別（[Cancel と Abort](#cancel-と-abort)） |
-| GraphHash | — | コンパイルした定義の要約。Restore のとき、Checkpoint を作ったときと同じ内容の定義かを確かめる | `graphHash`、`GraphHasher` | 定義の版（`definition_version_id`）とは別 |
-| Occurrence | — | 同じ実行の中で、同じ State に何回目に到達したか（1 始まり） | `ActionDispatch.Occurrence`。グラフと Checkpoint では `attempt` | 再試行の回数でも、DeliveryCount でもない |
+| GraphHash | — | コンパイルした定義の要約。Restore では、実行を受け付けたとき・Checkpoint・いま読み込んだ定義の版の 3 つで、最初の開始では Checkpoint を除いた 2 つで、一致するかを確かめる | `graphHash`、`executions.graph_hash`、`GraphHasher` | 定義の版（`definition_version_id`）とは別 |
+| Occurrence | 回数（Pass） | 同じ実行の中で、同じ State に何回目に到達したか（1 始まり） | `occurrence`（API・実行グラフ・Checkpoint）、`ActionDispatch.Occurrence` | 再試行の回数でも、DeliveryCount でもない |
 | DeliveryCount（配送回数） | — | 同じ論理的な呼び出しを Action に届けると決めた回数。再発行のたびに 1 増える。呼ぶ前に止まった分も数える | `deliveryCount`、`StateContext.DeliveryCount` | work item の試行回数（`attempts`）とは別 |
 | Action の冪等キー | — | 実行 ID・State 名・Occurrence から決まる値。再発行しても変わらない | `ActionIdempotencyKey`、`StateContext.IdempotencyKey`（`v1:` で始まる） | 利用者が付ける冪等キー（`X-Idempotency-Key`）とは別 |
+| 復元の失敗 | — | Checkpoint の破損や、定義との不一致で、実行を続けられないこと。実行を `Failed` にする | 失敗理由の公開コード `execution.restore_failed` | プロセスの停止そのものは失敗ではない（別の Worker が続ける）。復元の連続回数の上限（`execution.restore_limit_exceeded`）とは別の理由 |
 | 結果不明 | 結果不明（Outcome unknown） | Action を呼んだ後、結果を保存する前に止まり、成功したか失敗したかが分からないこと。`no-redeliver` の Action では、呼び直さずに実行を失敗にする | 失敗理由の公開コード `action.outcome_unknown` | Action の失敗（`action.failed`）とは別。成功していることもある |
 | Action の並列枠 | — | Engine がプロセス全体で同時に呼ぶ Action の数の上限 | `Statevia:Runtime:Worker:ActionParallelism`、`ExecutionEngineOptions.MaxParallelism` | work item の同時処理数（`MaxConcurrency`）とは別 |
 

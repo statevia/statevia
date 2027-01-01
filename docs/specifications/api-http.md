@@ -3,7 +3,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.67 |
+| Version | 1.68 |
 | 更新日 | 2027-01-01 |
 | 関連 | [reference/api-openapi.md](../reference/api-openapi.md), [concepts/platform.md](../concepts/platform.md), [execution/wait-cancel.md](execution/wait-cancel.md) |
 
@@ -27,6 +27,8 @@
 ---
 
 Service API（C#、`dotnet/service/api/`）の HTTP 契約。実装に準拠。
+
+**Version 1.68（2027-01-01）**: **破壊的変更。** ノードの `attempt` を `occurrence` に改名した（`GET /v1/executions/{executionId}/graph` と `GET /v1/executions/{executionId}/state`）。値と意味は変わらない。旧名は併記しない。改名の前に保存したグラフは変換しない。`/graph` は `attempt` のまま返し、`/state` の `occurrence` は実際の回数によらず 1 になる。
 
 **Version 1.67（2027-01-01）**: `graphUpToDate` は、Worker が動かしている実行でも、保存済みの最後のステップまでグラフに出ていれば `true` を返す。これまでは常に `false` だった。終端の実行での意味は変えていない。
 
@@ -543,7 +545,7 @@ Response: 200 OK、Content-Type: application/json。`execution_graph_snapshots` 
   - 主要キー: `fact`, `resolution`, `matchedCaseIndex`, `caseEvaluations`, `evaluationErrors`
   - `resolution` は `linear` / `matched_case` / `default_fallback` / `no_transition`
 - `Failed` のノードは失敗理由 **`failure`**（`code` と `arguments`）を含み得る。公開コードの一覧と許可引数は `docs/specifications/execution/execution-graph.md` §4.1 を正とする。HTTP エラーレスポンスの `error.code` とは別の一覧である。
-- ノードの **`input` / `output` / `attempt` / `workerId` / `waitKey` / `canceledByExecution` / `nodeType`** などの詳細は `docs/specifications/execution/execution-graph.md` §4 を正とする。
+- ノードの **`input` / `output` / `occurrence` / `workerId` / `waitKey` / `canceledByExecution` / `nodeType`** などの詳細は `docs/specifications/execution/execution-graph.md` §4 を正とする。
 
 グラフ JSON に含まれる `input` / `output` は機微情報になり得る。一覧 `GET /v1/executions` 等では既定で返さない。正本は [io-log-masking.md](platform/io-log-masking.md)。
 
@@ -571,9 +573,9 @@ Response: 200 OK、Content-Type: application/json。`execution_graph_snapshots` 
 - **`ExecutionViewDto`** は UI の `ExecutionView` に近い camelCase。`displayId`, `resourceId`, `graphId`, `status`, `startedAt`, `updatedAt`, `cancelRequested`, **`nodes`**。
 - **`status`**: 実行ステータスの契約の値（§3.2.1）。
 - **`ExecutionViewDto.nodes[*]`**（`ExecutionViewNodeDto`）の主なフィールド:
-  - **`nodeId`**: 実行グラフの **`nodeId`** と一致する識別子（試行単位の実行ノード。旧キー `executionNodeId` は用いない）。
+  - **`nodeId`**: 実行グラフの **`nodeId`** と一致する識別子（State への到達ごとの実行ノード。旧キー `executionNodeId` は用いない）。
   - **`nodeName`**: 定義上の状態名（**`nodeId` とは別**。旧キー `stateName` は用いない）。
-  - **`nodeType`**, **`status`**, **`attempt`**, **`workerId`**, **`waitKey`**, **`allowedEvents`**, **`canceledByExecution`**
+  - **`nodeType`**, **`status`**, **`occurrence`**, **`workerId`**, **`waitKey`**, **`allowedEvents`**, **`canceledByExecution`**
   - **`waitKey`**: 単一イベント Wait の互換表示（任意）。複数イベント時は省略または `null`。
   - **`allowedEvents`**: Wait が受付可能なイベント名一覧（任意。UI の Resume 選択に利用）。
   - **`input`**, **`output`**: JSON 断片（存在しない場合は省略または `null`。外部ログではマスキングを推奨）。

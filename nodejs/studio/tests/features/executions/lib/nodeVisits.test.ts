@@ -15,7 +15,7 @@ import type { ExecutionNodeDTO } from "@/features/executions/types";
  * @returns 実行ノード。
  */
 function node(
-  overrides: Partial<ExecutionNodeDTO> & Pick<ExecutionNodeDTO, "nodeId" | "attempt">
+  overrides: Partial<ExecutionNodeDTO> & Pick<ExecutionNodeDTO, "nodeId" | "occurrence">
 ): ExecutionNodeDTO {
   return {
     nodeName: "cycle.decide",
@@ -31,7 +31,7 @@ function node(
 describe("listNodeVisits", () => {
   it("状態名が空、または一致が無いときは空配列を返す", () => {
     // Arrange
-    const nodes = [node({ nodeId: "a", attempt: 1 })];
+    const nodes = [node({ nodeId: "a", occurrence: 1 })];
 
     // Act
     const blank = listNodeVisits(nodes, "  ");
@@ -44,21 +44,21 @@ describe("listNodeVisits", () => {
 
   it("1 件のときはその訪問だけを返す", () => {
     // Arrange
-    const only = node({ nodeId: "only", attempt: 1 });
+    const only = node({ nodeId: "only", occurrence: 1 });
 
     // Act
-    const visits = listNodeVisits([only, node({ nodeId: "other", nodeName: "cycle.end", attempt: 1 })], "cycle.decide");
+    const visits = listNodeVisits([only, node({ nodeId: "other", nodeName: "cycle.end", occurrence: 1 })], "cycle.decide");
 
     // Assert
     expect(visits.map((visit) => visit.nodeId)).toEqual(["only"]);
   });
 
-  it("attempt 昇順にし、同じ attempt は配列の後ろを新しい側にする", () => {
+  it("occurrence 昇順にし、同じ occurrence は配列の後ろを新しい側にする", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "second-early", attempt: 2 }),
-      node({ nodeId: "first", attempt: 1 }),
-      node({ nodeId: "second-late", attempt: 2 })
+      node({ nodeId: "second-early", occurrence: 2 }),
+      node({ nodeId: "first", occurrence: 1 }),
+      node({ nodeId: "second-late", occurrence: 2 })
     ];
 
     // Act
@@ -73,8 +73,8 @@ describe("resolveInitialSelectionNodeId", () => {
   it("状態名でも実行ノード ID でも最新訪問を返す", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "old", attempt: 1 }),
-      node({ nodeId: "new", attempt: 2, status: "WAITING" })
+      node({ nodeId: "old", occurrence: 1 }),
+      node({ nodeId: "new", occurrence: 2, status: "WAITING" })
     ];
 
     // Act
@@ -91,8 +91,8 @@ describe("resolveVisitAfterRefresh", () => {
   it("選択中 ID が残っているときは WAITING があっても維持する", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "old", attempt: 1 }),
-      node({ nodeId: "new", attempt: 2, status: "WAITING" })
+      node({ nodeId: "old", occurrence: 1 }),
+      node({ nodeId: "new", occurrence: 2, status: "WAITING" })
     ];
 
     // Act
@@ -104,7 +104,7 @@ describe("resolveVisitAfterRefresh", () => {
 
   it("選択中 ID が消えたときは同じ状態の最新へ移す", () => {
     // Arrange
-    const nodes = [node({ nodeId: "new", attempt: 3, status: "WAITING" })];
+    const nodes = [node({ nodeId: "new", occurrence: 3, status: "WAITING" })];
 
     // Act
     const next = resolveVisitAfterRefresh(nodes, "gone", "cycle.decide");
@@ -115,7 +115,7 @@ describe("resolveVisitAfterRefresh", () => {
 
   it("同じ状態の訪問が残っていなければ選択を外す", () => {
     // Arrange
-    const nodes = [node({ nodeId: "end", nodeName: "cycle.end", attempt: 1 })];
+    const nodes = [node({ nodeId: "end", nodeName: "cycle.end", occurrence: 1 })];
 
     // Act
     const next = resolveVisitAfterRefresh(nodes, "gone", "cycle.decide");
@@ -129,8 +129,8 @@ describe("resolveResumeTargetNodeId", () => {
   it("選択中の訪問が同じ状態ならその ID を返す", () => {
     // Arrange
     const nodes = [
-      node({ nodeId: "old", attempt: 1 }),
-      node({ nodeId: "new", attempt: 2, status: "WAITING" })
+      node({ nodeId: "old", occurrence: 1 }),
+      node({ nodeId: "new", occurrence: 2, status: "WAITING" })
     ];
 
     // Act
@@ -142,7 +142,7 @@ describe("resolveResumeTargetNodeId", () => {
 
   it("対象の訪問が残っていなければ null を返す", () => {
     // Arrange
-    const nodes = [node({ nodeId: "end", nodeName: "cycle.end", attempt: 1 })];
+    const nodes = [node({ nodeId: "end", nodeName: "cycle.end", occurrence: 1 })];
 
     // Act
     const target = resolveResumeTargetNodeId(nodes, "gone", "gone");
@@ -155,7 +155,7 @@ describe("resolveResumeTargetNodeId", () => {
 describe("buildNodeVisitNavigation", () => {
   it("訪問が 1 件のときはナビを出さない", () => {
     // Arrange
-    const visits = [node({ nodeId: "only", attempt: 1 })];
+    const visits = [node({ nodeId: "only", occurrence: 1 })];
 
     // Act
     const navigation = buildNodeVisitNavigation(visits, "only");
@@ -167,9 +167,9 @@ describe("buildNodeVisitNavigation", () => {
   it("最新では左の移動を止め、1 回目では右の移動を止める", () => {
     // Arrange
     const visits = [
-      node({ nodeId: "first", attempt: 1 }),
-      node({ nodeId: "middle", attempt: 2 }),
-      node({ nodeId: "latest", attempt: 3, status: "WAITING" })
+      node({ nodeId: "first", occurrence: 1 }),
+      node({ nodeId: "middle", occurrence: 2 }),
+      node({ nodeId: "latest", occurrence: 3, status: "WAITING" })
     ];
 
     // Act
@@ -187,7 +187,7 @@ describe("buildNodeVisitNavigation", () => {
     expect(atFirst.canStepNewer).toBe(true);
     expect(atMiddle.newerNodeId).toBe("latest");
     expect(atMiddle.olderNodeId).toBe("first");
-    expect(atMiddle.attempt).toBe(2);
+    expect(atMiddle.occurrence).toBe(2);
   });
 });
 

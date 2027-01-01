@@ -69,7 +69,7 @@ public sealed class ExecutionGraph
     /// <param name="stateName">定義上の状態名。ノードの <see cref="ExecutionNode.NodeName"/> にそのまま入る。</param>
     /// <param name="nodeType">ノード種別。</param>
     /// <param name="input">状態入力。</param>
-    /// <param name="attempt">試行回数。</param>
+    /// <param name="occurrence">同じ State に何回目に到達したか（1 始まり）。</param>
     /// <param name="workerId">ワーカー識別子。</param>
     /// <param name="wait">Wait ノード用の観測メタデータ（任意）。</param>
     /// <returns>採番されたノード ID。</returns>
@@ -78,7 +78,7 @@ public sealed class ExecutionGraph
         string stateName,
         string nodeType = "Task",
         object? input = null,
-        int attempt = 1,
+        int occurrence = 1,
         string? workerId = null,
         WaitNodeGraphMetadata? wait = null)
     {
@@ -92,7 +92,7 @@ public sealed class ExecutionGraph
                 NodeType = nodeType,
                 StartedAt = DateTime.UtcNow,
                 Input = input,
-                Attempt = attempt,
+                Occurrence = occurrence,
                 DeliveryCount = wait is null ? 1 : 0,
                 WorkerId = workerId ?? nodeId,
                 WaitKey = wait?.WaitKey,
@@ -236,7 +236,7 @@ public sealed class ExecutionGraph
                     Output = CheckpointJson.FromElement(node.Output),
                     Failure = MapFailure(node.Failure),
                     Input = CheckpointJson.FromElement(node.Input),
-                    Attempt = node.Attempt,
+                    Occurrence = node.Occurrence,
                     DeliveryCount = node.DeliveryCount,
                     WorkerId = node.WorkerId,
                     WaitKey = node.WaitKey,
@@ -278,7 +278,7 @@ public sealed class ExecutionGraph
                     Output = CheckpointJson.ToElement(n.Output),
                     Failure = MapCheckpointFailure(n.Failure),
                     Input = CheckpointJson.ToElement(n.Input),
-                    Attempt = n.Attempt,
+                    Occurrence = n.Occurrence,
                     DeliveryCount = n.DeliveryCount,
                     WorkerId = n.WorkerId,
                     WaitKey = n.WaitKey,

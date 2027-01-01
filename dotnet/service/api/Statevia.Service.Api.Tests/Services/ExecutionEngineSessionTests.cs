@@ -82,7 +82,7 @@ public sealed class ExecutionEngineSessionTests
             ExecutionId = "exec-1",
             DefinitionName = "def",
             ActiveStates = [],
-            StateAttempts = new Dictionary<string, int>(StringComparer.Ordinal),
+            StateOccurrences = new Dictionary<string, int>(StringComparer.Ordinal),
             AppliedPublishClientEventIds = [],
             AppliedCancelClientEventIds = [],
             Context = new CheckpointContextData

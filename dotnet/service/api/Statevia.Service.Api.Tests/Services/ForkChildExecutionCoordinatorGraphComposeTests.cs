@@ -32,7 +32,7 @@ public sealed class ForkChildExecutionCoordinatorGraphComposeTests
                   "startedAt": "2026-08-07T00:00:00Z",
                   "completedAt": "2026-08-07T00:00:01Z",
                   "fact": "Completed",
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "parent-w"
                 }
               ],
@@ -47,7 +47,7 @@ public sealed class ForkChildExecutionCoordinatorGraphComposeTests
                   "nodeName": "A",
                   "nodeType": "Wait",
                   "startedAt": "2026-08-07T00:00:01Z",
-                  "attempt": 1,
+                  "occurrence": 1,
                   "workerId": "worker-child-42"
                 }
               ],

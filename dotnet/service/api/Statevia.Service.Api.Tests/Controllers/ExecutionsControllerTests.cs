@@ -660,7 +660,7 @@ public sealed class ExecutionsControllerTests
                         NodeName = "S1",
                         NodeType = "Task",
                         Status = "RUNNING",
-                        Attempt = 1,
+                        Occurrence = 1,
                         WorkerId = null,
                         WaitKey = null,
                         CanceledByExecution = false,

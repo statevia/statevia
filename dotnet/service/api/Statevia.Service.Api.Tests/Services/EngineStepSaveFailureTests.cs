@@ -357,7 +357,7 @@ public sealed class EngineStepSaveFailureTests
                 DefinitionName = "def",
                 IsCompleted = isTerminal,
                 ActiveStates = [],
-                StateAttempts = new Dictionary<string, int>(),
+                StateOccurrences = new Dictionary<string, int>(),
                 AppliedPublishClientEventIds = [],
                 AppliedCancelClientEventIds = [],
                 Context = new CheckpointContextData { States = new Dictionary<string, JsonElement?>() },

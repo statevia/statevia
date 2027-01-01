@@ -53,6 +53,27 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
         Assert.Equal(2, await verify.EventStore.CountAsync(x => x.Type == EventStoreEventType.WorkflowStarted.ToPersistedString()));
     }
 
+    /// <summary>分岐の子は、親が開始したときの GraphHash を引き継ぐ。</summary>
+    [Fact]
+    public async Task ExpandForkAsync_CopiesParentGraphHashToChildren()
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var parentId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var definitionVersionId = Guid.NewGuid();
+        await SeedParentAsync(db.Options, parentId, definitionId, definitionVersionId, DateTime.UtcNow);
+        var sut = CreateSut(db.Factory, new CapturingWorkQueue(), new ForkChildExpansionOptions { MaxAttempts = 2, BaseDelayMs = 0 });
+
+        // Act
+        await sut.ExpandForkAsync(CreateRequest(parentId, definitionId, definitionVersionId), CancellationToken.None);
+
+        // Assert
+        await using var verify = new CoreDbContext(db.Options);
+        var hashes = await verify.Executions.Where(x => x.ExecutionId != parentId).Select(x => x.GraphHash).ToListAsync();
+        Assert.Equal([ParentGraphHash, ParentGraphHash], hashes);
+    }
+
     /// <summary>
     /// 子の Start work item に、枝の写像済み input と、子の <c>$.input</c> にする親の開始 input を載せる。
     /// </summary>
@@ -589,6 +610,8 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
                 new Dictionary<string, IStateExecutor>(StringComparer.OrdinalIgnoreCase))
         };
 
+    private static readonly string ParentGraphHash = new('a', 64);
+
     private static async Task SeedParentAsync(
         DbContextOptions<CoreDbContext> options,
         Guid parentId,
@@ -612,6 +635,7 @@ public sealed class ForkChildExecutionCoordinatorExpandTests
             TenantId = TestTenantIds.T1TenantId,
             DefinitionId = definitionId,
             DefinitionVersionId = definitionVersionId,
+            GraphHash = ParentGraphHash,
             Status = ExecutionProjectionStatuses.Running,
             StartedAt = now,
             UpdatedAt = now,

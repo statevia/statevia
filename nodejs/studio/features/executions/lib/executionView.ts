@@ -18,7 +18,7 @@ function graphNodeToExecutionNode(n: ExecutionGraphDTO["nodes"][0]): ExecutionNo
   const completedAt = typeof n.completedAt === "string" ? n.completedAt : null;
   const input = "input" in n ? n.input : undefined;
   const output = "output" in n ? n.output : undefined;
-  const attempt = parseAttempt(n);
+  const occurrence = parseOccurrence(n);
   const workerId = parseNullableString(n.workerId);
   const waitKey = parseNullableString(n.waitKey);
   const allowedEvents = parseAllowedEvents(n.allowedEvents);
@@ -34,7 +34,7 @@ function graphNodeToExecutionNode(n: ExecutionGraphDTO["nodes"][0]): ExecutionNo
     nodeName,
     nodeType,
     status,
-    attempt,
+    occurrence,
     workerId,
     waitKey,
     allowedEvents,
@@ -67,8 +67,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseAttempt(node: ExecutionGraphDTO["nodes"][0]): number {
-  return typeof node.attempt === "number" ? node.attempt : 1;
+function parseOccurrence(node: ExecutionGraphDTO["nodes"][0]): number {
+  return typeof node.occurrence === "number" ? node.occurrence : 1;
 }
 
 function parseNullableString(value: unknown): string | null {

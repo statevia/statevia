@@ -110,7 +110,7 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
       type: (nodeType: string) => `Type: ${nodeType}`,
       nodeName: (nodeName: string) => `Node name: ${nodeName}`,
       nodeId: (id: string) => `Node ID: ${id}`,
-      attempt: (attempt: number) => `Pass: ${attempt}`,
+      occurrence: (occurrence: number) => `Pass: ${occurrence}`,
       waitKey: (waitKey: string) => `Wait key: ${waitKey}`,
       allowedEvents: (events: string) => `Allowed events: ${events}`,
     },
@@ -275,7 +275,7 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
     summary: (stateCount: number, visitCount: number) =>
       stateCount === visitCount ? `${stateCount} items` : `${stateCount} nodes / ${visitCount} passes`,
     visitCount: (count: number) => `${count} passes`,
-    visitLabel: (nodeName: string, attempt: number) => `${nodeName} (pass ${attempt})`,
+    visitLabel: (nodeName: string, occurrence: number) => `${nodeName} (pass ${occurrence})`,
     expandVisits: (nodeName: string) => `Expand passes of ${nodeName}`,
     collapseVisits: (nodeName: string) => `Collapse passes of ${nodeName}`,
     columns: {
@@ -295,7 +295,7 @@ export const executionsUiTextEn: ExecutionsFeatureUiText = {
   nodeGraph: {
     meta: {
       type: (nodeType: string) => `Type: ${nodeType}`,
-      attempt: (attempt: number) => `Pass: ${attempt}`,
+      occurrence: (occurrence: number) => `Pass: ${occurrence}`,
       waitKey: (waitKey: string) => `Wait key: ${waitKey}`,
     },
     aria: {
