@@ -173,7 +173,7 @@ public sealed class ExecutionProjectionWriteRaceScenarioTests : ScenarioTestBase
         {
             await repository.TryMarkRunningAsync(uow, executionId, CancellationToken.None);
             await new ExecutionGraphProjectionRepository(repository)
-                .TryWriteGraphFromEngineAsync(uow, executionId, graphJson, source: null, CancellationToken.None);
+                .TryWriteGraphFromCheckpointAsync(uow, executionId, graphJson, checkpointSeq: long.MaxValue, CancellationToken.None);
         }
 
         await uow.SaveChangesAsync(CancellationToken.None);

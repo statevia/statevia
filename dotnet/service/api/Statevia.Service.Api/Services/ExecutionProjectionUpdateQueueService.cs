@@ -301,12 +301,6 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
         {
             throw;
         }
-        catch (ExecutionOwnershipLostException)
-        {
-            // 所有を失った Worker の投影は、やり直しても書けない。Engine と所有の後始末は、その実行の処理枠に任せる。
-            _failures.TryRemove(executionId, out _);
-            _logger.ProjectionSkippedOwnershipLost(executionId);
-        }
 #pragma warning disable CA1031 // 1 件の失敗でキュー全体を止めない。ログに残し、追いつきに任せる
         catch (Exception exception)
         {
@@ -348,7 +342,7 @@ internal sealed class ExecutionProjectionUpdateQueueService : BackgroundService,
     }
 
     /// <summary>
-    /// Engine の現在の状態か、保存済みの Checkpoint から、投影の更新を実行する。
+    /// 保存済みの Checkpoint から、投影の更新を実行する。
     /// </summary>
     private async Task UpdateProjectionAsync(Guid executionId, CancellationToken ct)
     {

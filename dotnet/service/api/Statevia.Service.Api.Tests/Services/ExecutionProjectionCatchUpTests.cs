@@ -21,7 +21,7 @@ public sealed class ExecutionProjectionCatchUpTests
     private static readonly Guid ProjectId = Guid.NewGuid();
     private static readonly DateTime OldUtc = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>持ち主のいない実行のグラフが保存より遅れていれば、Engine の書き出しと同じ JSON を書き、連番と世代を進める。</summary>
+    /// <summary>グラフが保存より遅れていれば、Engine の書き出しと同じ JSON を書き、連番を進める。</summary>
     [Fact]
     public async Task ProjectAsync_WhenGraphLags_WritesCheckpointGraph()
     {
@@ -36,7 +36,7 @@ public sealed class ExecutionProjectionCatchUpTests
         // Assert
         var snapshot = await ReadSnapshotAsync(db, executionId);
         Assert.Equal(graph.ExportJson(), snapshot.GraphJson);
-        Assert.Equal((2L, 5L), (snapshot.OwnerGeneration, snapshot.ProjectedSeq));
+        Assert.Equal(5, snapshot.ProjectedSeq);
         Assert.True(snapshot.UpdatedAt > OldUtc);
     }
 
@@ -82,23 +82,17 @@ public sealed class ExecutionProjectionCatchUpTests
         Assert.Equal(keepsCheckpoint, await HasCheckpointAsync(db, executionId));
     }
 
-    /// <summary>Checkpoint の行が作り直されて、世代か連番がグラフより小さくなっていても、終端なら追いつきの対象になり、最後のグラフを書く。</summary>
-    /// <param name="graphGeneration">グラフの世代。Checkpoint の世代は 2。</param>
-    /// <param name="projectedSeq">グラフに反映済みの連番。保存の連番は 5。</param>
-    [Theory]
-    [InlineData(3, 4)]
-    [InlineData(1, 9)]
-    public async Task ProjectAsync_WhenTerminalCheckpointIsBehindGraph_StillWritesFinalGraph(long graphGeneration, long projectedSeq)
+    /// <summary>所有中に最後の断面まで反映済みの終端の実行も、所有を手放した後に追いつきの対象になり、グラフはそのままで Checkpoint だけを消す。</summary>
+    [Fact]
+    public async Task ProjectAsync_WhenTerminalAlreadyProjected_DeletesCheckpointAndKeepsGraph()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
-        var graph = CreateGraph();
         var executionId = await SeedAsync(db, new Seed
         {
             Status = "Completed",
-            CheckpointJson = SerializeCheckpoint(graph),
-            GraphGeneration = graphGeneration,
-            ProjectedSeq = projectedSeq
+            CheckpointJson = SerializeCheckpoint(CreateGraph()),
+            ProjectedSeq = 5
         });
 
         // Act
@@ -110,8 +104,30 @@ public sealed class ExecutionProjectionCatchUpTests
 
         // Assert
         Assert.Equal([executionId], lagging);
-        Assert.Equal(graph.ExportJson(), (await ReadSnapshotAsync(db, executionId)).GraphJson);
+        Assert.Equal(StaleGraphJson, (await ReadSnapshotAsync(db, executionId)).GraphJson);
         Assert.False(await HasCheckpointAsync(db, executionId));
+    }
+
+    /// <summary>Worker が動かしている実行も、保存済みの Checkpoint のグラフを書く。終端でも、所有を手放すまで Checkpoint は消さない。</summary>
+    /// <param name="status">実行の状態。</param>
+    [Theory]
+    [InlineData("Running")]
+    [InlineData("Cancelled")]
+    public async Task ProjectAsync_WhenOwned_WritesGraphAndKeepsCheckpoint(string status)
+    {
+        // Arrange
+        using var db = new SqliteTestDatabase();
+        var graph = CreateGraph();
+        var executionId = await SeedAsync(
+            db, new Seed { Status = status, OwnerWorkerId = "worker-1", CheckpointJson = SerializeCheckpoint(graph) });
+
+        // Act
+        await CreateProjector(db).ProjectAsync(executionId, CancellationToken.None);
+
+        // Assert
+        var snapshot = await ReadSnapshotAsync(db, executionId);
+        Assert.Equal((graph.ExportJson(), 5L), (snapshot.GraphJson, snapshot.ProjectedSeq));
+        Assert.True(await HasCheckpointAsync(db, executionId));
     }
 
     /// <summary>終端の実行の所有を手放すとき、中身を保存していない行は消し、保存してあれば投影のために残す。</summary>
@@ -141,9 +157,7 @@ public sealed class ExecutionProjectionCatchUpTests
     /// <summary>書かない条件のどれかに当たれば、グラフを変えない。</summary>
     /// <param name="reason">書かない理由。</param>
     [Theory]
-    [InlineData("持ち主がいる")]
     [InlineData("中身を保存していない")]
-    [InlineData("グラフの世代が新しい")]
     [InlineData("反映済み")]
     public async Task ProjectAsync_WhenNotEligible_KeepsGraph(string reason)
     {
@@ -178,17 +192,19 @@ public sealed class ExecutionProjectionCatchUpTests
         Assert.Equal(StaleGraphJson, (await ReadSnapshotAsync(db, executionId)).GraphJson);
     }
 
-    /// <summary>追いつきは、書ける条件を満たす遅れた実行だけを投影キューに積む。</summary>
+    /// <summary>追いつきは、遅れた実行だけを、Worker が動かしているものも含めて投影キューに積む。</summary>
     [Fact]
     public async Task EnqueueLaggingAsync_EnqueuesOnlyEligibleExecutions()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
-        var laggingId = await SeedAsync(db, new Seed());
-        string[] reasons = ["持ち主がいる", "グラフの世代が新しい", "反映済み"];
-        var otherIds = new List<Guid> { await SeedAsync(db, new Seed { CheckpointUpdatedAt = DateTime.UtcNow }) };
-        foreach (var reason in reasons)
-            otherIds.Add(await SeedAsync(db, Ineligible(reason)));
+        Guid[] laggingIds = [await SeedAsync(db, new Seed()), await SeedAsync(db, new Seed { OwnerWorkerId = "worker-1" })];
+        Guid[] otherIds =
+        [
+            await SeedAsync(db, new Seed { CheckpointUpdatedAt = DateTime.UtcNow }),
+            await SeedAsync(db, Ineligible("反映済み")),
+            await SeedAsync(db, Ineligible("反映済み") with { Status = "Cancelled", OwnerWorkerId = "worker-1" })
+        ];
 
         await using var services = BuildServices(db);
         var scopeFactory = services.GetRequiredService<IServiceScopeFactory>();
@@ -204,12 +220,12 @@ public sealed class ExecutionProjectionCatchUpTests
 
         // Assert
         // キューは動かしていないので、積んだ実行の Drain だけが終わらない。
-        Assert.Equal(1, count);
-        Assert.False(queue.DrainAsync(laggingId, CancellationToken.None).IsCompleted);
+        Assert.Equal(2, count);
+        Assert.All(laggingIds, id => Assert.False(queue.DrainAsync(id, CancellationToken.None).IsCompleted));
         Assert.All(otherIds, id => Assert.True(queue.DrainAsync(id, CancellationToken.None).IsCompletedSuccessfully));
     }
 
-    /// <summary>投影の進みは、持ち主がいなくて保存の連番まで反映済みのときだけ、追いついたと答える。終端なら、中身のある Checkpoint が残っている間は、最後のグラフがまだなので追いついていない。</summary>
+    /// <summary>投影の進みは、保存の連番まで反映済みのときだけ、追いついたと答える。終端なら、中身のある Checkpoint が残っている間は、最後のグラフがまだなので追いついていない。</summary>
     /// <param name="status">実行の状態。</param>
     /// <param name="ownerWorkerId">持ち主の Worker。</param>
     /// <param name="projectedSeq">反映済みの連番（保存の連番は 5）。</param>
@@ -217,9 +233,10 @@ public sealed class ExecutionProjectionCatchUpTests
     [Theory]
     [InlineData("Running", null, 5, true)]
     [InlineData("Running", null, 4, false)]
-    [InlineData("Running", "worker-1", 5, false)]
+    [InlineData("Running", "worker-1", 5, true)]
     [InlineData("Completed", null, 5, false)]
-    public async Task TryGetProgressAsync_IsUpToDateOnlyWhenUnownedAndProjected(
+    [InlineData("Completed", "worker-1", 5, false)]
+    public async Task TryGetProgressAsync_IsUpToDateOnlyWhenProjected(
         string status,
         string? ownerWorkerId,
         long projectedSeq,
@@ -310,9 +327,7 @@ public sealed class ExecutionProjectionCatchUpTests
 
     private static Seed Ineligible(string reason) => reason switch
     {
-        "持ち主がいる" => new Seed { OwnerWorkerId = "worker-1" },
         "中身を保存していない" => new Seed { CheckpointSeq = 0 },
-        "グラフの世代が新しい" => new Seed { GraphGeneration = 3 },
         "反映済み" => new Seed { ProjectedSeq = 5 },
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "未定義の理由。")
     };
@@ -395,7 +410,6 @@ public sealed class ExecutionProjectionCatchUpTests
             ExecutionId = executionId,
             GraphJson = seed.GraphJson,
             UpdatedAt = OldUtc,
-            OwnerGeneration = seed.GraphGeneration,
             ProjectedSeq = seed.ProjectedSeq
         });
         context.ExecutionCheckpoints.Add(new ExecutionCheckpointDocument
@@ -418,8 +432,6 @@ public sealed class ExecutionProjectionCatchUpTests
         public string Status { get; init; } = "Running";
 
         public string GraphJson { get; init; } = StaleGraphJson;
-
-        public long GraphGeneration { get; init; } = 1;
 
         public long ProjectedSeq { get; init; } = 4;
 

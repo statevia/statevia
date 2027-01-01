@@ -583,7 +583,7 @@ public sealed class ExecutionOwnershipFencingScenarioTests(PostgresScenarioFixtu
         using var scope = Fixture.Factory!.Services.CreateScope();
         var services = scope.ServiceProvider;
         var tracker = services.GetRequiredService<ExecutionOwnershipTracker>();
-        tracker.Set(executionId, workerId, generation, checkpointSeq: 0);
+        tracker.Set(executionId, workerId, generation);
         try
         {
             using var context = services.GetRequiredService<ITenantContextAccessor>().SetContext(new TenantContextState(

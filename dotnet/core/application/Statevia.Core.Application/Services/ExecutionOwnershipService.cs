@@ -87,7 +87,7 @@ internal sealed class ExecutionOwnershipService(
 
         // 続きに使えない Engine は、新しい世代を登録する前に降ろす。後だと、古い断面が新しい世代の扱いで保存されうる。
         leftoverEngines.UnloadUnlessContinuous(executionId, acquired.OwnerGeneration);
-        ownership.Set(executionId, workerId, acquired.OwnerGeneration, acquired.CheckpointSeq, CaptureTenantOrNull());
+        ownership.Set(executionId, workerId, acquired.OwnerGeneration, CaptureTenantOrNull());
         _ = ownership.TakeLeftoverEngineGeneration(executionId);
         return acquired.OwnerGeneration;
     }
@@ -161,7 +161,7 @@ internal sealed class ExecutionOwnershipService(
             ReleaseLocalSession(executionId, generation, released);
         }
 
-        // 所有している間に動いた投影は、持ち主がいるので Checkpoint から反映せずに終えている。手放した後に積み直す。
+        // 持ち主がいる間の投影は、終端の Checkpoint を消さない。手放した後に積み直して消し、取りこぼしたグラフもここで反映する。
         if (released && engine.GetSnapshot(executionId.ToString()) is null)
             await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
     }

@@ -125,17 +125,17 @@ internal sealed class ExecutionProgressRecorder(
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="source">処理の入口で控えた所有。控えていなければ null（載っている Engine の世代を使う）。</param>
+    /// <param name="sessionGeneration">処理の入口で控えた所有の世代。控えていなければ null（載っている Engine の世代を使う）。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>何を書いたか。Engine に載っていなければ、何も書かずに <see cref="ExecutionProgressResult.NotLoaded"/>。</returns>
     /// <exception cref="ExecutionOwnershipLostException">所有を失っていたとき。</exception>
     public async Task<ExecutionProgressResult> RecordFromEngineAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        ExecutionGraphSource? source,
+        long? sessionGeneration,
         CancellationToken ct)
     {
-        var ownerGeneration = source?.OwnerGeneration ?? ownership.GetEngineGenerationOrNull(executionId);
+        var ownerGeneration = sessionGeneration ?? ownership.GetEngineGenerationOrNull(executionId);
         if (engine.ExportCheckpoint(executionId.ToString()) is not { } checkpoint)
             return ExecutionProgressResult.NotLoaded;
 
@@ -149,7 +149,7 @@ internal sealed class ExecutionProgressRecorder(
                 ct)
             .ConfigureAwait(false);
         if (result is ExecutionProgressResult.Saved && checkpoint.Phase is ExecutionPhase.Running)
-            ownership.EnsureSessionStillOwned(executionId, source);
+            ownership.EnsureSessionStillOwned(executionId, sessionGeneration);
 
         return result;
     }

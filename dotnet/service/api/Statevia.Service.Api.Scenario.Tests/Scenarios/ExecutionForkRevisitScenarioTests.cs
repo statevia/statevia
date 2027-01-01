@@ -77,9 +77,42 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
     }
 
     /// <summary>
+    /// <c>noop</c> だけの循環で待機の再開を繰り返しても、再開のたびに次の待機へ着き、最後のグラフに閉じていないノードが残らない。
+    /// </summary>
+    /// <remarks>再開の後に Engine の進みを待たないので、保存と投影の順序だけで崩れないことを、回数を重ねて確かめる。</remarks>
+    [SkippableFact]
+    public async Task Resume_WhenRepeated_LeavesNoOpenNode()
+    {
+        // Arrange
+        SkipIfDockerUnavailable();
+        const int visits = 10;
+        using var arrangement = await ArrangeAsync();
+        var started = await StartAsync(arrangement);
+        var waitNodeId = await WaitForPersistedWaitAsync(started.ExecutionId, previousNodeId: null);
+
+        // Act
+        for (var visit = 1; visit < visits; visit++)
+        {
+            await ResumeAsync(arrangement, started.DisplayId, waitNodeId, "Again");
+            waitNodeId = await WaitForPersistedWaitAsync(started.ExecutionId, waitNodeId);
+        }
+
+        await ResumeAsync(arrangement, started.DisplayId, waitNodeId, "Done");
+        var completed = await ExecutionSettleProbe.WaitUntilAsync(
+            arrangement.Client,
+            started.DisplayId,
+            snapshot => snapshot.Status == CompletedStatus,
+            "status=COMPLETED");
+
+        // Assert
+        Assert.Equal(visits, completed.Nodes.Count(node => node.NodeName == DecideStateName));
+        Assert.DoesNotContain(completed.Nodes, node => string.IsNullOrEmpty(node.Fact));
+    }
+
+    /// <summary>
     /// グラフの書き込みが失敗し続けても、分岐・合流・待機・再開は進み、実行は終端になる。
     /// </summary>
-    /// <remarks>開始の最初のグラフだけは開始の記録と一緒に書くので、2 回目以降のグラフの更新をデータベースのトリガーで失敗させる。</remarks>
+    /// <remarks>グラフの更新を、データベースのトリガーですべて失敗させる。</remarks>
     [SkippableFact]
     public async Task Resume_WhenGraphWritesFail_StillCompletes()
     {
@@ -90,7 +123,7 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
         await db.Database.ExecuteSqlRawAsync("""
             CREATE FUNCTION scenario_reject_graph() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''graph write rejected by scenario''; END';
             CREATE TRIGGER scenario_reject_graph BEFORE UPDATE ON execution_graph_snapshots
-            FOR EACH ROW WHEN (OLD.graph_json::text LIKE '%nodeId%') EXECUTE FUNCTION scenario_reject_graph();
+            FOR EACH ROW EXECUTE FUNCTION scenario_reject_graph();
             """);
         try
         {
@@ -109,7 +142,7 @@ public sealed class ExecutionForkRevisitScenarioTests : ScenarioTestBase
 
             // Assert
             Assert.False(completed.GraphUpToDate);
-            Assert.DoesNotContain(completed.Nodes, node => node.NodeName == JoinStateName);
+            Assert.Empty(completed.Nodes);
         }
         finally
         {

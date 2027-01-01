@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.28 |
-| 更新日 | 2026-12-31 |
+| Version | 1.29 |
+| 更新日 | 2027-01-01 |
 | 関連 | [../concepts/README.md](../concepts/README.md), [../architecture/domain-model-boundaries.md](../architecture/domain-model-boundaries.md) |
 
 ---
@@ -131,9 +131,9 @@ Engine が実行を進め、止め、続きから始めるときの語。どれ�
 | 相関 ID | — | 1 つの外部要求から起きた監査イベントと監査記録をまとめる ID。HTTP の TraceId を使う | `correlation_id`、`CorrelationId` | 冪等キー（`X-Idempotency-Key`）とは別。本人の確認には使わない |
 | Read Model | — | UI と `GET /v1/executions*` が返す内容 | 実行の状態は `executions`（実行の記録）、グラフは `execution_graph_snapshots`（投影） | 実行を進める判断にはグラフを使わない |
 | 実行の記録 | — | 実行を進める・再開する・終わらせる判断の根拠になる永続の記録。1 つのトランザクションで書く | `executions` の状態、`execution_waits`、`execution_runtime_checkpoints`、`execution_work_items`、`execution_branches` | 投影とは別。監査イベントとも別 |
-| 投影 | — | 実行の記録や Engine の状態から作る、表示用の写し。遅れることがあり、失っても作り直せる | `execution_graph_snapshots` | 実行の判断に使わない |
+| 投影 | — | 保存済みの Checkpoint から作る、表示用の写し。遅れることがあり、失っても作り直せる | `execution_graph_snapshots` | 実行の判断に使わない |
 | 保存の連番（`checkpointSeq`） | — | Engine が、ステップで Checkpoint の中身を作るたびに 1 増やす、実行ごとの番号。Host は保存するときに列へ写し、グラフがどの保存まで反映したかと比べる | Checkpoint の `checkpointSeq`、`execution_runtime_checkpoints.checkpoint_seq`、`execution_graph_snapshots.projected_seq` | 所有の世代（`owner_generation`。所有を獲得するたびに増える）とは別 |
-| 追いつき（投影の） | — | グラフが保存済みの Checkpoint より遅れている実行を 30 秒ごとに見つけて、投影し直すこと | `ExecutionProjectionCatchUpHostedService`、ログ `70411`・`70412` | 所有の回復（lease の切れた実行を別の Worker が引き継ぐこと）とは別。実行は進めない |
+| 追いつき（投影の） | — | グラフが保存済みの Checkpoint より遅れている実行（Worker が動かしているものを含む）を 30 秒ごとに見つけて、投影し直すこと | `ExecutionProjectionCatchUpHostedService`、ログ `70411`・`70412` | 所有の回復（lease の切れた実行を別の Worker が引き継ぐこと）とは別。実行は進めない |
 | work item | — | 実行の開始・再開・キャンセルを Worker へ配送する永続のキューの 1 件。lease つきで取り、終わると Complete する | `execution_work_items`、kind は `Start` / `Resume` / `Cancel`（`ExecutionWorkItemKinds`）、`IExecutionWorkQueue` | Command そのものではない（受け付けた Command を非同期に運ぶ入れ物）。監査イベントとも別 |
 | 所有 | — | Worker が実行を動かしている間、その実行を排他に持つこと。lease を heartbeat で延長し、世代（`owner_generation`）の一致で書き込みを守る。lease が切れると recovery で別の Worker が引き継ぐ | `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation`、`BeginOwnedSessionAsync` | work item の lease とは別。ドレインの上限時間を過ぎた Worker は、自分から所有を手放す |
 | Worker | — | work item を取り、Engine で実行を動かすプロセスの役割。専用のプロセスのほか、既定の構成では Service API の中でも動く | `ExecutionWorkItemWorkerHostedService`、`Statevia.Service.Runtime.Worker`、設定は `Statevia:Runtime:Worker:*` | Scheduler（期限や時刻を見て work item を積む役割）と Action Host（Action の処理を動かすプロセス）とは別 |

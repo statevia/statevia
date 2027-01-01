@@ -26,7 +26,7 @@ export type ExecutionDTO = {
   waiting: boolean;
   /**
    * グラフが実行の記録に追いついているか。単体の取得だけが値を持ち、一覧では null。
-   * @remarks 終端の実行で true なら、この応答の後に読むグラフは最終のもの。Worker が動かしている間は、グラフが新しくても false。
+   * @remarks 終端の実行で true なら、この応答の後に読むグラフは最終のもの。終端でない実行では、保存済みの最後のステップまでグラフに出ていれば true。
    */
   graphUpToDate?: boolean | null;
 };

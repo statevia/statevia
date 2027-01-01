@@ -103,7 +103,7 @@ public sealed class StateActionExecutorAdapterTests
         var executionId = Guid.NewGuid();
         var ownership = new ExecutionOwnershipTracker();
         if (owned)
-            ownership.Set(executionId, "worker-1", ownerGeneration: 7, checkpointSeq: 1);
+            ownership.Set(executionId, "worker-1", ownerGeneration: 7);
         var executor = new StubActionExecutor(new ActionExecutionResult { Success = true });
         var sut = new StateActionExecutorAdapter(
             "test.action",

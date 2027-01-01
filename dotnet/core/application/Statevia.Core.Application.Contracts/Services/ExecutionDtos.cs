@@ -121,7 +121,7 @@ public class ExecutionResponse
     /// <summary>グラフが、実行の記録に追いついているか。単体の取得（<c>GET /v1/executions/{id}</c>）だけが値を入れる。</summary>
     /// <remarks>
     /// 終端の実行で <see langword="true"/> なら、この応答の後に読むグラフは最終のもの。<see langword="false"/> なら、グラフはあとで変わる。
-    /// Worker が動かしている間は、グラフが新しくても <see langword="false"/>。一覧と開始の 201 では <see langword="null"/>。
+    /// 終端でない実行では、保存済みの最後のステップまでグラフに出ていれば、Worker が動かしている間も <see langword="true"/>。一覧と開始の 201 では <see langword="null"/>。
     /// 終端の実行では、合成して返す分岐の子孫のグラフも追いついてから <see langword="true"/> になる。
     /// </remarks>
     [JsonPropertyName("graphUpToDate")]

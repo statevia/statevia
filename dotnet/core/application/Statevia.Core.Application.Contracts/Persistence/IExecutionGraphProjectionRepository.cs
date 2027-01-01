@@ -8,50 +8,29 @@ namespace Statevia.Core.Application.Contracts.Persistence;
 /// </remarks>
 public interface IExecutionGraphProjectionRepository
 {
-    /// <summary>動いている Engine から作った、途中のグラフを書く。実行の状態・待機・Checkpoint は変えない。</summary>
+    /// <summary>Checkpoint から作ったグラフを書き、反映済みの連番を進める。</summary>
     /// <remarks>
-    /// 実行の行をロックしてから判定するので、実行の記録を書く経路と直列になる。終端の実行には書かない。
-    /// 新しい世代のグラフがあるか、<paramref name="source"/> の連番より新しい保存が反映済みなら書かない。
-    /// </remarks>
-    /// <param name="uow">参加中のユニットオブワーク。</param>
-    /// <param name="executionId">実行 ID。</param>
-    /// <param name="graphJson">Engine から作った実行グラフ JSON。</param>
-    /// <param name="source">グラフを作った所有のセッション。所有を持たない経路は null で、所有を持つ Worker が書いたグラフがまだ無いときだけ書く。</param>
-    /// <param name="ct">キャンセル。</param>
-    /// <returns>書いたか、書かなかった理由。</returns>
-    Task<ExecutionGraphWriteResult> TryWriteGraphFromEngineAsync(
-        ICoreUnitOfWork uow,
-        Guid executionId,
-        string graphJson,
-        ExecutionGraphSource? source,
-        CancellationToken ct);
-
-    /// <summary>Checkpoint から作ったグラフを書き、反映済みの連番と世代を進める。</summary>
-    /// <remarks>
-    /// 実行の行をロックしてから判定するので、状態とグラフを一緒に書く経路と直列になる。
-    /// 終端の実行では、読んだ Checkpoint が持ち主の無いまま残っていれば必ず書く。残っているのは終端の記録が保存した最後の断面で、書いたら消すため、
-    /// 世代と連番の大小は見ない（Checkpoint の行が作り直されて小さくなっていても、最後のグラフを落とさない）。
-    /// 終端でなければ、新しい世代のグラフがあるとき、同じかより新しい保存が反映済みのときも書かない。
+    /// 実行をロックしてから判定するので、状態とグラフを一緒に書く経路と直列になる。
+    /// 同じかより新しい保存が反映済みなら書かない。所有の世代は見ない（保存の連番は、所有が替わっても増えるだけのため）。
+    /// 終端の実行では、読んだ Checkpoint がそのまま残っていることも確かめる。Checkpoint を消して失敗の理由を付けたグラフを書く終端があり、
+    /// その前に読んだ Checkpoint のグラフで上書きしないため。
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">実行 ID。</param>
     /// <param name="graphJson">Checkpoint から作った実行グラフ JSON。</param>
-    /// <param name="source">読んだ Checkpoint の世代と保存の連番。</param>
+    /// <param name="checkpointSeq">読んだ Checkpoint の保存の連番。</param>
     /// <param name="ct">キャンセル。</param>
     /// <returns>書いたら <see langword="true"/>。</returns>
     Task<bool> TryWriteGraphFromCheckpointAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
         string graphJson,
-        ExecutionGraphSource source,
+        long checkpointSeq,
         CancellationToken ct);
 
     /// <summary>グラフが保存済みの Checkpoint より遅れている実行を、Checkpoint の更新が古い順に返す。</summary>
     /// <remarks>
-    /// <para>持ち主の Worker がいない実行だけを返す。終端の実行も含む（終端の記録の後、グラフを書く前に止まったもの）。lease が切れた実行は、所有の回復が持ち主を外してから対象になる。
-    /// Worker が動かしている実行のグラフは Engine から作るので、保存済みの Checkpoint のほうが古い。</para>
-    /// <para>終端でない実行では、グラフの世代が Checkpoint より新しいものも返さない。<see cref="TryWriteGraphFromCheckpointAsync"/> が必ず退けるので、
-    /// 返すと毎回の件数の枠をふさぎ続ける。</para>
+    /// <para>Worker が動かしている実行も返す。終端で持ち主のいない実行は、グラフが追いついていても返す（役目を終えた Checkpoint を消すため）。</para>
     /// <para>全テナントが対象で、テナントのクエリフィルタを外す。返すのは実行 ID だけ。</para>
     /// </remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>

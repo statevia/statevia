@@ -3,9 +3,11 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Architecture |
-| Version | 1.6 |
-| 更新日 | 2026-12-31 |
+| Version | 1.7 |
+| 更新日 | 2027-01-01 |
 | 関連 | [overview.md](overview.md), [data-integration.md](../specifications/data-integration.md) |
+
+**Version 1.7（2027-01-01）**: 投影は Engine を読まず、保存済みの Checkpoint だけから作ることを書いた。
 
 **Version 1.6（2026-12-31）**: 組み込み Action を実行モードの下限の対象外にしたことを反映した（§5.2）。
 
@@ -126,7 +128,7 @@ flowchart LR
 - `Service API` は HTTP アダプタと Composition Root である。Execution のユースケースとトランザクション境界は `dotnet/core/application` が担い、Engine 結果を永続化モデルへ写像する。
 - HTTP / Worker 入口は `IExecutionService` Facade のみ。Repository / Auth / Engine は Facade が直接持たない。
 - 定期実行の HTTP と Dispatcher（Runtime の HostedService）はスケジュール用サービスへ入る。実行の開始はそこから Facade の Start。work item の kind は Start のまま。Dispatcher は Engine を呼ばない。
-- 投影更新の窓口は `ExecutionProjectionOrchestrator` である。グラフだけを書き、Engine と実行の記録は変えない。
+- 投影更新の窓口は `ExecutionProjectionOrchestrator` である。保存済みの Checkpoint からグラフだけを書き、Engine は読まず、実行の記録も変えない。
 - UI の正本は `GET /v1/executions*` が返す Read Model（`executions` / `execution_graph_snapshots`）である。
 - 実行の状態・待機・Checkpoint は、実行を進める判断の根拠になる記録で、`ExecutionProgressRecorder` と `ExecutionTerminalRecorder` が 1 つのトランザクションで書く。グラフの投影とは分ける。
 - `event_store` は外部可視イベント履歴、`command_dedup` / `event_delivery_dedup` は冪等制御の責務を持つ。
@@ -134,7 +136,7 @@ flowchart LR
 ## 3. 現状と目標の切り分け
 
 - **現状（実装済み）**: 永続化テーブル更新は Application（Service API プロセス内）からのみ実行される。`UI` や `Core-Engine` が DB に直接書き込む経路は持たない。`IExecutionProjectionUpdateQueue` は実装済みで、`ExecutionProjectionOrchestrator` が窓口になる。
-- **目標（未導入）**: Engine の状態変化を API 側へ観測コールバックする経路。現状は Application が Engine スナップショットを読んで投影する。
+- **目標（未導入）**: Engine の状態変化を API 側へ観測コールバックする経路。現状は、Engine が 1 ステップごとに渡す Checkpoint を Application が保存し、保存した Checkpoint から投影する。
 - **図の凡例**: 破線は「目標/導入予定」の経路、実線は「現状の責務境界で成立している経路」を示す。
 
 ## 4. 参照元ドキュメント

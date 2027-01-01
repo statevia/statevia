@@ -4,7 +4,7 @@ using Statevia.Core.Engine.Abstractions;
 namespace Statevia.Core.Application.Services;
 
 /// <summary>
-/// プロセス内の実行セッション所有（Worker ID + fencing 世代 + 獲得した時点の保存の連番）を保持する。
+/// プロセス内の実行セッション所有（Worker ID + fencing 世代）を保持する。
 /// </summary>
 /// <remarks>
 /// Worker が claim 後に登録し、ステップ checkpoint / heartbeat が世代一致更新に使う。
@@ -21,15 +21,13 @@ public sealed class ExecutionOwnershipTracker
     /// <param name="executionId">Execution ID。登録済みなら上書きする。</param>
     /// <param name="workerId">所有する Worker の ID。</param>
     /// <param name="ownerGeneration">所有の世代。fencing に使う。</param>
-    /// <param name="checkpointSeq">所有を獲得した時点の保存の連番。Engine から作ったグラフの新旧の判定に使う。</param>
     /// <param name="tenant">実行のテナントの文脈。省略すると、ステップごとの保存がテナントを引き直す。</param>
     public void Set(
         Guid executionId,
         string workerId,
         long ownerGeneration,
-        long checkpointSeq,
         TenantContextState? tenant = null) =>
-        _sessions[executionId] = new OwnedSession(workerId, ownerGeneration, checkpointSeq)
+        _sessions[executionId] = new OwnedSession(workerId, ownerGeneration)
         {
             Tenant = tenant,
             RestoredCompletedNodeCount = _leftoverEngines.TryGetValue(executionId, out var leftover)
@@ -113,18 +111,6 @@ public sealed class ExecutionOwnershipTracker
     public long? GetGenerationOrNull(Guid executionId) =>
         TryGet(executionId, out _, out var ownerGeneration) ? ownerGeneration : null;
 
-    /// <summary>このプロセスが所有を持てば、これから Engine から作るグラフの出どころを返す。持たなければ null。</summary>
-    /// <remarks>
-    /// Engine からグラフを作る前に控える。作った後に控えると、その間に待機の保存で所有を手放していて、古いグラフを条件なしで書いてしまう。
-    /// 連番は獲得した時点の値のままでよい。所有を持つ間は、Checkpoint からの投影（反映済みの連番を進める）が動かないため。
-    /// </remarks>
-    /// <param name="executionId">Execution ID。</param>
-    /// <returns>グラフの出どころ。登録が無ければ <see langword="null"/>。</returns>
-    public ExecutionGraphSource? GetGraphSourceOrNull(Guid executionId) =>
-        _sessions.TryGetValue(executionId, out var session)
-            ? new ExecutionGraphSource(session.OwnerGeneration, session.CheckpointSeq)
-            : null;
-
     /// <summary>所有登録を削除する。</summary>
     /// <param name="executionId">Execution ID。登録が無ければ何もしない。</param>
     public void Clear(Guid executionId) => _sessions.TryRemove(executionId, out _);
@@ -137,12 +123,12 @@ public sealed class ExecutionOwnershipTracker
     /// 気付かずに続けると、終端を記録できないまま実行が止まる。例外にすれば、保存済みの Checkpoint から取り直せる。
     /// </remarks>
     /// <param name="executionId">実行 ID。</param>
-    /// <param name="source">処理の入口で控えた値。所有を持たずに始めた経路は null で、何も確かめない。</param>
+    /// <param name="ownerGeneration">処理の入口で控えた所有の世代。所有を持たずに始めた経路は null で、何も確かめない。</param>
     /// <exception cref="ExecutionOwnershipLostException">所有を手放していたか、別の世代になっていたとき。</exception>
-    public void EnsureSessionStillOwned(Guid executionId, ExecutionGraphSource? source)
+    public void EnsureSessionStillOwned(Guid executionId, long? ownerGeneration)
     {
-        if (source is not null && GetGenerationOrNull(executionId) != source.OwnerGeneration)
-            throw ExecutionOwnershipLostException.ForGeneration(executionId, source.OwnerGeneration);
+        if (ownerGeneration is { } expected && GetGenerationOrNull(executionId) != expected)
+            throw ExecutionOwnershipLostException.ForGeneration(executionId, expected);
     }
 
     /// <summary>控えた世代の所有だけを消す。</summary>
@@ -220,12 +206,6 @@ public sealed class ExecutionOwnershipTracker
             _leftoverEngines.TryRemove(executionId, out _);
     }
 
-    /// <summary>所有を手放した後に残った Engine か。</summary>
-    /// <param name="executionId">Execution ID。</param>
-    /// <returns>所有の登録が無く、残った Engine の控えがあれば <see langword="true"/>。</returns>
-    public bool IsLeftoverEngine(Guid executionId) =>
-        !_sessions.ContainsKey(executionId) && _leftoverEngines.ContainsKey(executionId);
-
     /// <summary>載っている Engine を動かした所有の世代。所有を手放した後に残った Engine なら、手放した世代。</summary>
     /// <remarks>Engine の断面を取る前に控え、Checkpoint を保存するときの条件にする。ほかの所有が入った後に、古い断面を書かないため。</remarks>
     /// <param name="executionId">Execution ID。</param>
@@ -294,7 +274,7 @@ public sealed class ExecutionOwnershipTracker
         return false;
     }
 
-    private sealed record OwnedSession(string WorkerId, long OwnerGeneration, long CheckpointSeq, string? JoiningForkNodeId = null, bool StepSaveFailed = false)
+    private sealed record OwnedSession(string WorkerId, long OwnerGeneration, string? JoiningForkNodeId = null, bool StepSaveFailed = false)
     {
         /// <summary>実行のテナントの文脈。</summary>
         public TenantContextState? Tenant { get; init; }

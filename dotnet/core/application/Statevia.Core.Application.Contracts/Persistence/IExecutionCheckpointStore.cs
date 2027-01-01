@@ -80,6 +80,7 @@ public interface IExecutionCheckpointStore
         CancellationToken ct);
 
     /// <summary>世代一致時のみ lease を延長する。</summary>
+    /// <remarks>更新日時は変えない。変えると、動いている実行の投影の遅れを、追いつきが書いたばかりとみなして拾えない。</remarks>
     /// <returns>更新できたとき true。</returns>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
@@ -147,16 +148,16 @@ public interface IExecutionCheckpointStore
         long ownerGeneration,
         CancellationToken ct);
 
-    /// <summary>終端の実行の、グラフを書き終えた Checkpoint の行を消す。</summary>
-    /// <remarks>投影がグラフを書いたのと同じトランザクションで呼ぶ。終端でない、持ち主がいる、または読んだ後に保存し直されていれば、消さない。</remarks>
+    /// <summary>終端の実行の、グラフを反映し終えた Checkpoint を消す。</summary>
+    /// <remarks>投影が、この連番までのグラフが反映済みだと確かめたのと同じトランザクションで呼ぶ（前の投影が書いていて、今回は書かなかったときも呼ぶ）。終端でない、持ち主がいる、または読んだ後に保存し直されていれば、消さない。</remarks>
     /// <param name="uow">参加中のユニットオブワーク。</param>
     /// <param name="executionId">Execution ID。</param>
-    /// <param name="projected">グラフにした Checkpoint の世代と保存の連番。</param>
+    /// <param name="projectedSeq">グラフに反映した保存の連番。</param>
     /// <param name="ct">キャンセル トークン。</param>
     /// <returns>消したら <see langword="true"/>。</returns>
     Task<bool> TryDeleteProjectedTerminalAsync(
         ICoreUnitOfWork uow,
         Guid executionId,
-        ExecutionGraphSource projected,
+        long projectedSeq,
         CancellationToken ct);
 }

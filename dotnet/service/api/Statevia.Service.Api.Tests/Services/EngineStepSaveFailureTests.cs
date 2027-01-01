@@ -63,7 +63,7 @@ public sealed class EngineStepSaveFailureTests
         host.OnSave = call =>
         {
             if (call == 2)
-                host.Ownership.Set(ExecutionId, "worker-a", ownerGeneration: 2, checkpointSeq: 0);
+                host.Ownership.Set(ExecutionId, "worker-a", ownerGeneration: 2);
         };
 
         // Act
@@ -231,11 +231,11 @@ public sealed class EngineStepSaveFailureTests
     {
         // Arrange
         var ownership = new ExecutionOwnershipTracker();
-        ownership.Set(ExecutionId, "worker-a", ownerGeneration: 1, checkpointSeq: 0);
+        ownership.Set(ExecutionId, "worker-a", ownerGeneration: 1);
         ownership.MarkStepSaveFailed(ExecutionId);
 
         // Act
-        ownership.Set(ExecutionId, "worker-a", ownerGeneration: 2, checkpointSeq: 0);
+        ownership.Set(ExecutionId, "worker-a", ownerGeneration: 2);
 
         // Assert
         Assert.False(ownership.HasStepSaveFailure(ExecutionId));
@@ -302,7 +302,7 @@ public sealed class EngineStepSaveFailureTests
                 Ownership,
                 Time,
                 NullLogger<EngineHandlerRegistrationService>.Instance);
-            Ownership.Set(ExecutionId, "worker-a", ownerGeneration: 1, checkpointSeq: 0);
+            Ownership.Set(ExecutionId, "worker-a", ownerGeneration: 1);
         }
 
         public ExecutionOwnershipTracker Ownership { get; } = new();

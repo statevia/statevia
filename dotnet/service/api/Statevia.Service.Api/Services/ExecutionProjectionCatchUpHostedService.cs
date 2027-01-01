@@ -4,10 +4,10 @@ namespace Statevia.Service.Api.Services;
 /// グラフが保存済みの Checkpoint より遅れている実行を定期に見つけて、投影キューに積む追いつき。
 /// </summary>
 /// <remarks>
-/// <para>待機の保存の後、投影の前にプロセスが止まった実行や、投影の書き込みに失敗した実行を拾う。投影の再試行の仕組みはこれだけにする。</para>
+/// <para>ステップの保存の後、投影の前にプロセスが止まった実行や、投影の書き込みに失敗した実行を拾う。投影の再試行の仕組みはこれだけにする。</para>
 /// <para>投影キューを持つすべてのプロセス（Service API と Worker）で動く。複数のプロセスが同じ実行を積んでも、
-/// グラフを書く条件（世代と保存の連番）で、書くのは 1 回になる。</para>
-/// <para>対象は、持ち主の Worker がいない実行だけ（<see cref="IExecutionGraphProjectionRepository.ListLaggingExecutionIdsAsync"/>）。</para>
+/// グラフを書く条件（保存の連番）で、書くのは 1 回になる。</para>
+/// <para>Worker が動かしている実行も対象にする（<see cref="IExecutionGraphProjectionRepository.ListLaggingExecutionIdsAsync"/>）。</para>
 /// </remarks>
 /// <param name="scopeFactory">スコープ付きのサービスを解決するためのファクトリ。</param>
 /// <param name="queue">積む先の投影キュー。</param>
@@ -23,7 +23,7 @@ internal sealed class ExecutionProjectionCatchUpHostedService(
     /// <summary>Checkpoint の更新からこの時間がたった実行だけを対象にする。保存の直後に積んだ投影の完了を待つため。</summary>
     private static readonly TimeSpan MinimumLag = TimeSpan.FromSeconds(10);
 
-    /// <summary>1 回に積む件数の上限。投影キューは 1 件ずつ処理するので、途中の進みの投影を長く待たせない。</summary>
+    /// <summary>1 回に積む件数の上限。投影キューは 1 件ずつ処理するので、ほかの実行の投影を長く待たせない。</summary>
     private const int BatchLimit = 100;
 
     /// <inheritdoc />

@@ -560,15 +560,16 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
         Assert.Equal(4, document.CheckpointSeq);
     }
 
-    /// <summary>lease の延長では、保存の連番は変わらない。</summary>
+    /// <summary>lease の延長では、保存の連番も更新日時も変わらない（更新日時が進むと、動いている実行の投影の遅れを追いつきが拾えない）。</summary>
     [Fact]
-    public async Task TryRenewOwnershipLeaseAsync_WhenGenerationMatches_KeepsCheckpointSeq()
+    public async Task TryRenewOwnershipLeaseAsync_WhenGenerationMatches_KeepsCheckpointSeqAndUpdatedAt()
     {
         // Arrange
         using var db = new SqliteTestDatabase();
         var executionId = Guid.NewGuid();
         await SeedCheckpointAsync(
             db, executionId, WorkerId, DateTime.UtcNow.AddMinutes(1), ownerGeneration: 2, checkpointSeq: 4);
+        var updatedAt = (await ReadCheckpointAsync(db, executionId)).UpdatedAt;
         var store = new PostgresExecutionCheckpointStore();
         await using var uow = new CoreUnitOfWork(db.Factory.CreateDbContext());
 
@@ -578,7 +579,7 @@ public sealed class PostgresExecutionCheckpointStoreOwnershipTests
 
         // Assert
         var document = await ReadCheckpointAsync(db, executionId);
-        Assert.Equal(4, document.CheckpointSeq);
+        Assert.Equal((4L, updatedAt), (document.CheckpointSeq, document.UpdatedAt));
     }
 
     /// <summary>終端でない実行の所有の解放では、保存の連番は変わらない。</summary>

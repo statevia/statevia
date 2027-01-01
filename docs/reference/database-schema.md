@@ -3,8 +3,10 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.40 |
-| 更新日 | 2026-12-31 |
+| Version | 1.41 |
+| 更新日 | 2027-01-01 |
+
+**Version 1.41（2027-01-01）**: `execution_graph_snapshots.owner_generation` を消した（マイグレーション `DropGraphSnapshotOwnerGeneration`）。グラフは保存済みの Checkpoint だけから作り、書くかは保存の連番だけで決める。
 
 **Version 1.40（2026-12-31）**: `execution_runtime_checkpoints` に `restore_count` を足し、`checkpoint_seq` を Engine が付けた番号に合わせた（マイグレーション `AlignCheckpointSeqWithEngine`）。`executions.restart_lost` を削除した（マイグレーション `DropExecutionRestartLost`）。
 
@@ -307,8 +309,7 @@ project の **認可 truth**。付与先は同一テナントの Principal。行
 | execution_id | uuid | PK, NOT NULL | 実行 ID |
 | graph_json | text | NOT NULL | ExecutionGraph の JSON |
 | updated_at | timestamptz | NOT NULL | 更新日時 |
-| projected_seq | bigint | NOT NULL, 既定 0 | このグラフに反映済みの保存の連番（`execution_runtime_checkpoints.checkpoint_seq`）。保存済みの Checkpoint からグラフを作ったときだけ進め、小さくはしない |
-| owner_generation | bigint | NOT NULL, 既定 0 | このグラフを書いた持ち主の所有の世代。古い世代の持ち主が新しいグラフを上書きしないために使う。所有を持たない経路の書き込みでは変えない |
+| projected_seq | bigint | NOT NULL, 既定 0 | このグラフに反映済みの保存の連番（`execution_runtime_checkpoints.checkpoint_seq`）。これより新しい保存のグラフだけを書き、小さくはしない |
 
 ### 2.10.2 execution_waits
 
@@ -785,7 +786,6 @@ erDiagram
     text graph_json
     timestamptz updated_at
     bigint projected_seq
-    bigint owner_generation
   }
 ```
 
@@ -1164,6 +1164,7 @@ erDiagram
 | `20261231103104_AddCommandDedupExpiresAtIndex` | `command_dedup.expires_at` に索引を足す（期限切れの記録の削除で使う） |
 | `20261231111645_AlignCheckpointSeqWithEngine` | `execution_runtime_checkpoints.restore_count` を足し、`checkpoint_seq` を Checkpoint の中の番号に合わせる |
 | `20261231121855_DropExecutionRestartLost` | `executions.restart_lost` を削除。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版はこの列を読み書きする） |
+| `20270101024545_DropGraphSnapshotOwnerGeneration` | `execution_graph_snapshots.owner_generation` を削除。Service API と Worker をすべてこの版に入れ替えてから当てる（古い版はこの列を読み書きする） |
 
 適用: `cd dotnet/service/api && dotnet ef database update --project Statevia.Service.Api`
 

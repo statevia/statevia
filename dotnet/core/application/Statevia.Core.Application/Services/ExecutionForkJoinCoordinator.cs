@@ -81,8 +81,8 @@ internal sealed class ExecutionForkJoinCoordinator(
         if (ExecutionProjectionStatuses.IsTerminal(execution.Status))
             return;
 
-        // 載せ直しで所有を手放すことがあるので、グラフの出どころと所有は、Engine を載せる前に控える。
-        var graphSource = projection.GetGraphSourceOrNull(parentExecutionId);
+        // 載せ直しで所有を手放すことがあるので、所有の世代は、Engine を載せる前に控える。
+        var sessionGeneration = ownership.GetGenerationOrNull(parentExecutionId);
         using var gate = await ChildCompletedJoinGate.EnterAsync(parentExecutionId, ct).ConfigureAwait(false);
         var current = await executor.ExecuteReadOnlyAsync(
                 (uow, innerCt) => executions.GetByIdAsync(uow, execution.TenantId, parentExecutionId, innerCt),
@@ -91,7 +91,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         if (current is null || ExecutionProjectionStatuses.IsTerminal(current.Status))
             return;
 
-        await HandleChildCompletedResumeUnderGateAsync(parentExecutionId, current, forkNodeId, graphSource, forkChildCoordinator, ct)
+        await HandleChildCompletedResumeUnderGateAsync(parentExecutionId, current, forkNodeId, sessionGeneration, forkChildCoordinator, ct)
             .ConfigureAwait(false);
     }
 
@@ -102,14 +102,14 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <param name="parentExecutionId">親 execution。</param>
     /// <param name="execution">ゲートに入った後に読み直した親の投影行。</param>
     /// <param name="forkNodeId">Resume payload の nodeId（Fork 到達インスタンス）。</param>
-    /// <param name="graphSource">処理の入口で控えた所有の世代と保存の連番。所有を失っていれば null。</param>
+    /// <param name="sessionGeneration">処理の入口で控えた所有の世代。所有を失っていれば null。</param>
     /// <param name="forkChildCoordinator">Join 評価・展開協調。</param>
     /// <param name="ct">キャンセル。</param>
     private async Task HandleChildCompletedResumeUnderGateAsync(
         Guid parentExecutionId,
         ExecutionRow execution,
         string forkNodeId,
-        ExecutionGraphSource? graphSource,
+        long? sessionGeneration,
         IForkChildExecutionCoordinator forkChildCoordinator,
         CancellationToken ct)
     {
@@ -129,7 +129,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                         forkNodeId,
                         evaluation.FailureStatus ?? ExecutionProjectionStatuses.Failed,
                         execution.TenantId,
-                        graphSource?.OwnerGeneration,
+                        sessionGeneration,
                         ct)
                     .ConfigureAwait(false);
                 return;
@@ -158,7 +158,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                         execution,
                         forkNodeId,
                         evaluation,
-                        graphSource,
+                        sessionGeneration,
                         ct)
                     .ConfigureAwait(false);
                 return;
@@ -327,7 +327,7 @@ internal sealed class ExecutionForkJoinCoordinator(
         ExecutionRow execution,
         string forkNodeId,
         ForkJoinEvaluation evaluation,
-        ExecutionGraphSource? graphSource,
+        long? sessionGeneration,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(evaluation.CandidateInputs);
@@ -344,7 +344,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                 .ToList();
         }
 
-        ownership.EnsureSessionStillOwned(parentExecutionId, graphSource);
+        ownership.EnsureSessionStillOwned(parentExecutionId, sessionGeneration);
         var seqBeforeJoin = engine.ExportCheckpoint(engineId)?.CheckpointSeq
             ?? throw new InvalidOperationException(
                 $"Physical join for execution '{parentExecutionId:D}' cannot start: the engine is not loaded; will retry.");
@@ -368,7 +368,7 @@ internal sealed class ExecutionForkJoinCoordinator(
                     (uow, innerCt) => progressRecorder.RecordFromEngineAsync(
                         uow,
                         parentExecutionId,
-                        graphSource,
+                        sessionGeneration,
                         innerCt),
                     ct)
                 .ConfigureAwait(false);
@@ -384,8 +384,8 @@ internal sealed class ExecutionForkJoinCoordinator(
                     $"Physical join for execution '{parentExecutionId:D}' unloaded before Join advanced; will retry.");
             }
 
-            // グラフは、待機の保存が積む Checkpoint からの投影が追いつかせる。
-            logger.ForkJoinProjectionSkippedAfterUnload(
+            // グラフは、合流のステップの保存の後に積まれた投影が書く。
+            logger.ForkJoinRecordSkippedAfterUnload(
                 parentExecutionId,
                 forkNodeId,
                 evaluation.JoinState,
@@ -402,11 +402,10 @@ internal sealed class ExecutionForkJoinCoordinator(
     /// <remarks>
     /// <para>
     /// <see cref="IExecutionEngine.CompletePhysicalJoin"/> は Join を非同期 Schedule するだけなので、
-    /// 直後は <c>ActiveStates</c> が空のままである。ここで
-    /// <see cref="ExecutionWaitEventService.WaitForEngineQuiescedAfterWaitAsync"/> を使うと Join 前断面を投影してしまう。
+    /// 直後は <c>ActiveStates</c> が空のままである。そこで断面を取ると、Join 前の断面を記録してしまう。
     /// </para>
     /// <para>
-    /// Join 直後に長い Action が続く場合でも、Join ノード完了で抜けて投影する。
+    /// Join 直後に長い Action が続く場合でも、Join ノード完了で抜けて記録する。
     /// durable Wait 登録・Unload・終端も同様に出口とする。
     /// </para>
     /// </remarks>
@@ -442,6 +441,6 @@ internal sealed class ExecutionForkJoinCoordinator(
             await Task.Delay(10, ct).ConfigureAwait(false);
         }
 
-        logger.WaitResumeQuiesceTimedOut(engineExecutionId);
+        logger.PhysicalJoinSettlementTimedOut(engineExecutionId);
     }
 }

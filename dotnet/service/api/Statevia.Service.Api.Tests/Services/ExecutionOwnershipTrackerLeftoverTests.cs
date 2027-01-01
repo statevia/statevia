@@ -22,7 +22,7 @@ public sealed class ExecutionOwnershipTrackerLeftoverTests
 
         // Assert
         Assert.Equal([expired], listed);
-        Assert.True(tracker.IsLeftoverEngine(expired));
+        Assert.Equal(1, tracker.GetEngineGenerationOrNull(expired));
     }
 
     /// <summary>手放す前に別の世代で取り直されていたら、その所有を残し、残った Engine として控えない。</summary>
@@ -32,7 +32,7 @@ public sealed class ExecutionOwnershipTrackerLeftoverTests
         // Arrange
         var tracker = new ExecutionOwnershipTracker();
         var executionId = Guid.NewGuid();
-        tracker.Set(executionId, "worker-1", 2, checkpointSeq: 0);
+        tracker.Set(executionId, "worker-1", 2);
 
         // Act
         tracker.ClearLeavingEngine(executionId, 1, Now);
@@ -49,12 +49,12 @@ public sealed class ExecutionOwnershipTrackerLeftoverTests
         // Arrange
         var tracker = new ExecutionOwnershipTracker();
         var executionId = Guid.NewGuid();
-        tracker.Set(executionId, "worker-1", 1, checkpointSeq: 0);
+        tracker.Set(executionId, "worker-1", 1);
         tracker.SetRestoredProgress(executionId, completedNodeCount: 0);
         tracker.ClearLeavingEngine(executionId, 1, Now);
 
         // Act
-        tracker.Set(executionId, "worker-1", 2, checkpointSeq: 1);
+        tracker.Set(executionId, "worker-1", 2);
 
         // Assert
         Assert.True(tracker.HasProgressedSinceRestore(
@@ -69,12 +69,12 @@ public sealed class ExecutionOwnershipTrackerLeftoverTests
         // Arrange
         var tracker = new ExecutionOwnershipTracker();
         var executionId = Guid.NewGuid();
-        tracker.Set(executionId, "worker-1", 1, checkpointSeq: 0);
+        tracker.Set(executionId, "worker-1", 1);
         tracker.MarkJoining(executionId, "fork-1");
         var whileJoining = tracker.IsJoining(executionId, "fork-1");
 
         // Act
-        tracker.Set(executionId, "worker-1", 2, checkpointSeq: 1);
+        tracker.Set(executionId, "worker-1", 2);
 
         // Assert
         Assert.Equal((true, false), (whileJoining, tracker.IsJoining(executionId, "fork-1")));

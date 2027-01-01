@@ -27,10 +27,4 @@ internal static partial class ExecutionProjectionUpdateQueueLogMessages
         Level = LogLevel.Warning,
         Message = "Skip projection update because execution tenant was not found ExecutionId={executionId}")]
     public static partial void ExecutionTenantNotFound(this ILogger logger, Guid executionId);
-
-    [LoggerMessage(
-        EventId = 70408,
-        Level = LogLevel.Warning,
-        Message = "Projection queue skipped update because the worker lost ownership ExecutionId={executionId}")]
-    public static partial void ProjectionSkippedOwnershipLost(this ILogger logger, Guid executionId);
 }

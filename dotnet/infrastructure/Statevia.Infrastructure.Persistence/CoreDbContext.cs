@@ -391,7 +391,6 @@ internal class CoreDbContext : DbContext, ICoreDatabase
             e.Property(x => x.GraphJson).HasColumnName(Columns.GraphJson);
             e.Property(x => x.UpdatedAt).HasColumnName(Columns.UpdatedAt);
             e.Property(x => x.ProjectedSeq).HasColumnName(Columns.ProjectedSeq);
-            e.Property(x => x.OwnerGeneration).HasColumnName(Columns.OwnerGeneration);
         });
 
         // execution_waits（durable wait のみ。1 Wait = 1 行 + allowed_events jsonb）

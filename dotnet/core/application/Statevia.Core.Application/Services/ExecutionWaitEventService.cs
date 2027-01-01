@@ -29,7 +29,6 @@ namespace Statevia.Core.Application.Services;
 /// <param name="executor">トランザクション実行。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="idempotency">冪等サービス。</param>
-/// <param name="projection">投影オーケストレータ。</param>
 /// <param name="engineSession">Engine Load / hydrate。</param>
 /// <param name="ownership">適用中の再開を控える所有のトラッカー。</param>
 /// <param name="resumeRecorder">再開を適用した記録の確かめ。</param>
@@ -53,7 +52,6 @@ internal sealed class ExecutionWaitEventService(
     ICoreTransactionExecutor executor,
     ILogger<ExecutionWaitEventService> logger,
     ExecutionIdempotencyService idempotency,
-    ExecutionProjectionOrchestrator projection,
     ExecutionEngineSession engineSession,
     ExecutionOwnershipTracker ownership,
     ExecutionResumeRecorder resumeRecorder,
@@ -274,6 +272,8 @@ internal sealed class ExecutionWaitEventService(
     /// <para>取り直した work item が適用済みなら、再開を適用せずに、保存済みの Checkpoint から続きだけを進める。</para>
     /// <para>適用の記録が無く、待機が閉じているなら、別の再開が先に解いたもの（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）。
     /// 監査イベントを足さずに終える。例外にすると再試行され、上限まで Worker の枠をふさぐ。</para>
+    /// <para>適用の後に Engine の進みを待たない。Engine は戻る前にステップを進行中と数えるので、Worker のセッションは保存まで待つ。
+    /// 投影も、ステップの保存の後に積まれる。</para>
     /// </remarks>
     /// <exception cref="ExecutionOwnershipLostException">この Worker が所有を持っていないとき。適用しても保存できないので、適用しない。</exception>
     private async Task ApplyResumeAsync(
@@ -325,11 +325,6 @@ internal sealed class ExecutionWaitEventService(
         // 許可外イベント・非アクティブ Wait などは 422。
         var engineId = executionId.ToString();
         InvokeEngineWaitMutation(() => engine.ResumeWaitNode(engineId, nodeId, eventName));
-
-        // 投影は Engine の今のグラフを写すので、待機の完了と後続が落ち着くのを待ってから積む（途中の像を写さないため）。
-        await WaitForEngineWaitNodeCompletedAsync(engineId, nodeId, ct).ConfigureAwait(false);
-        await WaitForEngineQuiescedAfterWaitAsync(engineId, ct).ConfigureAwait(false);
-        await projection.EnqueueAsync(executionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>Worker 以外（HTTP）からの要求か。HTTP の要求は受け付けだけを行い、適用は Worker に任せる。</summary>
@@ -509,125 +504,6 @@ internal sealed class ExecutionWaitEventService(
                 ct)
             .ConfigureAwait(false);
         return true;
-    }
-
-    /// <summary>
-    /// Resume 適用後、対象 Wait ノードのグラフ完了が反映されるまで短く待つ。
-    /// </summary>
-    /// <remarks>
-    /// Engine 側の完了処理は <c>RunContinuationsAsynchronously</c> のため、
-    /// <see cref="IExecutionEngine.ResumeWaitNode"/> 復帰直後の投影は古い Wait を含み得る。
-    /// </remarks>
-    private async Task WaitForEngineWaitNodeCompletedAsync(
-        string engineExecutionId,
-        string nodeId,
-        CancellationToken ct)
-    {
-        const int maxAttempts = 200;
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (engine.GetSnapshot(engineExecutionId) is null)
-                return;
-
-            var graphJson = engine.ExportExecutionGraph(engineExecutionId);
-            if (!TryGetGraphNodeCompletion(graphJson, nodeId, out var completed))
-            {
-                // ノードが無い（テスト用 stub 等）場合は待たない。
-                return;
-            }
-
-            if (completed)
-                return;
-
-            await Task.Delay(10, ct).ConfigureAwait(false);
-        }
-
-        logger.WaitNodeCompletionTimedOut(nodeId, engineExecutionId);
-    }
-
-    /// <summary>
-    /// Wait 再開後、後続状態の実行が落ち着くまで短く待つ。
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <see cref="WaitForEngineWaitNodeCompletedAsync"/> は Wait の <c>completedAt</c> 時点で戻る。
-    /// 待機の完了と次のノードの作成は同じステップで反映されるので、その直後のグラフは
-    /// 「待機は完了 + 次の Task は実行中」になり得る。
-    /// </para>
-    /// <para>
-    /// この中間像を投影へ写すと、後続が完了しても、次のノードが RUNNING のまま表示に残ることがある。
-    /// </para>
-    /// </remarks>
-    /// <param name="engineExecutionId">Engine に渡した実行 ID（辞書キー）。</param>
-    /// <param name="ct">キャンセル トークン。</param>
-    /// <returns>Execution が Engine に無いか終端になるか、実行中の State が無くなると完了するタスク。10 ミリ秒間隔で最大 200 回待ち、それでも収まらなければ警告ログを出して完了する。</returns>
-    public async Task WaitForEngineQuiescedAfterWaitAsync(
-        string engineExecutionId,
-        CancellationToken ct)
-    {
-        const int maxAttempts = 200;
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var snapshot = engine.GetSnapshot(engineExecutionId);
-            if (snapshot is null)
-                return;
-
-            if (snapshot.IsTerminal)
-                return;
-
-            // 待機の完了と次の State の追加は同じステップで反映されるので、後続の実行中は Count > 0。空なら後続は無いか、完了済み。
-            if (snapshot.ActiveStates.Count == 0)
-                return;
-
-            await Task.Delay(10, ct).ConfigureAwait(false);
-        }
-
-        logger.WaitResumeQuiesceTimedOut(engineExecutionId);
-    }
-
-    /// <summary>グラフ JSON 上の指定 nodeId の完了有無を取得する。</summary>
-    /// <returns>ノードが存在するとき <see langword="true"/>。</returns>
-    /// <param name="graphJson">実行グラフ JSON。</param>
-    /// <param name="nodeId">完了を調べるノードの ID。</param>
-    /// <param name="completed">ノードが完了していれば <see langword="true"/>。ノードが無ければ <see langword="false"/>。</param>
-    internal static bool TryGetGraphNodeCompletion(string graphJson, string nodeId, out bool completed)
-    {
-        completed = false;
-        if (string.IsNullOrWhiteSpace(graphJson) || string.IsNullOrWhiteSpace(nodeId))
-            return false;
-
-        try
-        {
-            using var document = JsonDocument.Parse(graphJson);
-            if (!document.RootElement.TryGetProperty(ExecutionGraphJsonProperties.Nodes, out var nodes)
-                || nodes.ValueKind != JsonValueKind.Array)
-            {
-                return false;
-            }
-
-            foreach (var node in nodes.EnumerateArray())
-            {
-                if (!node.TryGetProperty(ExecutionGraphJsonProperties.NodeId, out var idProp)
-                    || idProp.ValueKind != JsonValueKind.String
-                    || !string.Equals(idProp.GetString(), nodeId, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                completed = node.TryGetProperty(ExecutionGraphJsonProperties.CompletedAt, out var completedAt)
-                    && completedAt.ValueKind is not JsonValueKind.Null
-                    && completedAt.ValueKind is not JsonValueKind.Undefined;
-                return true;
-            }
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-
-        return false;
     }
 
     /// <summary>
