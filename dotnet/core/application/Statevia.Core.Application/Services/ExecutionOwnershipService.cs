@@ -298,18 +298,8 @@ internal sealed class ExecutionOwnershipService(
                 return;
             }
 
-            // 落ち着いた直後に再開や Cancel が入ると、また進み始めているか、終端に着いている。待ちに戻る。
-            if (isSettled && (result is ParkedUnloadResult.Busy || engine.GetSnapshot(engineId) is null or { IsTerminal: true }))
+            if (await CanKeepWaitingAsync(engineId, isSettled, result, ct).ConfigureAwait(false))
                 continue;
-
-            // 無進捗の上限が、ステップの保存（やり直しを含む）の途中に当たった。打ち切ると保存のやり直しも止まり、
-            // 発行済みのままの Checkpoint だけが残るので、保存が終わるのを待ってから確かめ直す。
-            if (!isSettled
-                && result is ParkedUnloadResult.Busy
-                && await WaitForStepSaveAsync(engineId, ct).ConfigureAwait(false))
-            {
-                continue;
-            }
 
             // 保存が終わらないまま打ち切るときは、保存に失敗した実行として扱う。所有を手放して work item を終えると、
             // lease 切れとして見つからず、発行済みのノードを残したまま止まる。
@@ -319,6 +309,27 @@ internal sealed class ExecutionOwnershipService(
             await UnloadStalledEngineAsync(executionId, idleWatch.ElapsedMilliseconds, ct).ConfigureAwait(false);
             return;
         }
+    }
+
+    /// <summary>降ろせなかった実行が、まだ進むか。進むなら、打ち切らずに待ちへ戻る。</summary>
+    /// <param name="engineExecutionId">Engine に渡した実行 ID。</param>
+    /// <param name="isSettled">落ち着いたので待ちを終えたか。無進捗の上限を過ぎて終えたなら <see langword="false"/>。</param>
+    /// <param name="result">降ろそうとした結果。</param>
+    /// <param name="ct">キャンセル。</param>
+    /// <returns>待ちに戻ってよければ <see langword="true"/>。</returns>
+    private async Task<bool> CanKeepWaitingAsync(
+        string engineExecutionId,
+        bool isSettled,
+        ParkedUnloadResult result,
+        CancellationToken ct)
+    {
+        // 落ち着いた直後に再開や Cancel が入ると、また進み始めているか、終端に着いている。
+        if (isSettled)
+            return result is ParkedUnloadResult.Busy || engine.GetSnapshot(engineExecutionId) is null or { IsTerminal: true };
+
+        // 無進捗の上限が、ステップの保存（やり直しを含む）の途中に当たった。打ち切ると保存のやり直しも止まり、
+        // 発行済みのままの Checkpoint だけが残るので、保存が終わるのを待ってから確かめ直す。
+        return result is ParkedUnloadResult.Busy && await WaitForStepSaveAsync(engineExecutionId, ct).ConfigureAwait(false);
     }
 
     /// <summary>実行が進まなくなるのを待つ。動いている Action が無いまま無進捗の上限を過ぎたときも戻る。</summary>

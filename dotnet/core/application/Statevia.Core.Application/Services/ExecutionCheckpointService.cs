@@ -254,14 +254,7 @@ internal sealed class ExecutionCheckpointService(
 
         if (result is ExecutionProgressResult.AlreadyTerminal)
         {
-            // Engine も終端なら、終端の Checkpoint の仕上げと Unload を Worker のセッションに任せる。
-            // Engine だけが動いているなら、終わった実行を進めないように降ろす。所有は Worker が処理の終わりに手放す。
-            if (engine.GetSnapshot(engineExecutionId) is not { IsTerminal: true })
-            {
-                engine.AbortAndUnload(engineExecutionId);
-                logger.UnloadAfterWaitAlreadyTerminal(executionId, nodeId);
-            }
-
+            UnloadUnlessEngineTerminal(engineExecutionId, executionId, nodeId);
             return;
         }
 
@@ -291,6 +284,19 @@ internal sealed class ExecutionCheckpointService(
 
         // 保存した Checkpoint のグラフを反映する。
         await projection.EnqueueAfterSaveAsync(executionId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>記録が終端なのに Engine だけが動いていれば、終わった実行を進めないように降ろす。</summary>
+    /// <remarks>
+    /// Engine も終端なら、終端の Checkpoint の仕上げと Unload を Worker のセッションに任せる。所有は Worker が処理の終わりに手放す。
+    /// </remarks>
+    private void UnloadUnlessEngineTerminal(string engineExecutionId, Guid executionId, string nodeId)
+    {
+        if (engine.GetSnapshot(engineExecutionId) is { IsTerminal: true })
+            return;
+
+        engine.AbortAndUnload(engineExecutionId);
+        logger.UnloadAfterWaitAlreadyTerminal(executionId, nodeId);
     }
 
     /// <summary>
