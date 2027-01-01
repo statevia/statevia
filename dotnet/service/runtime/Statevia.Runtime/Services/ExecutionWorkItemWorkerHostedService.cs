@@ -408,7 +408,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         try
         {
             return JsonSerializer.Deserialize<ExecutionResumeWorkItemPayload>(item.Payload, ExecutionWorkItemPayloadJson.Options) is
-                { Mode: ExecutionResumeWorkItemModes.Event, NodeId: { Length: > 0 }, EventName: { Length: > 0 } } payload
+            { Mode: ExecutionResumeWorkItemModes.Event, NodeId: { Length: > 0 }, EventName: { Length: > 0 } } payload
                 && !string.Equals(payload.EventName, ExecutionWaitEventNames.ChildCompleted, StringComparison.Ordinal)
                     ? payload
                     : null;
