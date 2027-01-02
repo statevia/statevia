@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Statevia.Core.Application.Contracts.Auditing;
@@ -1189,46 +1190,168 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal([NodeFailureCodes.ExecutionRestoreFailed], executions.EndedFailureCodes);
     }
 
-    /// <summary>非 Active テナントの work item は Complete してスキップする。</summary>
-    [Fact]
-    public async Task ExecuteAsync_WhenTenantSuspended_CompletesWithoutSession()
+    /// <summary>適用せずに片付ける work item の種類。Cancel は含まない。</summary>
+    public static TheoryData<string> LifecycleWorkItems => ["start", "resume", "child-completed", "delay-completed", "recovery"];
+
+    /// <summary>一時停止中のテナントの開始と再開は、適用も Complete もせず、試行に数えずに約 1 分後へ戻し、ログを残す。</summary>
+    [Theory]
+    [MemberData(nameof(LifecycleWorkItems))]
+    public async Task ExecuteAsync_WhenTenantSuspended_HoldsLifecycleItem(string kind)
     {
         // Arrange
-        var executionId = Guid.Parse("97979797-9797-9797-9797-979797979797");
-        var workItemId = Guid.Parse("98989898-9898-9898-9898-989898989898");
-        var item = new ExecutionWorkItemRow
-        {
-            WorkItemId = workItemId,
-            ExecutionId = executionId,
-            Kind = ExecutionWorkItemKinds.Cancel,
-            Payload = "{}",
-            AvailableAt = DateTime.UtcNow,
-            Attempts = 0,
-            CreatedAt = DateTime.UtcNow
-        };
+        var item = NewLifecycleItem(kind);
         var queue = new FakeWorkerQueue { ItemsToClaim = [item] };
+        var logger = new EventIdLogger();
+
+        // Act
+        var executions = await RunUntilSettledAsync(queue, TenantLifecycle.Suspended, logger);
+
+        // Assert
+        Assert.Equal(0, queue.CompleteCallCount);
+        Assert.Equal(1, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, item.Attempts);
+        Assert.InRange(queue.LastReleaseDelay, TimeSpan.FromSeconds(50), TimeSpan.FromSeconds(60));
+        Assert.Equal(0, executions.BeginOwnedSessionCalls);
+        Assert.Equal(LogLevel.Information, Assert.Single(logger.Entries, entry => entry.Id == 70025).Level);
+    }
+
+    /// <summary>停止を解除すると、保留していた再開が、取り直したときに適用される。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenTenantReactivated_AppliesHeldResume()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewEventResumeItem()], RequeueOnReleaseWithoutCountingAttempt = true };
+        var executions = new RecordingExecutionService();
+        var platform = new StubPlatformDataAccess { TenantToReturn = TenantIn(TenantLifecycle.Suspended) };
+        await using var provider = BuildProvider(queue, executions, platform);
+        using var sut = CreateSut(provider);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ReleaseWithoutCountingAttemptCallCount > 0, TimeSpan.FromSeconds(5));
+        var completedWhileSuspended = queue.CompleteCallCount;
+
+        // Act
+        platform.TenantToReturn = TenantIn(TenantLifecycle.Active);
+        await WaitUntilAsync(() => queue.CompleteCallCount > 0, TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, completedWhileSuspended);
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(1, executions.BeginOwnedSessionCalls);
+    }
+
+    /// <summary>アーカイブ済みのテナントの開始と再開は、適用せずに Complete し、Warning のログを残す。</summary>
+    [Theory]
+    [MemberData(nameof(LifecycleWorkItems))]
+    public async Task ExecuteAsync_WhenTenantArchived_CompletesLifecycleItemWithWarning(string kind)
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewLifecycleItem(kind)] };
+        var logger = new EventIdLogger();
+
+        // Act
+        var executions = await RunUntilSettledAsync(queue, TenantLifecycle.Archived, logger);
+
+        // Assert
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(0, queue.ReleaseWithoutCountingAttemptCallCount);
+        Assert.Equal(0, executions.BeginOwnedSessionCalls);
+        Assert.Equal(LogLevel.Warning, Assert.Single(logger.Entries, entry => entry.Id == 70026).Level);
+    }
+
+    /// <summary>Cancel は実行を止める操作なので、一時停止中でもアーカイブ済みでも適用する。</summary>
+    [Theory]
+    [InlineData(TenantLifecycle.Suspended)]
+    [InlineData(TenantLifecycle.Archived)]
+    public async Task ExecuteAsync_WhenTenantNotActive_AppliesCancel(TenantLifecycle lifecycle)
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewCancelItem(Guid.NewGuid())] };
+
+        // Act
+        var executions = await RunUntilSettledAsync(queue, lifecycle, new EventIdLogger());
+
+        // Assert
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(1, executions.BeginOwnedSessionCalls);
+        Assert.Equal(1, executions.CancelCalls);
+    }
+
+    /// <summary>実行かテナントが見つからない work item は、適用せずに Complete し、Warning のログを残す。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenTenantMissing_LogsWarning()
+    {
+        // Arrange
+        var queue = new FakeWorkerQueue { ItemsToClaim = [NewEventResumeItem()] };
+        var logger = new EventIdLogger();
+
+        // Act
+        await RunUntilSettledAsync(queue, lifecycle: null, logger);
+
+        // Assert
+        Assert.Equal(1, queue.CompleteCallCount);
+        Assert.Equal(LogLevel.Warning, Assert.Single(logger.Entries, entry => entry.Id == 70027).Level);
+    }
+
+    /// <summary>指定した状態のテナントで Worker を動かし、work item が戻されるか Complete されるまで待って止める。</summary>
+    private static async Task<RecordingExecutionService> RunUntilSettledAsync(
+        FakeWorkerQueue queue,
+        TenantLifecycle? lifecycle,
+        EventIdLogger logger)
+    {
         var executions = new RecordingExecutionService();
         await using var provider = BuildProvider(
             queue,
             executions,
-            new StubPlatformDataAccess
-            {
-                TenantToReturn = new ExecutionTenantLookup(
-                    TestTenantIds.T1TenantId,
-                    "t1",
-                    TenantLifecycle.Suspended)
-            });
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        var sut = CreateSut(provider);
-
-        // Act
-        await sut.StartAsync(cts.Token);
-        await WaitUntilAsync(() => queue.CompleteCallCount > 0, TimeSpan.FromSeconds(1.5));
+            new StubPlatformDataAccess { TenantToReturn = lifecycle is { } value ? TenantIn(value) : null });
+        using var sut = CreateSut(provider, logger: logger);
+        await sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(
+            () => queue.CompleteCallCount > 0 || queue.ReleaseWithoutCountingAttemptCallCount > 0,
+            TimeSpan.FromSeconds(5));
         await sut.StopAsync(CancellationToken.None);
+        return executions;
+    }
 
-        // Assert
-        Assert.Equal(1, queue.CompleteCallCount);
-        Assert.Equal(0, executions.BeginOwnedSessionCalls);
+    private static ExecutionTenantLookup TenantIn(TenantLifecycle lifecycle) =>
+        new(TestTenantIds.T1TenantId, "t1", lifecycle);
+
+    /// <summary><see cref="LifecycleWorkItems"/> の種類に応じた work item を作る。</summary>
+    private static ExecutionWorkItemRow NewLifecycleItem(string kind) =>
+        kind switch
+        {
+            "start" => NewStartItem(),
+            "resume" => NewEventResumeItem(),
+            "child-completed" => NewEventResumeItem(eventName: ExecutionWaitEventNames.ChildCompleted),
+            "delay-completed" => NewEventResumeItem(eventName: ExecutionWaitEventNames.DelayCompleted),
+            "recovery" => NewRecoveryItem(),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "未知の種類です。")
+        };
+
+    /// <summary>所有の期限切れを引き継ぐ Resume（<c>mode=recovery</c>）の work item を作る。</summary>
+    private static ExecutionWorkItemRow NewRecoveryItem()
+    {
+        var item = NewEventResumeItem();
+        item.Payload = """{"mode":"recovery"}""";
+        return item;
+    }
+
+    /// <summary>出たログの番号とレベルを控えるロガー。</summary>
+    private sealed class EventIdLogger : ILogger<ExecutionWorkItemWorkerHostedService>
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<(int Id, LogLevel Level)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Enqueue((eventId.Id, logLevel));
     }
 
     /// <summary>不正な Resume payload は Release する。</summary>
@@ -2411,6 +2534,24 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         Assert.Equal(0, run.Executions.CancelCalls);
     }
 
+    /// <summary>一時停止中のテナントでも、動いている実行への Cancel は適用する。</summary>
+    [Fact]
+    public async Task ExecuteAsync_WhenLoadedCancelTenantSuspended_AppliesCancel()
+    {
+        // Arrange
+        await using var run = await RunningStart.BeginAsync(new FakeLoadedExecutionResumer());
+        run.Platform.TenantToReturn = TenantIn(TenantLifecycle.Suspended);
+
+        // Act
+        run.Queue.ItemsToClaim = [run.Start, NewCancelItem(run.Start.ExecutionId)];
+        await WaitUntilAsync(() => run.Queue.CompleteCallCount > 0, TimeSpan.FromSeconds(5));
+        await run.FinishAsync();
+
+        // Assert
+        Assert.InRange(run.Executions.CancelCalls, 1, 2);
+        Assert.Equal(0, run.Queue.ReleaseWithoutCountingAttemptCallCount);
+    }
+
     /// <summary>分岐の子の終わりの通知は、所有のセッションを開いて処理するので、動いている実行へは適用せずに戻す。</summary>
     [Fact]
     public async Task ExecuteAsync_WhenChildCompletedArrivesForRunningExecution_DoesNotApplyToEngine()
@@ -2685,10 +2826,11 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         IServiceProvider provider,
         WorkerRuntimeOptions? worker = null,
         IUnexpectedExceptionReporter? unexpectedExceptions = null,
-        IHostApplicationLifetime? lifetime = null) =>
+        IHostApplicationLifetime? lifetime = null,
+        ILogger<ExecutionWorkItemWorkerHostedService>? logger = null) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<ExecutionWorkItemWorkerHostedService>.Instance,
+            logger ?? NullLogger<ExecutionWorkItemWorkerHostedService>.Instance,
             new FixedIdGenerator(),
             Options.Create(worker ?? new WorkerRuntimeOptions()),
             unexpectedExceptions ?? NullUnexpectedExceptionReporter.Instance,
@@ -2808,6 +2950,9 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
         public int ReleaseCallCount => Volatile.Read(ref _releaseCallCount);
         public int ReleaseWithoutCountingAttemptCallCount => Volatile.Read(ref _releaseWithoutCountingAttemptCallCount);
         public bool RequeueOnReleaseWithoutCountingAttempt { get; set; }
+
+        /// <summary>最後に試行に数えずに戻したとき、取り直せるまでの間隔。</summary>
+        public TimeSpan LastReleaseDelay { get; private set; }
 
         /// <summary>設定すると、試行に数えずに戻す呼び出しがこの例外で失敗する。</summary>
         public Exception? ReleaseWithoutCountingAttemptException { get; set; }
@@ -2940,6 +3085,7 @@ public sealed class ExecutionWorkItemWorkerHostedServiceTests
             CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
+            LastReleaseDelay = availableAt - DateTime.UtcNow;
             Interlocked.Increment(ref _releaseWithoutCountingAttemptCallCount);
             if (ReleaseWithoutCountingAttemptException is { } releaseException)
                 return Task.FromException(releaseException);

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.2.10 |
-| 更新日 | 2026-12-29 |
+| Version | 1.2.11 |
+| 更新日 | 2027-01-02 |
 | 関連 | [decisions/action-module-signing.md](../../decisions/action-module-signing.md), [actions/platform.md](../actions/platform.md) |
 
 ---
@@ -14,6 +14,7 @@
 - **MUST**: Runtime API は Principal 必須（JWT / API キー）+ `X-Tenant-Id`（`tenant_key`）。
 - **MUST**: テナント境界を跨ぐデータアクセスを許可してはならない（QueryFilter + 認可）。
 - **MUST**: 停止・アーカイブテナントへの API は fail-closed（403）。
+- **MUST**: 一時停止の前に受け付けた開始・再開を、停止を理由に捨ててはならない。保留し、解除の後に適用する。
 - **SHOULD**: `tenant_key` は immutable として扱う（alias 施策まで変更しない）。
 
 ---
@@ -62,6 +63,19 @@ Service API のテナント・Principal・認証・認可の境界を定義す�
 | `Suspended` | 403 Forbidden | `TENANT_SUSPENDED` |
 | `Archived` | 403 Forbidden | `TENANT_ARCHIVED` |
 | テナント未解決 | 401 Unauthorized | `TENANT_UNRESOLVED` |
+
+### 受け付け済みの処理（非 Active）
+
+API が受け付けた後にテナントが非 Active になると、Worker は取り出した work item を次のように扱う。
+
+| work item | `Suspended` | `Archived` |
+| --- | --- | --- |
+| `Start` / `Resume`（Delay の期限、分岐の子の終わりの通知、止まった実行の引き継ぎを含む） | 適用せずに保留する。試行の回数に数えず、約 1 分ごとに確かめ直し、`Active` に戻った後に適用する（ログ `70025`） | 適用せずに終える（ログ `70026`、Warning）。実行は終端にならずに残る |
+| `Cancel` | 適用する | 適用する |
+
+- 非 Active になった時点で Worker が動かしている実行は止めない。次の待機か終端まで進む。止めるときは、非 Active にする前に Cancel する（非 Active のテナントの API は 403 になる）。
+- 実行かテナントが見つからない work item は、適用せずに終える（ログ `70027`、Warning）。
+- 定期実行は、非 Active の間は開始しない。その間の回は、解除しても開始しない。
 
 ## CrossTenantExecutionPolicy
 

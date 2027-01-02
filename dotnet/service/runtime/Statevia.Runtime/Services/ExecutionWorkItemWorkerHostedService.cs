@@ -36,6 +36,11 @@ namespace Statevia.Runtime.Services;
 /// 未完了 work item が無いときの Claim は書き込みトランザクションを開かない。
 /// poll 間隔は 1 秒のままにし、Enqueue 後の取りこぼしを増やさない。
 /// </para>
+/// <para>
+/// 一時停止中のテナントの Start / Resume は、適用せずに保留する。停止を解除すると、取り直したときに適用する。
+/// アーカイブ済みのテナントの Start / Resume は、復帰できないので、ログを残して Complete する。
+/// Cancel は実行を止める操作なので、どちらの状態でも適用する。
+/// </para>
 /// <para>続けられない実行（復元できない、進まない復元の繰り返し、試行の上限）は <see cref="IExecutionService.EndUnrecoverableAsync"/> で終える。Checkpoint の形式の版が新しければ、失敗にせず数えずに戻す。</para>
 /// </remarks>
 /// <param name="scopeFactory">スロットごとの DI スコープを作る。</param>
@@ -60,6 +65,10 @@ public sealed class ExecutionWorkItemWorkerHostedService(
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
+
+    // 一時停止中のテナントの work item を取り直すまでの間隔。停止は長く続きうるので、保留の多いテナントがほかのテナントの処理を遅らせないように長めにする。
+    // 停止を解除してから動き出すまでの遅れの目安でもある。
+    private static readonly TimeSpan SuspendedTenantHoldDelay = TimeSpan.FromMinutes(1);
 
     // 載せている実行へ適用できなかった再開を、取り直すまでの間隔。実行が降りてセッションが終わるまでの短い間だけ待てばよい。
     private static readonly TimeSpan LoadedResumeRetryDelay = TimeSpan.FromMilliseconds(200);
@@ -479,8 +488,10 @@ public sealed class ExecutionWorkItemWorkerHostedService(
             abortToken);
 
     /// <summary>別のスロットが動かしている実行への work item を、そのスロットの所有のまま処理する。</summary>
-    /// <remarks>テナントが無いか有効でなければ適用しない。Cancel なら、動いている実行を割り込んで止め、work item を Complete する。
-    /// 再開なら、実行には触れない（一時停止は戻せるので、再開が届いただけで実行を取り消さない）。</remarks>
+    /// <remarks>
+    /// テナントの状態で適用しないとき（<see cref="ResolveApplicableTenantAsync"/>）は、動いている実行には触れない。
+    /// 実行かテナントが見つからない Cancel だけは、動いている実行を割り込んで止める。
+    /// </remarks>
     /// <param name="item">処理する work item。</param>
     /// <param name="apply">テナントの文脈の中で呼ぶ処理。work item を Complete するか戻すところまで行う。</param>
     /// <param name="abortToken">ドレインの上限時間を過ぎたら発火するトークン。</param>
@@ -495,25 +506,11 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         Guid? tenantId = null;
         try
         {
-            var platformData = scopedServices.GetRequiredService<IPlatformDataAccess>();
-            var tenant = await platformData.FindExecutionTenantAsync(item.ExecutionId, abortToken)
-                .ConfigureAwait(false);
-            if (tenant is not null && tenant.Lifecycle != TenantLifecycle.Active && item.Kind is not ExecutionWorkItemKinds.Cancel)
-            {
-                await queue.ReleaseWithoutCountingAttemptAsync(
-                        item.WorkItemId,
-                        _leaseOwner,
-                        DateTime.UtcNow.Add(RetryDelay),
-                        abortToken)
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            if (tenant is null || tenant.Lifecycle != TenantLifecycle.Active)
+            var tenant = await ResolveApplicableTenantAsync(scopedServices, queue, item, abortToken).ConfigureAwait(false);
+            if (tenant is null)
             {
                 if (item.Kind is ExecutionWorkItemKinds.Cancel)
                     _ownedRegistry.TryCancelLocal(item.ExecutionId);
-                await queue.CompleteAsync(item.WorkItemId, _leaseOwner, abortToken).ConfigureAwait(false);
                 return;
             }
 
@@ -563,6 +560,59 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     tenantId,
                     abortToken)
                 .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 実行のテナントを解決し、その状態で work item を適用してよいかを決める。適用しないときは、ここで保留するか Complete する。
+    /// </summary>
+    /// <remarks>
+    /// <para>一時停止は解除できるので、Start / Resume を捨てずに、試行に数えず <see cref="SuspendedTenantHoldDelay"/> の後へ戻す。
+    /// 受け付けた再開・Delay の期限・分岐の子の終わりの通知は積み直されないことがあり、捨てると実行が止まったままになるため。</para>
+    /// <para>アーカイブは解除できないので、Start / Resume は記録を残して Complete する。</para>
+    /// <para>Cancel は実行を止めるだけで、新しい Action を始めない。テナントの状態によらず適用する。</para>
+    /// </remarks>
+    /// <param name="scopedServices">work item ごとの DI スコープ。</param>
+    /// <param name="queue">work item を戻すか Complete するキュー。</param>
+    /// <param name="item">処理する work item。</param>
+    /// <param name="ct">処理の打ち切り。</param>
+    /// <returns>適用してよいときのテナント。適用せずに work item を片付けたときは <see langword="null"/>。</returns>
+    private async Task<ExecutionTenantLookup?> ResolveApplicableTenantAsync(
+        IServiceProvider scopedServices,
+        IExecutionWorkQueue queue,
+        ExecutionWorkItemRow item,
+        CancellationToken ct)
+    {
+        var tenant = await scopedServices.GetRequiredService<IPlatformDataAccess>()
+            .FindExecutionTenantAsync(item.ExecutionId, ct)
+            .ConfigureAwait(false);
+        if (tenant is null)
+        {
+            logger.WorkItemTenantNotFound(item.WorkItemId, item.Kind, item.ExecutionId);
+            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        if (tenant.Lifecycle is TenantLifecycle.Active || item.Kind is ExecutionWorkItemKinds.Cancel)
+            return tenant;
+
+        switch (tenant.Lifecycle)
+        {
+            case TenantLifecycle.Suspended:
+                await queue.ReleaseWithoutCountingAttemptAsync(
+                        item.WorkItemId,
+                        _leaseOwner,
+                        DateTime.UtcNow.Add(SuspendedTenantHoldDelay),
+                        ct)
+                    .ConfigureAwait(false);
+                logger.WorkItemHeldForSuspendedTenant(item.WorkItemId, item.Kind, item.ExecutionId, tenant.TenantId);
+                return null;
+            case TenantLifecycle.Archived:
+                logger.WorkItemDiscardedForArchivedTenant(item.WorkItemId, item.Kind, item.ExecutionId, tenant.TenantId);
+                await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+                return null;
+            default:
+                throw new InvalidOperationException($"Unknown tenant lifecycle '{tenant.Lifecycle}'.");
         }
     }
 
@@ -670,14 +720,10 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         {
             try
             {
-                var platformData = scopedServices.GetRequiredService<IPlatformDataAccess>();
-                var tenant = await platformData.FindExecutionTenantAsync(item.ExecutionId, processCts.Token)
+                var tenant = await ResolveApplicableTenantAsync(scopedServices, queue, item, processCts.Token)
                     .ConfigureAwait(false);
-                if (tenant is null || tenant.Lifecycle != TenantLifecycle.Active)
-                {
-                    await queue.CompleteAsync(item.WorkItemId, _leaseOwner, processCts.Token).ConfigureAwait(false);
+                if (tenant is null)
                     return;
-                }
 
                 tenantId = tenant.TenantId;
                 tenantState = new TenantContextState(
