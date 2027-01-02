@@ -25,6 +25,10 @@ namespace Statevia.Core.Application.Services;
 /// <param name="resumeRecorder">適用中の再開の記録。</param>
 /// <param name="logger">構造化ログ。</param>
 /// <param name="forkChildCoordinator">分岐の子の終端を親へ知らせる調整役（任意）。</param>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Major Code Smell",
+    "S107:Methods should not have too many parameters",
+    Justification = "DI による明示的コンストラクタ注入。")]
 internal sealed class ExecutionTerminalRecorder(
     IExecutionEngine engine,
     IExecutionRepository executions,
