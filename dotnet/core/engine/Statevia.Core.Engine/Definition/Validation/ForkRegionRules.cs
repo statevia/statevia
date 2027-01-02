@@ -25,6 +25,50 @@ internal sealed class ForkRegionSnapshotRule : IValidationRule
     }
 }
 
+/// <summary>1 つの Fork の枝の数が上限（<see cref="DefinitionValidator.MaxForkBranches"/>）を超えている。</summary>
+/// <remarks>
+/// <para>Fork を書いた遷移ごとに数える。条件つき遷移の <c>cases</c> / <c>default</c> に書いた Fork と、入れ子の Fork も、それぞれ別に数える。</para>
+/// <para>ほかの Fork 領域の指摘が件数の上限に達しても省かれないように、フェーズの先頭で調べる。</para>
+/// </remarks>
+internal sealed class ForkRegionBranchLimitRule : IValidationRule
+{
+    /// <inheritdoc />
+    public string RuleId => "ForkRegion.TooManyBranches";
+
+    /// <inheritdoc />
+    public ValidationPhase Phase => ValidationPhase.ForkRegion;
+
+    /// <inheritdoc />
+    public int Weight => 5;
+
+    /// <inheritdoc />
+    public void Validate(
+        WorkflowDefinition definition,
+        DefinitionValidationContext context,
+        ICollection<ValidationIssue> issues)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ForkRegionRuleSupport.AddAll(
+            issues,
+            definition.States.SelectMany(state => (state.Value.On?.Values ?? [])
+                .SelectMany(ForkBranchCounts)
+                .Where(static count => count > DefinitionValidator.MaxForkBranches)
+                .Select(count => new ValidationIssue(
+                    RuleId,
+                    $"Fork '{state.Key}' has {count} branches. The maximum is {DefinitionValidator.MaxForkBranches}.",
+                    state.Key))));
+    }
+
+    /// <summary>遷移と、その <c>cases</c> / <c>default</c> に書かれた Fork の枝の数を、Fork ごとに返す。</summary>
+    private static IEnumerable<int> ForkBranchCounts(TransitionDefinition transition)
+    {
+        IEnumerable<int> own = transition.Fork is { Count: > 0 } branches ? [branches.Count] : [];
+        IEnumerable<int> cases = transition.Cases?.SelectMany(static c => ForkBranchCounts(c.Transition)) ?? [];
+        IEnumerable<int> fallback = transition.Default is { } next ? ForkBranchCounts(next) : [];
+        return own.Concat(cases).Concat(fallback);
+    }
+}
+
 /// <summary>領域外から枝 Body への侵入。</summary>
 internal sealed class ForkRegionIngressRule : IValidationRule
 {

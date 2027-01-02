@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Statevia.Core.Application.Infrastructure;
 using Statevia.Core.Engine.Abstractions;
 using Statevia.Core.Engine.Engine;
@@ -22,6 +23,7 @@ namespace Statevia.Core.Application.Services;
 /// <param name="checkpointStore">終端の Checkpoint の保存と所有の解除。</param>
 /// <param name="terminalWriteGuard">終端を書く前の確かめ。</param>
 /// <param name="resumeRecorder">適用中の再開の記録。</param>
+/// <param name="logger">構造化ログ。</param>
 /// <param name="forkChildCoordinator">分岐の子の終端を親へ知らせる調整役（任意）。</param>
 internal sealed class ExecutionTerminalRecorder(
     IExecutionEngine engine,
@@ -30,6 +32,7 @@ internal sealed class ExecutionTerminalRecorder(
     IExecutionCheckpointStore checkpointStore,
     ExecutionTerminalWriteGuard terminalWriteGuard,
     ExecutionResumeRecorder resumeRecorder,
+    ILogger<ExecutionTerminalRecorder> logger,
     IForkChildExecutionCoordinator? forkChildCoordinator = null)
 {
     /// <summary>
@@ -226,20 +229,21 @@ internal sealed class ExecutionTerminalRecorder(
         ExecutionRuntimeCheckpoint checkpoint,
         CancellationToken ct)
     {
+        var upsert = new ExecutionCheckpointRuntimeUpsert(
+            executionId,
+            ownerGeneration,
+            checkpoint.CheckpointSeq,
+            JsonSerializer.Serialize(checkpoint, JsonSerializerProfiles.CamelCase),
+            checkpoint.SchemaVersion,
+            DateTime.UtcNow);
         var saved = await checkpointStore
-            .TryUpsertRuntimeWithGenerationAsync(
-                uow,
-                new ExecutionCheckpointRuntimeUpsert(
-                    executionId,
-                    ownerGeneration,
-                    checkpoint.CheckpointSeq,
-                    JsonSerializer.Serialize(checkpoint, JsonSerializerProfiles.CamelCase),
-                    checkpoint.SchemaVersion,
-                    DateTime.UtcNow),
-                ct)
+            .TryUpsertRuntimeWithGenerationAsync(uow, upsert, ct)
             .ConfigureAwait(false);
         if (saved is ExecutionCheckpointSaveResult.OwnershipLost)
             throw ExecutionOwnershipLostException.ForGeneration(executionId, ownerGeneration);
+
+        if (saved is ExecutionCheckpointSaveResult.Saved)
+            logger.CheckpointWritten(upsert);
 
         await resumeRecorder.RecordIfClosedAsync(uow, executionId, checkpoint, ct).ConfigureAwait(false);
     }

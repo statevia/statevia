@@ -10,6 +10,13 @@ import type { DefinitionEditorFeatureUiText } from "../i18n/types";
 /** 定義エディタのグラフの文言の型。メッセージのオプションはここから必要な関数だけを取る。 */
 type DefinitionEditorGraphUiText = DefinitionEditorFeatureUiText["definitionEditor"]["graph"];
 
+/**
+ * 1 つの fork が持てる枝の数の上限。
+ *
+ * @remarks Engine の定義の検証（`DefinitionValidator.MaxForkBranches`）と同じ値。変えるときは両方を直す。
+ */
+export const MAX_FORK_BRANCHES = 64;
+
 /** グラフ検証メッセージのオプション。 */
 export type ValidateGraphDocumentMessageOptions = Pick<
   DefinitionEditorGraphUiText,
@@ -33,6 +40,7 @@ export type ValidateGraphDocumentMessageOptions = Pick<
   | "waitSubscribeTopicRequired"
   | "waitSubscribeNextRequired"
   | "forkBranchesRequired"
+  | "forkTooManyBranches"
   | "joinRequiresTransition"
   | "joinModeInvalid"
   | "endCannotHaveTransition"
@@ -364,6 +372,10 @@ const nodeTypeValidators: Record<DefinitionGraphNode["type"], NodeTypeValidator>
     if (!hasBranches || (node.branches?.length ?? 0) < 2) {
       messages.push(options.forkBranchesRequired(nodeName));
     }
+    const branchCount = node.branches?.length ?? 0;
+    if (branchCount > MAX_FORK_BRANCHES) {
+      messages.push(options.forkTooManyBranches(nodeName, branchCount, MAX_FORK_BRANCHES));
+    }
   },
   join: ({ node, nodeName, hasNext, hasEdges, messages, options }) => {
     if (!hasNext && !hasEdges) {
@@ -442,7 +454,7 @@ function validateNode(
 
 /**
  * Graph編集用ドキュメントのクライアント側整合性を検証する。
- * 保存前に弾ける構造不整合（自己参照、重複名、必須項目不足）と、
+ * 保存前に弾ける構造不整合（自己参照、重複名、必須項目不足、並列分岐の枝の数の上限）と、
  * Fork 領域の安いチェック（領域外侵入・Join なし脱出・Wait 領域外）を返す。
  * Engine 検証の正本は共有しない。
  */

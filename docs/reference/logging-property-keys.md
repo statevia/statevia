@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.28 |
+| Version | 1.29 |
 | 更新日 | 2027-01-02 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.29（2027-01-02）**: 書いた Checkpoint のバイト数のログ（`30045`。キー `CheckpointSeq` / `CheckpointBytes`）を足した。256 KiB 以上なら Information、それより小さければ Debug で出す。
 
 **Version 1.28（2027-01-02）**: テナントが有効でないときに Worker が work item を適用しなかったログを足した。一時停止中なので試行に数えずに保留した（`70025`、Information）、アーカイブ済みなので終えた（`70026`、Warning）、実行かテナントが見つからないので終えた（`70027`、Warning）。キーは既存の `WorkItemId` / `WorkItemKind` / `ExecutionId` / `TenantId` を使う（`70027` は `TenantId` を載せない）。
 
@@ -201,6 +203,8 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | 失敗理由を残したノード数 | `FailedNodeCount` | Application（Worker） | 続けられない実行を終端にしたログ（`30025`）。途中のノードが無かったときと、`Cancelled` にしたときは 0 |
 | 保存済みの連番 | `StoredCheckpointSeq` | Application（Worker） | 古い断面を保存しなかったログ（`30015`）。DB にある Checkpoint の連番 |
 | 保存しようとした連番 | `IncomingCheckpointSeq` | Application（Worker） | 同じログ（`30015`）。保存しなかった断面の連番 |
+| 書いた Checkpoint の連番 | `CheckpointSeq` | Application（Worker） | 書いた Checkpoint の大きさのログ（`30045`） |
+| Checkpoint のバイト数 | `CheckpointBytes` | Application（Worker） | 同じログ（`30045`）。Checkpoint の JSON を UTF-8 で数えた大きさ。中身は出さない。256 KiB（262144）以上なら Information、それより小さければ Debug。コミットの前に出るので、保存をやり直すと同じ連番で 2 回出ることがある |
 | 待機のノード ID | `NodeId` | Application | 再開を受け付けたログ（`30028`）と、照合の外れた `Resume` を終えたログ（`30029`）。work item が指した待機のノード |
 | 配送回数 | `DeliveryCount` | Engine | 結果が分からない Action を呼び直さずに失敗にしたログ（`50023`）。同じ Action を呼ぶと決めた回数（1 始まり） |
 | イベント名 | `EventName` | Application | 同じログ（`30028` / `30029`）。再開のイベント名。利用者が定義した名前で、値は機密ではない |

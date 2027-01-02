@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 
 namespace Statevia.Core.Application.Services;
 
@@ -633,4 +634,46 @@ internal static partial class ExecutionServiceLogMessages
         Level = LogLevel.Information,
         Message = "Unloaded a parked execution. ExecutionId={executionId}")]
     public static partial void UnloadedParkedExecution(this ILogger logger, Guid executionId);
+
+    /// <summary>Checkpoint のバイト数を Information で記録し始める大きさ（256 KiB）。これより小さければ Debug で記録する。</summary>
+    /// <remarks>
+    /// Checkpoint はステップごとに全体を書き直すので、大きい実行ほど保存が重くなる。ステップごとのログで本番のログを埋めないように、大きいものだけを既定のレベルで残す。
+    /// 256 KiB は、枝の数の上限（64 本）の並列分岐で、どの枝も 4 KiB の output を持つときの合計に合わせた暫定値。
+    /// </remarks>
+    internal const int LargeCheckpointBytes = 256 * 1024;
+
+    /// <summary>書いた Checkpoint のバイト数を記録する。中身は出さない。</summary>
+    /// <remarks>
+    /// <para><see cref="LargeCheckpointBytes"/> 以上なら Information、それより小さければ Debug。大きさで保存を拒否はしない。</para>
+    /// <para>書いたトランザクションのコミットより前に出るので、コミットに失敗してやり直すと、同じ連番で 2 回出ることがある。</para>
+    /// </remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="written">書いた Checkpoint。</param>
+    public static void CheckpointWritten(this ILogger logger, ExecutionCheckpointRuntimeUpsert written)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+        var checkpointBytes = Encoding.UTF8.GetByteCount(written.CheckpointJson);
+        CheckpointWritten(
+            logger,
+            checkpointBytes >= LargeCheckpointBytes ? LogLevel.Information : LogLevel.Debug,
+            written.ExecutionId,
+            written.CheckpointSeq,
+            checkpointBytes);
+    }
+
+    /// <summary>書いた Checkpoint のバイト数を、指定したレベルで記録する。</summary>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="level">ログのレベル。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="checkpointSeq">書いた Checkpoint の連番。</param>
+    /// <param name="checkpointBytes">Checkpoint の JSON の UTF-8 でのバイト数。</param>
+    [LoggerMessage(
+        EventId = 30045,
+        Message = "Wrote a runtime checkpoint. ExecutionId={executionId} CheckpointSeq={checkpointSeq} CheckpointBytes={checkpointBytes}")]
+    private static partial void CheckpointWritten(
+        ILogger logger,
+        LogLevel level,
+        Guid executionId,
+        long checkpointSeq,
+        int checkpointBytes);
 }

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -4726,6 +4727,9 @@ public sealed class ExecutionServiceTests
         /// <summary>設定時、組み立てた「動いている実行への再開」の入口を受け取る。</summary>
         public Action<ILoadedExecutionResumer>? OnResumerBuilt { get; init; }
 
+        /// <summary>設定時、実行の記録（終端でない記録と終端の記録）のログの出力先にする。</summary>
+        public ILoggerFactory? RecorderLoggers { get; init; }
+
         public required IExecutionEngine Engine { get; init; }
         public required IDisplayIdService DisplayIds { get; init; }
         public required IDefinitionCompilerService Compiler { get; init; }
@@ -4847,8 +4851,9 @@ public sealed class ExecutionServiceTests
         var waits = waitRepo ?? new FakeExecutionWaitRepository();
         var terminalWriteGuard = new ExecutionTerminalWriteGuard(executions, checkpointStoreResolved);
         var resumeRecorder = new ExecutionResumeRecorder(ownership, eventDeliveryDedup, eventStore);
+        var recorderLoggers = deps.RecorderLoggers ?? NullLoggerFactory.Instance;
         var terminalRecorder = new ExecutionTerminalRecorder(
-            engine, executions, waits, checkpointStoreResolved, terminalWriteGuard, resumeRecorder, forkChildCoordinator);
+            engine, executions, waits, checkpointStoreResolved, terminalWriteGuard, resumeRecorder, recorderLoggers.CreateLogger<ExecutionTerminalRecorder>(), forkChildCoordinator);
         var progressRecorder = new ExecutionProgressRecorder(
             engine,
             ownership,
@@ -4857,7 +4862,7 @@ public sealed class ExecutionServiceTests
             checkpointStoreResolved,
             resumeRecorder,
             terminalRecorder,
-            NullLogger<ExecutionProgressRecorder>.Instance);
+            recorderLoggers.CreateLogger<ExecutionProgressRecorder>());
         var graphs = new ExecutionGraphProjectionRepository(executions);
         var checkpointProjector = new ExecutionCheckpointProjector(
             checkpointStoreResolved,
@@ -7078,6 +7083,44 @@ public sealed class ExecutionServiceTests
 
         // Assert
         await Assert.ThrowsAsync<ExecutionOwnershipLostException>(act);
+    }
+
+    /// <summary>保存したステップの Checkpoint のバイト数を、終端でないステップでも終端のステップでも 1 回だけログに出す。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenSaved_LogsCheckpointBytes(bool completed)
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), (Completed: completed, Cancelled: false, Failed: false)),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Contains($"ExecutionId={scenario.ExecutionId}", Assert.Single(scenario.CheckpointLogs.Messages), StringComparison.Ordinal);
+    }
+
+    /// <summary>新しい断面が保存済みで書かなかったステップは、Checkpoint のバイト数をログに出さない。</summary>
+    [Fact]
+    public async Task PersistCheckpointKeepLoadedAsync_WhenNotSaved_DoesNotLogCheckpointBytes()
+    {
+        // Arrange
+        using var sqlite = new SqliteTestDatabase();
+        var scenario = new TerminalCheckScenario(sqlite, ExecutionProjectionStatuses.Running, owned: true);
+        scenario.Checkpoints.StepSaveResult = false;
+        scenario.Checkpoints.DocumentById!.CheckpointSeq = 2;
+
+        // Act
+        await scenario.Service.PersistCheckpointKeepLoadedAsync(
+            CreateMinimalCheckpoint(scenario.ExecutionId.ToString(), checkpointSeq: 2),
+            CancellationToken.None);
+
+        // Assert
+        Assert.Empty(scenario.CheckpointLogs.Messages);
     }
 
     /// <summary>同じか新しい断面が保存済みで書かなかったなら、成功とみなし、Engine を降ろさない。</summary>
@@ -10280,8 +10323,12 @@ public sealed class ExecutionServiceTests
                     CheckpointStore = Checkpoints,
                     OwnershipTracker = Ownership,
                     ProjectionUpdateQueue = ProjectionQueue,
+                    RecorderLoggers = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(CheckpointLogs)),
                 });
         }
+
+        /// <summary>書いた Checkpoint のバイト数のログ（30045）。</summary>
+        public CheckpointWrittenLogCollector CheckpointLogs { get; } = new();
 
         public Guid ExecutionId { get; } = Guid.NewGuid();
         public FakeExecutionRepository Executions { get; }
@@ -10318,6 +10365,33 @@ public sealed class ExecutionServiceTests
                 idempotencyKey: null,
                 new CommandRequestContext("WORKER", "/internal/execution-work-items", WorkItemId: Guid.NewGuid()),
                 CancellationToken.None);
+    }
+
+    /// <summary>書いた Checkpoint のバイト数のログ（30045）だけを集める。</summary>
+    private sealed class CheckpointWrittenLogCollector : ILoggerProvider, ILogger
+    {
+        public List<string> Messages { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Id == 30045)
+                Messages.Add(formatter(state, exception));
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     /// <summary>実行中の実行の行を返すフェイクのリポジトリを作る。</summary>
