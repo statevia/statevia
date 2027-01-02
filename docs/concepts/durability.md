@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Concept |
-| Version | 1.21.0 |
-| 更新日 | 2027-01-01 |
+| Version | 1.22.0 |
+| 更新日 | 2027-01-02 |
 | 関連 | [../specifications/data-integration.md](../specifications/data-integration.md), [../specifications/execution/fork-join.md](../specifications/execution/fork-join.md), [../reference/service-capacity.md](../reference/service-capacity.md) |
 
 ---
+
+**Version 1.22.0（2027-01-02）**: テナントの一時停止中に取り出した開始・再開の work item を、捨てずに保留し、解除の後に適用するようにした。
 
 **Version 1.21.0（2027-01-01）**: 待機に着いただけでは Engine から降ろさず、実行が休止したときだけ降ろすようにした。動いている実行への待機の再開は、所有している Worker が、ほかの Action の終わりを待たずに適用する。
 
@@ -164,7 +166,7 @@ checkpoint から続けられないときは、理由によって扱いを変え
 
 グラフ（`execution_graph_snapshots`）は表示用の投影で、このトランザクションには入れません。コミットの後に、投影が保存済みの checkpoint だけから書きます。Engine のメモリからは作らないので、Worker が止まっても、画面のグラフが保存された事実より先へ進んでいることはありません。発行する Action は呼ぶ前に保存されるので、動いている Action のノードもグラフに出ます。待機に着いた直後や再開した直後は、画面のグラフが実行の状態より少し遅れることがあります。グラフの書き込みが失敗し続けても、待機・再開・分岐・合流は進み、実行は終端になります。グラフを実行の記録と一緒に書くのは、開始を受け付けたときの空のグラフと、Engine の終端を通らずに終端にするとき（開始前の Cancel、続けられない実行）だけです。
 
-`execution_work_items` の kind は **Start / Resume / Cancel** です（Delay 期限も `Resume` + `mode=event`）。複数の API プロセスは PostgreSQL の `FOR UPDATE SKIP LOCKED` により同一項目を同時処理しません。未完了 item が無い Claim は EXISTS のみで、空の UPDATE トランザクションは開きません。1 ワーカープロセスは `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで Start / Resume を同時処理し、Cancel は独立ループです。同一プロセスが Engine に載荷済みなら Cancel は先に Engine `CancelAsync`（Action CT と次遷移抑制）を呼び、その後 AwaitLoad を IRQ します。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長します。非 Wait Running が無い無進捗が `NoProgressTimeout` を超えると Unload し work item を Complete します（実行行は当面 Running）。続けられない実行は「続けられない実行の扱い」のとおり終端にして work item を Complete し、未分類の例外は `MaxAttempts`（既定 20）で止めます。所有獲得失敗は上限に含めず、claim で増えた `attempts` を戻して Release します。所有を取る前の例外（テナントの解決や所有の獲得での DB の障害など）も同じく上限に含めず、実行を `Failed` にせずに戻します（ログ `70019`）。回数の上限は無く、5 秒ごとに試し直し、そのたびにログ `70019` が出ます。毎回同じ例外になる場合（DB の障害ではなくデータの不整合など）は止まらないので、同じ work item の `70019` が続くときは原因を調べてください。`Failed` を書けるのは、所有を持つ Worker だけです。投影キューは現状グローバル直列です。
+`execution_work_items` の kind は **Start / Resume / Cancel** です（Delay 期限も `Resume` + `mode=event`）。複数の API プロセスは PostgreSQL の `FOR UPDATE SKIP LOCKED` により同一項目を同時処理しません。未完了 item が無い Claim は EXISTS のみで、空の UPDATE トランザクションは開きません。1 ワーカープロセスは `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで Start / Resume を同時処理し、Cancel は独立ループです。同一プロセスが Engine に載荷済みなら Cancel は先に Engine `CancelAsync`（Action CT と次遷移抑制）を呼び、その後 AwaitLoad を IRQ します。処理中は work item lease と checkpoint 所有 lease を heartbeat 延長します。非 Wait Running が無い無進捗が `NoProgressTimeout` を超えると Unload し work item を Complete します（実行行は当面 Running）。続けられない実行は「続けられない実行の扱い」のとおり終端にして work item を Complete し、未分類の例外は `MaxAttempts`（既定 20）で止めます。所有獲得失敗は上限に含めず、claim で増えた `attempts` を戻して Release します。所有を取る前の例外（テナントの解決や所有の獲得での DB の障害など）も同じく上限に含めず、実行を `Failed` にせずに戻します（ログ `70019`）。回数の上限は無く、5 秒ごとに試し直し、そのたびにログ `70019` が出ます。毎回同じ例外になる場合（DB の障害ではなくデータの不整合など）は止まらないので、同じ work item の `70019` が続くときは原因を調べてください。`Failed` を書けるのは、所有を持つ Worker だけです。テナントが一時停止中の Start / Resume は、試行回数に数えずに保留し、解除の後に適用します。アーカイブ済みなら適用せずに終え、Cancel はどちらでも適用します（[security-runtime.md](../specifications/platform/security-runtime.md#受け付け済みの処理非-active)）。投影キューは現状グローバル直列です。
 
 実行中の所有正本は `execution_runtime_checkpoints` の `owner_worker_id` / `lease_until` / `owner_generation` です。`lease_until` は recovery 検討のトリガに過ぎず、排他は **`owner_generation`（世代）を条件にした更新（fencing）** で担保します。所有の操作は、どれも DB 上の条件付きの 1 文です。
 

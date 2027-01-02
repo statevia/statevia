@@ -378,4 +378,56 @@ internal static partial class ExecutionWorkItemWorkerLogMessages
         Level = LogLevel.Information,
         Message = "Resume work item {WorkItemId} was released without counting an attempt because execution {ExecutionId} was unloaded or the resume was not saved. TenantId={TenantId}")]
     public static partial void LoadedExecutionResumeReleased(this ILogger logger, Guid workItemId, Guid executionId, Guid tenantId);
+
+    /// <summary>テナントが一時停止中なので、work item を適用せず、試行に数えずに保留したことを記録する。</summary>
+    /// <remarks>停止が続く間は、取り直すたびに出る。停止を解除すると、次に取ったときに適用する。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="workItemKind">work item の種別（Start / Resume / Cancel）。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70025,
+        Level = LogLevel.Information,
+        Message = "Execution work item {WorkItemId} ({WorkItemKind}) was held without counting an attempt because the tenant of execution {ExecutionId} is suspended. TenantId={TenantId}")]
+    public static partial void WorkItemHeldForSuspendedTenant(
+        this ILogger logger,
+        Guid workItemId,
+        string workItemKind,
+        Guid executionId,
+        Guid tenantId);
+
+    /// <summary>テナントがアーカイブ済みなので、work item を適用せずに Complete することを記録する。</summary>
+    /// <remarks>アーカイブは解除できないので、取り直さない。実行は終端にならずに残る。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="workItemKind">work item の種別（Start / Resume / Cancel）。</param>
+    /// <param name="executionId">実行 ID。</param>
+    /// <param name="tenantId">テナント ID（内部 UUID）。</param>
+    [LoggerMessage(
+        EventId = 70026,
+        Level = LogLevel.Warning,
+        Message = "Execution work item {WorkItemId} ({WorkItemKind}) is discarded without being applied because the tenant of execution {ExecutionId} is archived. TenantId={TenantId}")]
+    public static partial void WorkItemDiscardedForArchivedTenant(
+        this ILogger logger,
+        Guid workItemId,
+        string workItemKind,
+        Guid executionId,
+        Guid tenantId);
+
+    /// <summary>実行かそのテナントが見つからないので、work item を適用せずに Complete することを記録する。</summary>
+    /// <remarks>テナントを解決できていないので、<c>TenantId</c> は載せない。</remarks>
+    /// <param name="logger">ロガー。</param>
+    /// <param name="workItemId">work item の ID。</param>
+    /// <param name="workItemKind">work item の種別（Start / Resume / Cancel）。</param>
+    /// <param name="executionId">実行 ID。</param>
+    [LoggerMessage(
+        EventId = 70027,
+        Level = LogLevel.Warning,
+        Message = "Execution work item {WorkItemId} ({WorkItemKind}) is discarded without being applied because execution {ExecutionId} or its tenant was not found")]
+    public static partial void WorkItemTenantNotFound(
+        this ILogger logger,
+        Guid workItemId,
+        string workItemKind,
+        Guid executionId);
 }

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Guide |
-| Version | 1.6.0 |
-| 更新日 | 2026-12-08 |
+| Version | 1.6.1 |
+| 更新日 | 2027-01-02 |
 | 関連 | [security-runtime.md](../specifications/platform/security-runtime.md), [operations-docker.md](operations-docker.md), [actions/platform.md](../specifications/actions/platform.md) |
 
 ---
@@ -161,6 +161,8 @@ UI では `/login` から同じ資格情報でサインインできる（`nodejs
 | 復帰 | `Suspended` → `Active` のみ。`Archived` からの復帰は不可 |
 
 停止中テナントでの API 呼び出しは **403**（`TENANT_SUSPENDED` / `TENANT_ARCHIVED`）。
+
+停止の前に受け付けた開始と再開は、一時停止の間は保留され、復帰の後に約 1 分以内を目安に動き出します。アーカイブすると、適用されずに終わり、実行は完了しないまま残ります。動いている実行は、どちらの操作でもすぐには止まりません。止めたい実行は、先にキャンセルしてください。詳細は [security-runtime.md](../specifications/platform/security-runtime.md#受け付け済みの処理非-active) を参照してください。
 
 ## 6. ロールバック
 

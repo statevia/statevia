@@ -3,11 +3,13 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Reference |
-| Version | 1.27 |
-| 更新日 | 2027-01-01 |
+| Version | 1.28 |
+| 更新日 | 2027-01-02 |
 | 関連 | [logging-operations.md](../specifications/platform/logging-operations.md) |
 
 ---
+
+**Version 1.28（2027-01-02）**: テナントが有効でないときに Worker が work item を適用しなかったログを足した。一時停止中なので試行に数えずに保留した（`70025`、Information）、アーカイブ済みなので終えた（`70026`、Warning）、実行かテナントが見つからないので終えた（`70027`、Warning）。キーは既存の `WorkItemId` / `WorkItemKind` / `ExecutionId` / `TenantId` を使う（`70027` は `TenantId` を載せない）。
 
 **Version 1.27（2027-01-01）**: 休止した（待機か Join 待ちだけが残った）実行を Engine から降ろしたログ（`30044`、Information）を足した。動いている実行への待機の再開を適用して work item を終えたログ（`70023`、Information）と、適用する前に実行が降りたか保存できなかったので、試行に数えずに戻したログ（`70024`、Information）も足した。キーは既存の `WorkItemId` / `ExecutionId` / `TenantId` を使う。`30041` は `30044` にまとめ、待機の通知で保存する処理を無くしたので `70407` も廃止した。番号は使い回さない。
 
@@ -189,7 +191,7 @@ Id は `10000` 以上 `99999` 以下の5桁とする。左からの意味は次�
 | ドレインの上限時間 | `DrainTimeoutMs` | Worker | 同じログ（`70011`）。ミリ秒。`Statevia:Runtime:Worker:DrainTimeout` |
 | 打ち切った件数 | `AbandonedCount` | Worker | ドレインの上限時間切れ（`70013`）。打ち切って手放す実行の件数 |
 | 打ち切った実行 | `ExecutionIds` | Worker | 同じログ（`70013`）。実行の UUID をカンマ区切りで並べる。`MaxConcurrency` の上限（64）を超えない |
-| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`）・同じ実行を処理中で戻したとき（`70017`）・そのとき戻せなかったとき（`70018`）・所有を取る前の例外で戻したとき（`70019`）・動いている実行への再開を終えたとき（`70023`）・戻したとき（`70024`） |
+| work item ID | `WorkItemId` | Worker | 恒久失敗・lease 喪失・ドレインで手放せなかったとき（`70014`）・所有の喪失（`70016`）・同じ実行を処理中で戻したとき（`70017`）・そのとき戻せなかったとき（`70018`）・所有を取る前の例外で戻したとき（`70019`）・動いている実行への再開を終えたとき（`70023`）・戻したとき（`70024`）・テナントが有効でないので適用しなかったとき（`70025`〜`70027`） |
 | work item 種別 | `WorkItemKind` | Worker | Start / Resume / Cancel |
 | 恒久失敗理由 | `FailureReason` | Worker | `restore_invalid` / `definition_version_missing` / `max_attempts`。YAML 全文は出さない |
 | 例外型 | `ExceptionType` / `ErrorType` | API / Engine | Engine の状態失敗では完全修飾名 |

@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.6.6 |
-| 更新日 | 2027-01-01 |
+| Version | 1.6.7 |
+| 更新日 | 2027-01-02 |
 | 関連 | [fsm.md](fsm.md), [../definition.md](../definition.md), [fork-join.md](fork-join.md), [concepts/execution-model.md](../../concepts/execution-model.md) |
 
 ---
@@ -21,6 +21,8 @@
 - **禁止**: 利用者向け文書に `exit` 語彙を出さない。
 
 ---
+
+**Version 1.6.7（2027-01-02）**: テナントが一時停止中かアーカイブ済みのときの、再開と Cancel の扱いを書いた。停止中に取られた再開を捨てず、解除の後に適用する。
 
 **Version 1.6.6（2027-01-01）**: 1 つの実行が待機と動いている Action を同時に持つときの扱いを書いた。待機に着いただけでは Engine から降ろさず、動いている実行への再開は、所有している Worker がほかの Action の終わりを待たずに適用する。
 
@@ -58,6 +60,7 @@ Wait は定義の許可イベントのいずれかが発生するまで状態実
 - **耐久配送**: `execution_work_items` の `Resume`（`mode=event`）は worker が checkpoint を hydrate した上でこの再開正本を呼び出す。HTTP Resume（`POST …/nodes/{nodeId}/resume`）と互換シム（`POST …/events`）も、受け付けの時点で永続化した待機（`execution_waits`）と照合し、同じ `Resume`（`mode=event`）の work item を積んで 204 を返す（Engine は載せない）。204 は「受け付けた」を表し、応答の直後には待機がまだ残って見えることがある（Worker の poll 間隔の範囲で反映される）。冪等キー（`X-Idempotency-Key`）の記録と work item の追加は 1 つのトランザクションで行う。冪等キーは work item に写さない（Action の途中で Worker が止まった後に取り直した同じ work item を、適用済みとして終えないため）。受け付けた Actor と相関 ID は work item に写し、Worker が `EventPublished` に残す。Worker は適用の直前に、checkpoint から載せた実行グラフで待機を照合し直し、指す待機がもう無い（同じ待機への 2 つ目、別の入口の再開、別の待機へ進んだ後）ときは、`EventPublished` も残さずに work item を終える（再試行しない、実行を失敗にしない）。再開の適用（待機を閉じるステップ）は、checkpoint・待機・`EventPublished` を 1 つのトランザクションで保存する。その後に Worker が止まり、同じ work item を取り直したときは、再開済みと分かるので再開をやり直さず、保存した続きから進める（ログ `30042`）。どの入口で再開しても、その後の実行は Worker が所有つきで動かし、Worker が止まれば所有の lease が切れた後に recovery で引き継がれる（[durability.md の「プロセスが止まったとき」](../../concepts/durability.md#プロセスが止まったとき)）。Worker は Start / Resume をプロセス内 `Statevia:Runtime:Worker:MaxConcurrency`（既定 1）まで同時に claim し、Cancel と、自分が動かしている実行の待機の再開は、それぞれ独立したループで処理する（次の「動いている実行への再開」）。未完了 item が無い Claim は EXISTS のみ（空 UPDATE なし）。poll 間隔は 1 秒。処理中は work item / checkpoint 所有の lease を heartbeat 延長する。非 Wait Running が無い無進捗が `NoProgressTimeout`（既定 10 分）を超えたら Unload して work item を Complete する（長い Action は対象外）。プロセス死亡時は heartbeat 停止後に checkpoint `lease_until` 切れを Scheduler が検知し、`Resume mode=recovery` で再割当する。投影キューはグローバル直列のままなので、Worker 並列でも投影は遅延し得る。
 - **checkpoint**: ステップ完了ごとに runtime checkpoint を更新する。待機に着いたステップも、ほかのステップと同じく、待機（`execution_waits`）と checkpoint を 1 つのトランザクションで保存する。待機に着いただけでは Unload しない。実行が休止したら（発行済みが 0 で、待機か Join 待ちだけが残ったら）、Engine から Unload し所有を解放する（ログ `30044`）。Wait は Engine が持つ待機のノード（Waiting）なので、Unload しても Checkpoint にそのまま残る。Unload は、休止（発行済みが 0 で待機か Join 待ちだけが残る、または `ParkAsync` の完了）・打ち切り（`Abort`）・終端の実行にだけ許し、それ以外は拒否する。呼び出し中の Action は `ExecutionUnloadException` で打ち切り、そのノードは未完了のまま残る。`ExportCheckpoint` が null でも、既に Persist した waits / subscriptions を空や `Cancelled` 終端で消してはならない。終端では、最後のグラフを書き終えてから checkpoint を破棄する。
 - **動いている実行への再開**: 1 つの実行が、待機と動いている Action を同時に持つことがある。再開を適用できるのは所有している Worker だけなので、その Worker が Action の終わりを待たずに、載っている Engine へ適用する。`MaxConcurrency` の枠は使わない。再開の work item は、待機を閉じたステップを保存してから Complete する（ログ `70023`）。適用する前に実行が降りたか、保存できなかったときは、試行に数えずに戻して取り直す（ログ `70024`）。同じ実行の複数の再開は、それぞれ適用して、それぞれ `EventPublished` を残す。ほかの Worker は、所有の lease が有効な間、その実行の `Resume` を claim しない。ドレイン中の Worker は再開を取らない（新しい Action が始まり、ドレインが延びるため）。その再開は、実行が降りるか、所有が手放された後に適用する。
+- **テナントの停止中の再開**: 受け付けた再開を Worker が取ったとき、テナントが一時停止中なら、適用せずに保留し、停止を解除した後に適用する（最大で約 1 分遅れる）。Delay の期限と、分岐の子の終わりの通知も同じ。アーカイブ済みなら適用せずに終える。Cancel はどちらの状態でも適用する（[security-runtime.md の「受け付け済みの処理」](../platform/security-runtime.md#受け付け済みの処理非-active)）。
 - **DelayWait**: 期限到達時は `Resume mode=event` を enqueue し、`eventName` は固定の `statevia.event.delay.completed`（`ExecutionWaitEventNames.DelayCompleted`）。`allowed_events` の先頭要素は使わない。
 - **許可外イベント・非アクティブ Wait・不明 nodeId**: 422（`ApiValidationException`）。HTTP では受け付けの時点で、永続化した待機と照合して返す（Engine の判定と同じ条件: ノード ID は大文字・小文字を区別せず、イベント名は前後の空白を落として大文字・小文字を区別しない）。
 - **遅い Resume**: 投影がすでに終端（Completed / Failed / Cancelled）なら 204（hydrate しない、積まない）。イベント送信も同じく 204。HTTP は checkpoint を見ないので、checkpoint が無い不整合は Worker の適用の失敗になる（試行の上限に達すると、実行を `Failed` にする）。
