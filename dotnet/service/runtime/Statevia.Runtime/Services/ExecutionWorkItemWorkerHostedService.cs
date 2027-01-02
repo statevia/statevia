@@ -586,16 +586,19 @@ public sealed class ExecutionWorkItemWorkerHostedService(
         var tenant = await scopedServices.GetRequiredService<IPlatformDataAccess>()
             .FindExecutionTenantAsync(item.ExecutionId, ct)
             .ConfigureAwait(false);
-        switch (tenant)
+        if (tenant is null)
         {
-            case null:
-                logger.WorkItemTenantNotFound(item.WorkItemId, item.Kind, item.ExecutionId);
-                await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
-                return null;
-            case { Lifecycle: TenantLifecycle.Active }:
-            case not null when item.Kind is ExecutionWorkItemKinds.Cancel:
-                return tenant;
-            case { Lifecycle: TenantLifecycle.Suspended }:
+            logger.WorkItemTenantNotFound(item.WorkItemId, item.Kind, item.ExecutionId);
+            await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        if (tenant.Lifecycle is TenantLifecycle.Active || item.Kind is ExecutionWorkItemKinds.Cancel)
+            return tenant;
+
+        switch (tenant.Lifecycle)
+        {
+            case TenantLifecycle.Suspended:
                 await queue.ReleaseWithoutCountingAttemptAsync(
                         item.WorkItemId,
                         _leaseOwner,
@@ -604,7 +607,7 @@ public sealed class ExecutionWorkItemWorkerHostedService(
                     .ConfigureAwait(false);
                 logger.WorkItemHeldForSuspendedTenant(item.WorkItemId, item.Kind, item.ExecutionId, tenant.TenantId);
                 return null;
-            case { Lifecycle: TenantLifecycle.Archived }:
+            case TenantLifecycle.Archived:
                 logger.WorkItemDiscardedForArchivedTenant(item.WorkItemId, item.Kind, item.ExecutionId, tenant.TenantId);
                 await queue.CompleteAsync(item.WorkItemId, _leaseOwner, ct).ConfigureAwait(false);
                 return null;

@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Statevia.Core.Application.Contracts.Security;
 using Statevia.Service.Api.Scenario.Tests.Infrastructure;
 using Xunit.Abstractions;
 
