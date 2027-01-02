@@ -56,6 +56,7 @@ internal static class ValidationPipeline
         new UnreachableStatesRule(),
         new CircularJoinRule(),
         new ForkRegionSnapshotRule(),
+        new ForkRegionBranchLimitRule(),
         new ForkRegionIngressRule(),
         new ForkRegionEgressRule(),
         new ForkRegionCrossBranchRule(),

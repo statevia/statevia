@@ -3,8 +3,8 @@
 | 項目 | 値 |
 | --- | --- |
 | 種別 | Specification |
-| Version | 1.5.29 |
-| 更新日 | 2026-12-31 |
+| Version | 1.5.30 |
+| 更新日 | 2027-01-02 |
 | 関連 | [concepts/definition.md](../concepts/definition.md), [execution/wait-cancel.md](execution/wait-cancel.md), [execution/fork-join.md](execution/fork-join.md) |
 
 ---
@@ -25,11 +25,14 @@
 - **MUST**: `input` の論理キーは、ネスト map をドットキーへ展開した後の長さで 256 文字まで（ドットを含む）。超える定義は拒否する（422、§1.6.1）。
 - **MUST**: `input` の深さは、論理キーの段数と、値に書いた配列・map の段数の合計で 50 段まで。超える定義は拒否する（422、§1.6.1）。
 - **MUST**: 状態名・ノード名と、`on` のキーは 256 文字まで。超える定義は拒否する（422、§4）。
+- **MUST**: 1 つの Fork の枝は 64 本まで。超える定義は拒否する（422、§4）。
 - **SHOULD**: 定義は states 形式で記述し、nodes 形式は UI 編集後に正規化する。
 - **禁止**: 実行中に定義版を上書きすること（新版は append のみ）。詳細は [data-integration.md](data-integration.md)。
 - **禁止**: 公開 DSL / HTTP / UI に `exit` / `exits` 語彙を出さない（`events` / `allowedEvents` / `resumeKey` を使う）。
 
 背景・動機は [Concept: 定義](../concepts/definition.md) を参照。
+
+**Version 1.5.30（2027-01-02）**: 1 つの Fork の枝を 64 本までにする。1 つの実行が Worker を独占しないようにするため。超える定義は検証エラー（`ForkRegion.TooManyBranches`）になる。上限を入れる前に保存した版は、そのまま実行できる（§4）。
 
 **Version 1.5.29（2026-12-31）**: `http.request`（1.1.0）は、作者が `Idempotency-Key` を指定しない `POST` / `PATCH` に Action の冪等キーを載せる。`workflow.invoke` と `event.publish` は、停止後にもう一度動いても、24 時間以内なら子の開始と配送を重ねない。`http.request` の 1.0.0 で公開した定義は、Module を 1.1.0 に入れ替えると読み込めない。入れ替える前に待機中の実行を終わらせ、入れ替えた後に定義を公開し直す。
 
@@ -334,7 +337,7 @@ Phase 2（未実装）: wait ノード直下に `duration` / `signal` / `event` 
 
 - **on**: 事実名（例: `Completed`, `Joined`, `Failed`）をキーに、遷移先を指定する。
   - **next**: 次に遷移する状態名（1 つ）。
-  - **fork**: 並列に開始する状態名のリスト。
+  - **fork**: 並列に開始する状態名のリスト。64 件まで（§4）。
   - **end**: `true` でワークフロー終了。
 
 ### 1.3 Wait（待機）
@@ -713,7 +716,7 @@ Action の `input` では、引用符の無い整数・真偽値・小数を Sta
 | end    | —                  | 終端ノード。 |
 | action | action, next       | input, bindings, error, label 等（`onError` は現行変換では使用しない）。 |
 | wait   | `events` または `subscribe`（どちらか一方・1 件以上） | 旧 `event`+`next` は Loader が `events` へ正規化。timeout / onTimeout は現行変換では未使用。 |
-| fork   | branches           | 2 要素以上の配列。 |
+| fork   | branches           | 2 要素以上 64 要素以下の配列。 |
 | join   | next               | mode: all 等。 |
 
 - **start**: `next` で次ノード名。
@@ -921,6 +924,7 @@ Nodes 形式は、実行前に **states 形式の CompiledWorkflowDefinition に
 
 **ForkRegion**
 
+- 1 つの Fork の枝は 64 本まで（`code` は `ForkRegion.TooManyBranches`）。入れ子の Fork は、Fork ごとに別々に数える。上限を入れる前に保存した版が超えていても、その版の実行の開始と再開はできる。新しい版を公開するときに枝を減らす
 - 枝＝単一 Definition（侵入・脱出・兄弟横断・ネスト横断）
 - Join 供給（`next` / `wait.events` / `wait.subscribe[].next` / `edges` の 1 経路。`error` は供給に数えない）
 - 禁止パターン（他枝 `$.states`、領域外 `wait.events` / `wait.subscribe[].next`）

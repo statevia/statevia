@@ -97,6 +97,8 @@ export const definitionEditorUiTextJa: DefinitionEditorFeatureUiText = {
       waitSubscribeNextRequired: (nodeName: string, index: number) =>
         `ノード '${nodeName}': subscribe[${index}].next は必須です。`,
       forkBranchesRequired: (nodeName: string) => `ノード '${nodeName}': fork は branches を2件以上指定してください。`,
+      forkTooManyBranches: (nodeName: string, branchCount: number, maxBranches: number) =>
+        `ノード '${nodeName}': 並列分岐の枝が ${branchCount} 本あります。${maxBranches} 本までにしてください。`,
       joinRequiresTransition: (nodeName: string) => `ノード '${nodeName}': join は next または edges が必要です。`,
       joinModeInvalid: (nodeName: string) => `ノード '${nodeName}': join.mode は 'all' のみ許可されます。`,
       endCannotHaveTransition: (nodeName: string) => `ノード '${nodeName}': end は next/edges を持てません。`,

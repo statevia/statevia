@@ -14,6 +14,14 @@ public static class DefinitionValidator
     /// </remarks>
     public const int MaxIssues = 100;
 
+    /// <summary>1 つの Fork が持てる枝の数の上限（64 本）。</summary>
+    /// <remarks>
+    /// <para>Engine は 1 つの実行の枝をすべて同じプロセスで動かすので、1 つの実行がプロセスを独占しないように制限する。64 は、性能を計測している最大の枝の数に合わせた値。</para>
+    /// <para>入れ子の Fork は、Fork ごとに別々に数える。</para>
+    /// <para>Studio のエディタ（<c>validateGraphDocument.ts</c> の <c>MAX_FORK_BRANCHES</c>）も同じ値を使うので、変えるときは両方を直す。</para>
+    /// </remarks>
+    public const int MaxForkBranches = 64;
+
     /// <summary>エラーが <see cref="MaxIssues"/> 件を超え、残りを省いたことを知らせる指摘。</summary>
     /// <remarks>件数の上限とは別に、一覧の末尾に 1 件だけ足す。</remarks>
     public static ValidationIssue TruncationNotice { get; } = new(

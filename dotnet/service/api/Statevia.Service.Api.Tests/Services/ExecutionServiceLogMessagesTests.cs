@@ -76,11 +76,37 @@ public sealed class ExecutionServiceLogMessagesTests
         Assert.Contains(collector.Entries, e => e.Contains("event_delivery_decision", StringComparison.Ordinal));
     }
 
+    /// <summary>Checkpoint のバイト数は、UTF-8 で数えて、256 KiB 未満なら Debug、以上なら Information で記録する。中身は出さない。</summary>
+    [Theory]
+    [InlineData((256 * 1024) - 3, LogLevel.Debug)]
+    [InlineData(256 * 1024, LogLevel.Information)]
+    public void CheckpointWritten_LogsUtf8BytesAtLevelBySize(int checkpointBytes, LogLevel expectedLevel)
+    {
+        // Arrange
+        var collector = new LogCollector();
+        using var factory = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(collector));
+        var logger = factory.CreateLogger<ExecutionService>();
+        var executionId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var json = "あ" + new string('x', checkpointBytes - 3);
+        var written = new ExecutionCheckpointRuntimeUpsert(executionId, 1, 7, json, 1, DateTime.UnixEpoch);
+
+        // Act
+        logger.CheckpointWritten(written);
+
+        // Assert
+        Assert.Equal(expectedLevel, Assert.Single(collector.Levels));
+        Assert.Equal(
+            $"Wrote a runtime checkpoint. ExecutionId={executionId} CheckpointSeq=7 CheckpointBytes={checkpointBytes}",
+            Assert.Single(collector.Entries));
+    }
+
     private sealed class LogCollector : ILoggerProvider, IDisposable
     {
         public List<string> Entries { get; } = [];
 
-        public ILogger CreateLogger(string categoryName) => new CollLogger(Entries);
+        public List<LogLevel> Levels { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => new CollLogger(Entries, Levels);
 
         public void Dispose()
         {
@@ -90,7 +116,13 @@ public sealed class ExecutionServiceLogMessagesTests
         {
             private readonly List<string> _entries;
 
-            public CollLogger(List<string> entries) => _entries = entries;
+            private readonly List<LogLevel> _levels;
+
+            public CollLogger(List<string> entries, List<LogLevel> levels)
+            {
+                _entries = entries;
+                _levels = levels;
+            }
 
             public IDisposable BeginScope<TState>(TState state) where TState : notnull => NoopScope.Instance;
 
@@ -103,6 +135,7 @@ public sealed class ExecutionServiceLogMessagesTests
                 Exception? exception,
                 Func<TState, Exception?, string> formatter)
             {
+                _levels.Add(logLevel);
                 _entries.Add(formatter(state, exception));
             }
         }

@@ -100,6 +100,8 @@ export const definitionEditorUiTextEn: DefinitionEditorFeatureUiText = {
       waitSubscribeNextRequired: (nodeName: string, index: number) =>
         `Node '${nodeName}': subscribe[${index}].next is required.`,
       forkBranchesRequired: (nodeName: string) => `Node '${nodeName}': fork requires at least two branches.`,
+      forkTooManyBranches: (nodeName: string, branchCount: number, maxBranches: number) =>
+        `Node '${nodeName}': fork has ${branchCount} branches. The maximum is ${maxBranches}.`,
       joinRequiresTransition: (nodeName: string) => `Node '${nodeName}': join requires next or edges.`,
       joinModeInvalid: (nodeName: string) => `Node '${nodeName}': join.mode must be 'all'.`,
       endCannotHaveTransition: (nodeName: string) => `Node '${nodeName}': end cannot have next/edges.`,

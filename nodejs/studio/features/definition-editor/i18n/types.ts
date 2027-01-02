@@ -122,6 +122,8 @@ export type DefinitionEditorFeatureUiText = {
       waitSubscribeNextRequired: (nodeName: string, index: number) => string;
       /** fork の branches が 2 件未満のときのメッセージを返す。 */
       forkBranchesRequired: (nodeName: string) => string;
+      /** fork の枝の数が上限を超えているときのメッセージを返す。 */
+      forkTooManyBranches: (nodeName: string, branchCount: number, maxBranches: number) => string;
       /** join に next も edges も無いときのメッセージを返す。 */
       joinRequiresTransition: (nodeName: string) => string;
       /** join.mode が all 以外のときのメッセージを返す。 */

@@ -802,6 +802,116 @@ public class ForkRegionValidationTests
             }
         };
 
+    /// <summary>枝が上限の 64 本ちょうどの並列分岐は検証を通る。</summary>
+    [Fact]
+    public void Validate_BranchesAtLimit_Passes()
+    {
+        // Arrange
+        var def = CreateForkJoin(64);
+
+        // Act
+        var result = DefinitionValidator.Validate(def);
+
+        // Assert
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+    }
+
+    /// <summary>枝が 65 本の並列分岐は拒否し、State 名・枝の数・上限を示す。</summary>
+    [Fact]
+    public void Validate_BranchesOverLimit_FailsWithCountAndLimit()
+    {
+        // Arrange
+        var def = CreateForkJoin(65);
+
+        // Act
+        var result = DefinitionValidator.Validate(def);
+
+        // Assert
+        var issue = Assert.Single(result.Issues);
+        Assert.Equal("ForkRegion.TooManyBranches", issue.RuleId);
+        Assert.Equal("Start", issue.StateName);
+        Assert.Equal("Fork 'Start' has 65 branches. The maximum is 64.", issue.Message);
+    }
+
+    /// <summary>入れ子の並列分岐は Fork ごとに数えるので、外側と内側の合計が上限を超えても通る。</summary>
+    [Fact]
+    public void Validate_NestedForksEachAtLimit_Passes()
+    {
+        // Arrange
+        string[] inner = [.. Enumerable.Range(0, 64).Select(static i => $"Inner{i}")];
+        string[] outer = ["InnerFork", .. Enumerable.Range(1, 63).Select(static i => $"Outer{i}")];
+        var states = new Dictionary<string, StateDefinition>
+        {
+            ["Start"] = Fork(outer),
+            ["InnerFork"] = Fork(inner),
+            ["InnerJoin"] = Join(inner, "OuterJoin"),
+            ["OuterJoin"] = Join(outer, "End"),
+            ["End"] = End()
+        };
+        foreach (var name in inner)
+        {
+            states.Add(name, Next("InnerJoin"));
+        }
+
+        foreach (var name in outer.Skip(1))
+        {
+            states.Add(name, Next("OuterJoin"));
+        }
+
+        // Act
+        var result = DefinitionValidator.Validate(new WorkflowDefinition { Name = "NestedAtLimit", States = states });
+
+        // Assert
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+    }
+
+    /// <summary>条件つき遷移の default に書いた並列分岐も、枝の数を数えて拒否する。</summary>
+    [Fact]
+    public void Validate_BranchesOverLimitInDefaultTransition_Fails()
+    {
+        // Arrange
+        var def = CreateForkJoin(65);
+        var fork = def.States["Start"].On!["Completed"];
+        var states = new Dictionary<string, StateDefinition>(def.States)
+        {
+            ["Start"] = new()
+            {
+                On = new Dictionary<string, TransitionDefinition>
+                {
+                    ["Completed"] = new TransitionDefinition
+                    {
+                        Cases =
+                        [
+                            new TransitionCaseDefinition
+                            {
+                                When = new ConditionExpressionDefinition { Path = "$.x", Op = "exists" },
+                                Transition = new TransitionDefinition { Next = "End" }
+                            }
+                        ],
+                        Default = fork
+                    }
+                }
+            }
+        };
+
+        // Act
+        var result = DefinitionValidator.Validate(new WorkflowDefinition { Name = "Conditional", States = states });
+
+        // Assert
+        Assert.Contains(result.Issues, i => i is { RuleId: "ForkRegion.TooManyBranches", StateName: "Start" });
+    }
+
+    /// <summary>1 ノードの枝を <paramref name="branchCount"/> 本持つ並列分岐の定義。</summary>
+    private static WorkflowDefinition CreateForkJoin(int branchCount)
+    {
+        string[] branches = [.. Enumerable.Range(0, branchCount).Select(static i => $"Branch{i}")];
+        var states = branches.ToDictionary(static name => name, static _ => Next("Join"));
+        states.Add("Start", Fork(branches));
+        states.Add("Join", Join(branches, "End"));
+        states.Add("End", End());
+        return new WorkflowDefinition { Name = "Wide", States = states };
+    }
+
     private static StateDefinition Fork(params string[] branches) =>
         new()
         {

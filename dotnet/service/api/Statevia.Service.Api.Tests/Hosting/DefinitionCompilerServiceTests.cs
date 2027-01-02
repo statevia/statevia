@@ -17,6 +17,7 @@ using Statevia.Service.Api.Application.Actions.Versioning;
 using Statevia.Service.Api.Application.Definition;
 using Statevia.Service.Api.Hosting;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ActionExecutionTestSupport = Statevia.Service.Api.Tests.Application.Actions.Execution.ActionExecutionTestSupport;
 using Statevia.Infrastructure.Modules.Manifests;
 
@@ -276,6 +277,71 @@ public sealed class DefinitionCompilerServiceTests
         // Assert
         Assert.Equal(longName, restored.InitialState);
         Assert.Throws<DefinitionValidationException>(() => svc.ValidateAndCompile("W", storedYaml));
+    }
+
+    /// <summary>上限を入れる前に保存した、枝が 65 本の版は、新しくは保存できないが復元はできる。</summary>
+    /// <remarks>復元できないと、その版で動いている実行を再開もキャンセルもできなくなる。</remarks>
+    [Fact]
+    public void RestoreFromStoredVersion_ForkBranchesOverLimit_Restores()
+    {
+        // Arrange
+        var svc = CreateSut();
+        var (_, compiledJson) = svc.ValidateAndCompile("W", ForkYaml(64));
+        var storedYaml = ForkYaml(65);
+        var stored = JsonNode.Parse(compiledJson)!;
+        CopyEntries(stored, "Branch63", "Branch64");
+
+        // Act
+        var restored = svc.RestoreFromStoredVersion(storedYaml, stored.ToJsonString());
+
+        // Assert
+        Assert.Equal(65, restored.ForkTable["Start"].Count);
+        Assert.Throws<DefinitionValidationException>(() => svc.ValidateAndCompile("W", storedYaml));
+    }
+
+    /// <summary>1 ノードの枝を <paramref name="branchCount"/> 本持つ並列分岐の YAML。</summary>
+    private static string ForkYaml(int branchCount)
+    {
+        const string noop = "    action: statevia.action.builtin.execution.noop\n";
+        string[] branches = [.. Enumerable.Range(0, branchCount).Select(static i => $"Branch{i}")];
+        var all = string.Join(", ", branches);
+        var states = string.Concat(branches.Select(static name =>
+            $"  {name}:\n{noop}    on:\n      Completed:\n        next: Join\n"));
+        return $"workflow:\n  name: W\nstates:\n  Start:\n{noop}    on:\n      Completed:\n        fork: [{all}]\n"
+            + states
+            + $"  Join:\n    join:\n      all: [{all}]\n    on:\n      Joined:\n        end: true\n";
+    }
+
+    /// <summary>JSON の中で <paramref name="source"/> が現れる所に、同じ内容の <paramref name="added"/> を足す。</summary>
+    private static void CopyEntries(JsonNode? node, string source, string added)
+    {
+        switch (node)
+        {
+            case JsonObject map:
+                foreach (var (_, child) in map.ToArray())
+                {
+                    CopyEntries(child, source, added);
+                }
+
+                if (map.TryGetPropertyValue(source, out var entry))
+                {
+                    map[added] = entry?.DeepClone();
+                }
+
+                break;
+            case JsonArray list:
+                foreach (var child in list.ToArray())
+                {
+                    CopyEntries(child, source, added);
+                }
+
+                if (list.Any(item => item is JsonValue value && value.TryGetValue<string>(out var text) && text == source))
+                {
+                    list.Add(added);
+                }
+
+                break;
+        }
     }
 
     /// <summary>上限を入れる前に保存した、input が 50 段より深い版は、新しくは保存できないが復元はできる。</summary>
@@ -2230,6 +2296,27 @@ public sealed class DefinitionCompilerServiceTests
         Assert.Empty(viewNode.Failure.Arguments);
         Assert.DoesNotContain("Bindings are not available", graphJson, StringComparison.Ordinal);
         Assert.DoesNotContain("order-page-size", graphJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>docs/samples にある公式サンプルは、すべて定義の検証を通る。</summary>
+    [Fact]
+    public void ValidateAndCompile_AllSampleYamls_Succeed()
+    {
+        // Arrange
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", ".."));
+        var samplePaths = Directory.GetFiles(Path.Combine(repoRoot, "docs", "samples"), "*.yaml");
+        var svc = CreateSut();
+
+        // Act
+        var failures = samplePaths
+            .Select(path => (Name: Path.GetFileName(path), Error: Record.Exception(() => svc.ValidateAndCompile("Sample", File.ReadAllText(path)))))
+            .Where(static x => x.Error is not null)
+            .Select(static x => $"{x.Name}: {x.Error!.Message}")
+            .ToArray();
+
+        // Assert
+        Assert.NotEmpty(samplePaths);
+        Assert.Empty(failures);
     }
 
     /// <summary>入れ子 workflow の公式サンプル YAML が nodes としてコンパイルできる。</summary>

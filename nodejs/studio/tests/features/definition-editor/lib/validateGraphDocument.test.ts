@@ -26,6 +26,7 @@ function opts(): ValidateGraphDocumentMessageOptions {
     waitSubscribeTopicRequired: (nodeName, index) => `waitSubTopic:${nodeName}:${index}`,
     waitSubscribeNextRequired: (nodeName, index) => `waitSubNext:${nodeName}:${index}`,
     forkBranchesRequired: m("fork"),
+    forkTooManyBranches: (nodeName, branchCount, maxBranches) => `forkMax:${nodeName}:${branchCount}:${maxBranches}`,
     joinRequiresTransition: m("joinTrans"),
     joinModeInvalid: m("joinMode"),
     endCannotHaveTransition: m("endTrans"),
@@ -634,5 +635,46 @@ describe("validateGraphDocument / fork region light", () => {
 
     // Assert
     expect(r.isValid).toBe(true);
+  });
+});
+
+/** 1 ノードの枝を branchCount 本持つ並列分岐の文書を作る。 */
+function forkWithBranches(branchCount: number): DefinitionGraphDocument {
+  const branches = Array.from({ length: branchCount }, (_, index) => `b${index}`);
+  return {
+    version: 1,
+    workflow: { name: "wide" },
+    nodes: [
+      { name: "s", type: "start", next: "fork1" },
+      { name: "fork1", type: "fork", branches },
+      ...branches.map((name) => ({ name, type: "action" as const, action: "noop", next: "join1" })),
+      { name: "join1", type: "join", next: "e" },
+      { name: "e", type: "end" }
+    ]
+  };
+}
+
+describe("validateGraphDocument / fork の枝の数", () => {
+  it("枝が 64 本なら有効", () => {
+    // Arrange
+    const doc = forkWithBranches(64);
+
+    // Act
+    const r = validateGraphDocument(doc, opts());
+
+    // Assert
+    expect(r.messages).toEqual([]);
+  });
+
+  it("枝が 65 本なら、ノード名・枝の数・上限を示して無効", () => {
+    // Arrange
+    const doc = forkWithBranches(65);
+
+    // Act
+    const r = validateGraphDocument(doc, opts());
+
+    // Assert
+    expect(r.isValid).toBe(false);
+    expect(r.messages).toEqual(["forkMax:fork1:65:64"]);
   });
 });

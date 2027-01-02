@@ -63,6 +63,7 @@ internal sealed class ExecutionProgressRecorder(
         if (!await checkpointStore.TrySaveStepAsync(uow, step, ct).ConfigureAwait(false))
             return await ExplainUnsavedStepAsync(uow, progress, ct).ConfigureAwait(false);
 
+        logger.CheckpointWritten(step.Checkpoint);
         if (writeWaits)
             await ReplaceWaitsAsync(uow, progress, ct).ConfigureAwait(false);
 
@@ -210,11 +211,15 @@ internal sealed class ExecutionProgressRecorder(
         ownership.SetSavedStep(progress.ExecutionId, progress.OwnerGeneration, savedStep: null);
 
         await ReplaceWaitsAsync(uow, progress, ct).ConfigureAwait(false);
+        var upsert = CreateUpsert(progress);
         var saved = await checkpointStore
-            .TryUpsertRuntimeWithGenerationAsync(uow, CreateUpsert(progress), ct)
+            .TryUpsertRuntimeWithGenerationAsync(uow, upsert, ct)
             .ConfigureAwait(false);
         if (saved is ExecutionCheckpointSaveResult.OwnershipLost)
             throw ExecutionOwnershipLostException.ForGeneration(progress.ExecutionId, progress.OwnerGeneration);
+
+        if (saved is ExecutionCheckpointSaveResult.Saved)
+            logger.CheckpointWritten(upsert);
 
         await resumeRecorder.RecordIfClosedAsync(uow, progress.ExecutionId, progress.Checkpoint, ct).ConfigureAwait(false);
     }

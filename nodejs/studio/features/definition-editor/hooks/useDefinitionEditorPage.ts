@@ -333,6 +333,7 @@ export function useDefinitionEditorPage({
       waitSubscribeTopicRequired: uiText.definitionEditor.graph.waitSubscribeTopicRequired,
       waitSubscribeNextRequired: uiText.definitionEditor.graph.waitSubscribeNextRequired,
       forkBranchesRequired: uiText.definitionEditor.graph.forkBranchesRequired,
+      forkTooManyBranches: uiText.definitionEditor.graph.forkTooManyBranches,
       joinRequiresTransition: uiText.definitionEditor.graph.joinRequiresTransition,
       joinModeInvalid: uiText.definitionEditor.graph.joinModeInvalid,
       endCannotHaveTransition: uiText.definitionEditor.graph.endCannotHaveTransition,
